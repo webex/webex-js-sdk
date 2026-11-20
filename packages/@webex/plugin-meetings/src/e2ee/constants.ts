@@ -22,6 +22,14 @@ export const MEDIA_ENCRYPTION_MERCURY_EVENTS = [
 /** Webex service names resolved from the service catalog. */
 export const MEDIA_ENCRYPTION_SERVICE = 'media-encryption';
 
+/**
+ * Media-encryption group URL fragment parameter (`#v4&prejoinFeatures=a:b`) and the feature value
+ * meaning the service also delivers MLS events over regular mercury. Without that feature libe2ee
+ * refuses to join until the LLM channel is connected.
+ */
+export const PREJOIN_FEATURES_KEY = 'prejoinFeatures';
+export const REGULAR_MERCURY_EVENTS_FEATURE = 'regularMercuryEvents';
+
 /** MLS roster device type identifying a backend media service. */
 export const MEDIA_SERVICE_DEVICE_TYPE = 'MEDIA_SERVICE';
 

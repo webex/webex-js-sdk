@@ -159,6 +159,14 @@ Transactions are tracked by ID so a completion maps to its `join` or `update` or
 `tree_fetch_failure`, `commit_fetch_failure`). A failed `update` (including
 `update_override`) is only logged: the engine rolls back and stays in the group.
 
+**Join before LLM connects:** libe2ee refuses to join with the LLM disconnected unless the
+media-encryption group URL advertises the `regularMercuryEvents` prejoin feature
+(`<url>#v4&prejoinFeatures=regularMercuryEvents`). Without it, `join()` is deferred until
+`llmConnected()` is called; MLS then calls `setLlmConnectedBeforeJoin(true)` and starts the join.
+A deferred join that throws emits `joinFailure` `{reason: 'startFailed', message}`. An
+`llmConnected()` before `join()` is recorded as connected-before-join; `leave()` cancels a deferred
+join. The engine's join timeout only starts once the join is actually sent.
+
 **HTTP:** the engine's request bytes are JSON-decoded, sent via `httpClient.request(url, body)`, and
 the response is JSON-encoded back into `completeHttpRequest`. Completion is always asynchronous so
 the engine is never re-entered from its own callback. On failure MLS completes the request as failed
@@ -186,7 +194,7 @@ the meeting's LLM channel and mercury, since either can deliver them, and forwar
 
 When the LLM channel is already connected for this meeting's locus it calls
 `setLlmConnectedBeforeJoin(true)`; otherwise it calls `llmConnected()` on the next locus-matched
-`online`. The locus URL is read through a `getLocusUrl()` callback so it stays correct across
+`online` (which also starts a join that MLS deferred, see above). The locus URL is read through a `getLocusUrl()` callback so it stays correct across
 breakout moves. `setLlmChannel()` swaps the channel when `Meeting` replaces it on reconnect.
 
 ### `internal-plugin-identity`

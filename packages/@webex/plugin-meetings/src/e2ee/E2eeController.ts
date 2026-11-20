@@ -332,7 +332,14 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
       this.updateFromRoster({added: [], removed: urls});
     });
 
-    subscribe('joinFailure', ({reason}) => this.deferFatal(session, E2eeState.Failed, reason));
+    subscribe('joinFailure', ({reason, message}) =>
+      this.deferFatal(
+        session,
+        E2eeState.Failed,
+        reason,
+        message === undefined ? {} : {errorMessage: message}
+      )
+    );
     subscribe('mediaEncryptionServiceFailure', ({errorCode, message}) =>
       this.deferFatal(session, E2eeState.Failed, 'mediaEncryptionServiceFailure', {
         errorCode,
