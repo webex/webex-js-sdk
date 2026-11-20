@@ -5,6 +5,11 @@
 import EventEmitter from 'events';
 
 import LoggerProxy from '../common/logs/logger-proxy';
+import {
+  LLM_CONNECT_TIMEOUT_MS,
+  PREJOIN_FEATURES_KEY,
+  REGULAR_MERCURY_EVENTS_FEATURE,
+} from './constants';
 import type {
   E2eeKey,
   E2eeRosterMember,
@@ -29,7 +34,7 @@ const WASM_LOG_LEVELS = ['', 'FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG'];
 /** Payloads for each event emitted by {@link MLS}. */
 export interface MLSEventMap {
   joinSuccess: {epoch: number; securityCode: string; sframe: SframeParams; key: E2eeKey};
-  joinFailure: {reason: string};
+  joinFailure: {reason: string; message?: string};
   mediaEncryptionServiceFailure: {errorCode: number; message: string};
   newKey: E2eeKey;
   useKey: {epoch: number};
@@ -63,6 +68,13 @@ export default class MLS {
   private readonly waitTimeouts = new Set<ReturnType<typeof setTimeout>>();
 
   private lastSecurityCode = '';
+
+  private requiresLlmBeforeJoin = false;
+
+  private llmConnectedBeforeJoin = false;
+
+  /** Pending only while a join is deferred, waiting for the LLM to connect. */
+  private deferredJoinTimeout?: ReturnType<typeof setTimeout>;
 
   /**
    * @param {Object} deps
@@ -120,6 +132,7 @@ export default class MLS {
 
     this.e2ee = new this.module.WebE2EE();
     this.setupCallbacks();
+    this.requiresLlmBeforeJoin = !MLS.hasRegularMercuryEvents(config.serviceUrl);
 
     this.e2ee.initialize(
       config.participantId,
@@ -425,22 +438,44 @@ export default class MLS {
   }
 
   /**
-   * Starts the MLS join.
+   * Starts the MLS join. When the media-encryption group doesn't advertise the
+   * `regularMercuryEvents` prejoin feature, libe2ee only accepts a join once the LLM channel is
+   * connected, so the join is deferred until {@link llmConnected} is called. If that doesn't
+   * happen within {@link LLM_CONNECT_TIMEOUT_MS}, `joinFailure` is emitted.
    * @returns {void}
    */
   join(): void {
+    const e2ee = this.assertInitialized();
+
+    if (this.requiresLlmBeforeJoin && !this.llmConnectedBeforeJoin) {
+      LoggerProxy.logger.info(
+        `e2ee: MLS --> join: deferring MLS join until LLM connects (group lacks ${REGULAR_MERCURY_EVENTS_FEATURE})`
+      );
+      this.startDeferredJoinTimeout();
+
+      return;
+    }
+
     LoggerProxy.logger.info('e2ee: MLS --> join: starting MLS join');
-    this.assertInitialized().join();
+    this.clearDeferredJoinTimeout();
+    e2ee.join();
   }
 
   /**
-   * Leaves the MLS group.
+   * Leaves the MLS group. A deferred join never reached the engine, so it is only cancelled.
    * @returns {void}
    */
   leave(): void {
     LoggerProxy.logger.info('e2ee: MLS --> leave: leaving MLS group');
+    const e2ee = this.assertInitialized();
+    const joinWasDeferred = this.deferredJoinTimeout !== undefined;
+
     this.transactions.clear();
-    this.assertInitialized().leave();
+    this.resetJoinState();
+
+    if (!joinWasDeferred) {
+      e2ee.leave();
+    }
   }
 
   /**
@@ -452,6 +487,7 @@ export default class MLS {
     this.waitTimeouts.clear();
     this.transactions.clear();
     this.lastSecurityCode = '';
+    this.resetJoinState();
 
     const {e2ee} = this;
 
@@ -498,16 +534,39 @@ export default class MLS {
    */
   setLlmConnectedBeforeJoin(connected: boolean): void {
     LoggerProxy.logger.info(`e2ee: MLS --> setLlmConnectedBeforeJoin: ${connected}`);
-    this.assertInitialized().setLlmConnectedBeforeJoin(connected);
+    const e2ee = this.assertInitialized();
+
+    this.llmConnectedBeforeJoin = connected;
+    e2ee.setLlmConnectedBeforeJoin(connected);
   }
 
   /**
-   * Notifies the engine that the signaling channel is now connected.
+   * Notifies the engine that the signaling channel is now connected. If the join was deferred, this
+   * starts it; the join is started from a signaling event handler, so its failure is emitted as
+   * `joinFailure` rather than thrown.
    * @returns {void}
    */
   llmConnected(): void {
     LoggerProxy.logger.info('e2ee: MLS --> llmConnected');
-    this.assertInitialized().llmConnected();
+    const e2ee = this.assertInitialized();
+
+    if (this.deferredJoinTimeout === undefined) {
+      e2ee.llmConnected();
+
+      return;
+    }
+
+    try {
+      this.setLlmConnectedBeforeJoin(true);
+      this.join();
+    } catch (error) {
+      LoggerProxy.logger.error(`e2ee: MLS --> llmConnected: deferred MLS join failed: ${error}`);
+      this.clearDeferredJoinTimeout();
+      this.emitEvent('joinFailure', {
+        reason: 'startFailed',
+        message: error?.message ?? String(error),
+      });
+    }
   }
 
   /**
@@ -540,6 +599,54 @@ export default class MLS {
     }
 
     return this.e2ee;
+  }
+
+  /**
+   * @returns {void}
+   */
+  private resetJoinState(): void {
+    this.clearDeferredJoinTimeout();
+    this.llmConnectedBeforeJoin = false;
+  }
+
+  /** @returns {void} */
+  private clearDeferredJoinTimeout(): void {
+    clearTimeout(this.deferredJoinTimeout);
+    this.deferredJoinTimeout = undefined;
+  }
+
+  /** @returns {void} */
+  private startDeferredJoinTimeout(): void {
+    this.clearDeferredJoinTimeout();
+    this.deferredJoinTimeout = setTimeout(() => {
+      this.deferredJoinTimeout = undefined;
+      LoggerProxy.logger.error(
+        `e2ee: MLS --> deferred MLS join timed out waiting for LLM after ${LLM_CONNECT_TIMEOUT_MS}ms`
+      );
+      this.emitEvent('joinFailure', {
+        reason: 'llmConnectTimeout',
+        message: `LLM did not connect within ${LLM_CONNECT_TIMEOUT_MS}ms`,
+      });
+    }, LLM_CONNECT_TIMEOUT_MS);
+  }
+
+  /**
+   * @param {string} serviceUrl - Media-encryption group URL, e.g. `<url>#v4&prejoinFeatures=a:b`.
+   * @returns {boolean} whether the group advertises the regularMercuryEvents prejoin feature.
+   */
+  private static hasRegularMercuryEvents(serviceUrl: string): boolean {
+    let hash: string;
+
+    try {
+      ({hash} = new URL(serviceUrl));
+    } catch (error) {
+      return false;
+    }
+
+    // The version (`v4`) parses as a valueless parameter; values are `:`-separated lists.
+    const features = new URLSearchParams(hash.slice(1)).get(PREJOIN_FEATURES_KEY);
+
+    return !!features?.split(':').includes(REGULAR_MERCURY_EVENTS_FEATURE);
   }
 
   /**
