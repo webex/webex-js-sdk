@@ -97,7 +97,49 @@ describe('plugin-meetings', () => {
               handleRetryStub.returns(Promise.resolve());
 
               return interceptor.onResponseError(options, reason2).then(() => {
-                expect(handleRetryStub.calledWith(options, 1000)).to.be.true;
+                assert.calledOnceWithExactly(handleRetryStub, options, 2000);
+              });
+            });
+
+            [
+              {header: '5', delay: 5000},
+              {header: 3, delay: 3000},
+              {header: '1.5', delay: 1500},
+              {header: '7200', delay: 7200000},
+              {header: undefined, delay: 2000},
+              {header: '', delay: 2000},
+              {header: '0', delay: 2000},
+              {header: '-5', delay: 2000},
+              {header: 'invalid', delay: 2000},
+              {header: 'Infinity', delay: 2000},
+              {header: 'Thu, 26 Nov 2026 23:40:00 GMT', delay: 2000},
+            ].forEach(({header, delay}) => {
+              [429, 503].forEach((statusCode) => {
+                it(`retries HTTP ${statusCode} after ${delay}ms for response Retry-After ${String(header)}`, async () => {
+                  const clock = sinon.useFakeTimers();
+                  const response = {body: 'retry succeeded'};
+                  const requestStub = sinon.stub().resolves(response);
+                  interceptor.webex.request = requestStub;
+                  const reason = {
+                    statusCode,
+                    headers: {'retry-after': header},
+                  };
+
+                  try {
+                    const promise = interceptor.onResponseError(options, reason);
+                    clock.tick(delay - 1);
+                    assert.notCalled(requestStub);
+                    clock.tick(1);
+                    assert.calledOnceWithExactly(requestStub, {
+                      method: options.method,
+                      uri: options.uri,
+                      body: options.body,
+                    });
+                    assert.strictEqual(await promise, response);
+                  } finally {
+                    clock.restore();
+                  }
+                });
               });
             });
 
