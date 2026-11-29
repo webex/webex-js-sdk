@@ -414,15 +414,32 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     }
   }
 
-  private async handleStationLoginSuccess(
-    response: Agent.ReloginSuccess | Agent.StationLoginSuccess,
-    station?: AgentLogin,
-    restoringRegion = true
-  ): Promise<void> {
-    const data = response.data as Agent.ReloginSuccess['data'];
+  private saveAgentSessionToProfile(
+    response: Agent.ReloginSuccess | Agent.StationLoginSuccess
+  ): void {
+    const {data} = response;
     const profile = this.agentConfig;
-    let loginOption = (station?.loginOption || data.deviceType) as LoginOption;
-    let dialNumber = station?.dialNumber || data.dn || data.dialNumber;
+    profile.lastStateAuxCodeId = data.auxCodeId;
+    profile.lastStateChangeTimestamp = data.lastStateChangeTimestamp;
+    profile.lastIdleCodeChangeTimestamp = data.lastIdleCodeChangeTimestamp ?? undefined;
+    profile.isAgentLoggedIn = true;
+    this.updateWellnessSession(data.agentSessionId);
+    profile.currentTeamId = data.teamId || profile.currentTeamId;
+  }
+
+  private saveStationLoginPreferences(loginOption: LoginOption, dialNumber?: string): void {
+    this.agentConfig.deviceType = loginOption;
+    this.agentConfig.defaultDn =
+      loginOption === LoginOption.BROWSER ? this.getDeviceId(loginOption, dialNumber) : dialNumber;
+    this.agentConfig.dn = this.agentConfig.defaultDn;
+  }
+
+  private getReloadStation(
+    data: Agent.ReloginSuccess['data']
+  ): Pick<AgentLogin, 'loginOption' | 'dialNumber'> {
+    const profile = this.agentConfig;
+    let loginOption = data.deviceType as LoginOption;
+    let dialNumber = data.dn || data.dialNumber;
     if (!loginOption) {
       if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
       else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`) loginOption = LoginOption.BROWSER;
@@ -430,35 +447,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       else loginOption = profile.deviceType;
     }
     if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
-    profile.lastStateAuxCodeId = data.auxCodeId;
-    profile.lastStateChangeTimestamp = data.lastStateChangeTimestamp;
-    profile.lastIdleCodeChangeTimestamp = data.lastIdleCodeChangeTimestamp ?? undefined;
-    profile.isAgentLoggedIn = true;
-    this.updateWellnessSession(data.agentSessionId);
-    profile.currentTeamId = data.teamId || station?.teamId || profile.currentTeamId;
-    this.saveStationLoginPreferences(
-      loginOption,
-      loginOption === LoginOption.BROWSER ? this.getDeviceId(loginOption, dialNumber) : dialNumber
-    );
 
-    if (
-      station &&
-      loginOption === LoginOption.BROWSER &&
-      (!restoringRegion || !this.isBrowserVoiceRequired(loginOption))
-    ) {
-      await this.initializeStationCalling(loginOption);
-    } else if (loginOption) {
-      await this.handleDeviceType(loginOption, profile.dn, restoringRegion);
-    }
-    await this.ensureWxAppPostStationLogin();
-  }
-
-  private saveStationLoginPreferences(loginOption: LoginOption, dialNumber?: string): void {
-    if (this.agentConfig) {
-      this.agentConfig.deviceType = loginOption;
-      this.agentConfig.defaultDn = dialNumber;
-      this.agentConfig.dn = dialNumber;
-    }
+    return {loginOption, dialNumber};
   }
 
   private clearStationSession(): void {
@@ -1358,7 +1348,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
-      await this.handleStationLoginSuccess(resp, data, manual);
+      this.saveAgentSessionToProfile(resp);
+      if (manual) {
+        await this.handleDeviceType(data.loginOption, data.dialNumber, true);
+      } else {
+        this.saveStationLoginPreferences(data.loginOption, data.dialNumber);
+        await this.initializeStationCalling(data.loginOption);
+      }
       const {channelsMap, ...loginData} = resp.data;
       const response = {
         ...loginData,
@@ -1392,6 +1388,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       );
 
+      await this.ensureWxAppPostStationLogin();
       this.publishRegionState({
         status: 'ready',
         reason: manual ? 'region-switch' : 'initial-login',
@@ -2811,8 +2808,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           };
           // eslint-disable-next-line no-await-in-loop -- A fallback is dispatched at most once.
           response = await this.stationLoginInternal(station);
-          // eslint-disable-next-line no-await-in-loop -- Apply the accepted fallback station.
-          await this.handleStationLoginSuccess(response, station);
         } else {
           // eslint-disable-next-line no-await-in-loop -- Reloads use a bounded serial budget.
           response = await this.services.agent.reload();
@@ -2855,13 +2850,22 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
         if (regional)
           this.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
-        if (stage !== 'fallback')
-          // eslint-disable-next-line no-await-in-loop -- Fallback already applies its accepted session.
-          await this.handleStationLoginSuccess(
-            response,
-            undefined,
-            regional || stage === 'post1035'
+        this.saveAgentSessionToProfile(response);
+        const {data} = response;
+        const station =
+          data.type === CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS
+            ? {loginOption: profile.deviceType, dialNumber: profile.dn}
+            : this.getReloadStation(data);
+        if (station.loginOption) {
+          // eslint-disable-next-line no-await-in-loop -- Apply the accepted station once.
+          await this.handleDeviceType(
+            station.loginOption,
+            station.dialNumber,
+            regional || stage !== 'reload'
           );
+        }
+        // eslint-disable-next-line no-await-in-loop -- Run the accepted station's existing hooks once.
+        await this.ensureWxAppPostStationLogin();
 
         return response;
       }
@@ -2896,15 +2900,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         return state;
       }
 
-      const {lastStateChangeReason} = reLoginResponse.data as Agent.ReloginSuccess['data'];
+      const {data} = reLoginResponse;
       const state: RegionRecoveryState = {
         status: 'ready',
         reason: context === 'initial-login' ? 'initial-login' : 'region-switch',
       };
 
       if (
-        reLoginResponse.data.type === CC_EVENTS.AGENT_RELOGIN_SUCCESS &&
-        lastStateChangeReason === 'agent-wss-disconnect'
+        data.type === CC_EVENTS.AGENT_RELOGIN_SUCCESS &&
+        data.lastStateChangeReason === 'agent-wss-disconnect'
       ) {
         this.pendingAutoAvailable = true;
         state.autoAvailable =
@@ -2965,7 +2969,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   ): Promise<void> {
     this.webCallingService.setLoginOption(deviceType);
     this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(deviceType));
-    this.agentConfig.deviceType = deviceType;
+    this.saveStationLoginPreferences(deviceType, dn);
     switch (deviceType) {
       case LoginOption.BROWSER:
         if (restoringRegion) {
@@ -2994,8 +2998,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         break;
       case LoginOption.AGENT_DN:
       case LoginOption.EXTENSION:
-        this.agentConfig.defaultDn = dn;
-        this.agentConfig.dn = dn;
         break;
       default:
         LoggerProxy.error(`Unsupported device type: ${deviceType}`, {

@@ -7405,14 +7405,21 @@ describe('regional recovery wiring', () => {
   );
 
   it.each([
-    {title: 'restores the accepted station'},
-    {title: 'reloads a station that already exists', loginFailure: 1035},
-    {title: 'hands an unsuccessful station restore to the app', loginFailure: 9999},
-  ])('refreshes ordinary reconnect routing and $title', async ({loginFailure}) => {
+    {title: 'restores the accepted station', loginOption: LoginOption.EXTENSION},
+    {title: 'reloads a station that already exists', loginFailure: 1035, loginOption: LoginOption.EXTENSION},
+    {title: 'hands an unsuccessful station restore to the app', loginFailure: 9999, loginOption: LoginOption.EXTENSION},
+    {title: 'preserves the browser line after 1035', loginFailure: 1035, loginOption: LoginOption.BROWSER},
+  ])('refreshes ordinary reconnect routing and $title', async ({loginFailure, loginOption}) => {
     await withRouting(async ({
       cc, requests, currentRouting, setSubscribeFailure, login, updateServices,
     }) => {
-      await login();
+      const calling = cc.webCallingService;
+      const line = {mobiusDeviceId: 'browser-line', deregister: jest.fn()};
+      const registerLine = jest.spyOn(calling, 'registerWebCallingLine').mockImplementation(async () => {
+        calling['line'] = line;
+      });
+      await login(loginOption);
+      const dialNumber = loginOption === LoginOption.BROWSER ? 'webrtc-agent' : '1234';
       const state = jest.fn();
       cc.on('region:stateChange', state);
       const invalidateTasks = jest.spyOn(cc.taskManager, 'invalidateRegionalTasks');
@@ -7437,7 +7444,7 @@ describe('regional recovery wiring', () => {
       await flush();
       expect(requests.at(-1)).toMatchObject({
         resource: '/v1/agents/login',
-        body: {teamId: 'team', deviceType: 'EXTENSION', dialNumber: '1234'},
+        body: {teamId: 'team', deviceType: loginOption, dialNumber},
       });
       replacement.message({
         ...agentFrame(
@@ -7449,13 +7456,21 @@ describe('regional recovery wiring', () => {
       await flush();
       if (loginFailure === 1035) {
         expect(requests.at(-1)).toMatchObject({resource: '/v1/agents/reload'});
-        replacement.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
+        replacement.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS, {
+          deviceType: loginOption, dn: dialNumber, isExtension: loginOption === LoginOption.EXTENSION,
+        }));
         await flush();
       }
 
       expect(state).toHaveBeenLastCalledWith(expect.objectContaining({
         status: loginFailure === 9999 ? 'stationLoginRequired' : 'ready',
       }));
+      expect(registerLine).toHaveBeenCalledTimes(loginOption === LoginOption.BROWSER ? 1 : 0);
+      if (loginOption === LoginOption.BROWSER) {
+        expect(calling['line']).toBe(line);
+        expect(line.deregister).not.toHaveBeenCalled();
+      }
+      expect([cc.agentConfig.deviceType, cc.agentConfig.dn]).toEqual([loginOption, dialNumber]);
       expect(requests.slice(start).map(({resource}) => resource)).toEqual([
         SUBSCRIBE_API,
         SUBSCRIBE_API,
@@ -7463,7 +7478,7 @@ describe('regional recovery wiring', () => {
         '/v1/agents/login',
         ...(loginFailure === 1035 ? ['/v1/agents/reload'] : []),
       ]);
-    });
+    }, {browserVoice: true});
   });
 
   it('ends regional recovery if station restoration rejects expired credentials', async () => {

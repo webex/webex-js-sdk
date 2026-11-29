@@ -372,7 +372,9 @@ during recovery.
 
 ContactCenter owns station reload retries, fallback login, and existing-session recovery. Each
 station-recovery call has its own bounded retry budget, as in Desktop. Public station
-login and recovery fallback share the private `stationLoginInternal()` flow and `handleStationLoginSuccess()`.
+login and recovery fallback share the private `stationLoginInternal()` request. The recovery retry loop
+applies the accepted session once for reload and fallback, then restores Calling and the existing Webex
+App hooks. `getReloadStation()` resolves station values only for reload responses.
 The accepted Profile holds the station team, device type, and dial number; reload updates returned
 values and retains omitted station details for a later fallback login.
 After connection and station restoration, ContactCenter resumes ordinary monitoring, publishes
@@ -417,9 +419,9 @@ sequenceDiagram
 ### Station login, logout, and agent state
 
 `stationLoginInternal()` constructs and sends the station request. `initializeStationCalling()` owns
-Calling setup, and `saveStationLoginPreferences()` saves the accepted device/dial-number preferences.
-The request and Calling helpers are reused unchanged by the dependent recovery change.
-`initializeRTDWebSocket()` owns RTD setup.
+Calling setup. `saveAgentSessionToProfile()` stores the accepted session, team, state and timestamps.
+`saveStationLoginPreferences()` owns device/dial-number updates and is also used by
+`handleDeviceType()`. `initializeRTDWebSocket()` owns RTD setup.
 
 ```mermaid
 sequenceDiagram
