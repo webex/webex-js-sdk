@@ -102,6 +102,13 @@ export const STATE_CONSULT = 'consult';
  */
 export const ALLOWED_ROUTING_NOTIFS_DOMAINS = ['cisco.com', 'ciscoccservice.com'];
 
+/** Internal recovery coordination events; public SDK events remain in src/constants.ts. */
+export const RECOVERY_EVENTS = {
+  STARTED: 'recoveryStarted',
+  SESSION_RESTORE_REQUIRED: 'sessionRestoreRequired',
+  STATE_CHANGED: 'recoveryStateChanged',
+} as const;
+
 // Method names for core services
 export const METHODS = {
   // WebexRequest methods
@@ -131,6 +138,7 @@ export const METHODS = {
   WEB_SOCKET_ON_CLOSE_HANDLER: 'webSocketOnCloseHandler',
 
   // ConnectionService methods
+  RECORD_RECOVERY_DIAGNOSTIC: 'recordRecoveryDiagnostic',
   SETUP_EVENT_LISTENERS: 'setupEventListeners',
   DISPATCH_CONNECTION_EVENT: 'dispatchConnectionEvent',
   CS_HANDLE_CONNECTION_LOST: 'handleConnectionLost',

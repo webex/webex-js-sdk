@@ -41,3 +41,9 @@ export type ConnectionLostDetails = {
 export type ConnectionProp = {
   lostConnectionRecoveryTimeout: number;
 };
+
+/** Internal station-restoration request acknowledged after its asynchronous handler finishes. */
+export type SessionRestoreRequest = {
+  attempt: number;
+  startedAt: number;
+};

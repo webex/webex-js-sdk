@@ -199,7 +199,7 @@ Types used by the config service, all defined in [`types.ts`](../types.ts):
 | ---------- | ------------------ | ---------------- |
 | WebexRequest (`src/services/core/WebexRequest.ts`, [core service](../../core/docs/README.md)) | Singleton taken in the constructor; every method calls `request({service: WCC_API_GATEWAY, resource, method: GET})` | A rejection is logged and rethrown by the calling method |
 | WCC organization/profile/team/site/tenant APIs (contract `wxcc-api-gateway`, service name `wcc-api-gateway`) | Desktop-login aggregates, teams, auxiliary codes, site, dial plan, multimedia profile, and outdial ANI resources | Non-200 responses become `Error('API call failed with {statusCode}')`, except in `getOutdialAniEntries` |
-| ContactCenter registration flow (`src/cc.ts`) | Supplies `orgId` from credentials and `agentId` from the Welcome event, and stores the resolved Profile and optional regional eligibility | A `getAgentConfig` rejection propagates into registration |
+| ContactCenter registration flow (`src/cc.ts`) | Supplies `orgId` from credentials and `agentId` from the Welcome event, stores the resolved Profile and passes optional regional eligibility to ConnectionService | A `getAgentConfig` rejection propagates into registration |
 | Backend notification names (contract `wxcc-websocket-notifications`) | `CC_AGENT_EVENTS` and `CC_TASK_EVENTS` mirror the WebSocket message `type` strings | A backend type missing from the constants is not re-emitted by `src/cc.ts` |
 | `LoggerProxy` (`src/logger-proxy.ts`) | Info, log, and error lines with `module: CONFIG_FILE_NAME` | None |
 | `LOST_CONNECTION_RECOVERY_TIMEOUT` (`src/services/core/constants.ts`) | Default for `Profile.lostConnectionRecoveryTimeout` when the tenant value is falsy | None |
@@ -238,7 +238,7 @@ const {multiRegionSettings} = profile;
 delete profile.multiRegionSettings;
 profile.orgId = orgId;
 this.agentConfig = profile;
-this.multiRegionSettings = multiRegionSettings;
+this.services.connectionService.setRecoverySettings(multiRegionSettings);
 // After Mercury and optional station relogin complete:
 this.services.connectionService.reset();
 ```

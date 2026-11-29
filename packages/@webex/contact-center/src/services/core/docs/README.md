@@ -124,7 +124,7 @@ services/core/
 | Component | File | Description |
 |---|---|---|
 | `WebSocketManager` | [`WebSocketManager.ts`](../websocket/WebSocketManager.ts) | Subscribes, validates and connects the returned URL, waits for Welcome, dispatches messages, and manages the socket's keepalive worker. Reports explicit or admitted socket closure through `socketClose({shouldReconnect})`. |
-| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Owns subscribe/connect, recognized 409/U2C refresh, and ordinary reconnect on top of WebSocketManager. ContactCenter awaits transport, then restores the station and publishes regional outcomes. |
+| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Owns subscribe/connect, recognized 409/U2C refresh, ordinary reconnect, and regional recovery coordination on top of WebSocketManager. It requests station restoration from ContactCenter and waits for acknowledgement before publishing the outcome. |
 | `WebexRequest` | [`WebexRequest.ts`](../WebexRequest.ts) | Singleton HTTP client that forwards service/resource/method/body options to the authenticated host request API and provides `uploadLogs` diagnostics. |
 | `AqmReqs` | [`aqm-reqs.ts`](../aqm-reqs.ts) | Factory for creating request methods that send HTTP requests and wait for correlated WebSocket notifications (success or failure): the AQM request/response pattern and WebSocket notification binding, with the pending maps and timeout. Used by routing and task services to implement their API methods. |
 | `Utils` | [`Utils.ts`](../Utils.ts) | Shared utility functions including `getErrorDetails()` for standardized error handling, `generateTaskErrorObject()` for task-specific errors, and `createErrDetailsObject()` for constructing error detail objects; also `getStationLoginErrorData`, `getStationRecoveryFailureCategory`, `isAllowedUrlHost`, `isValidDialNumber`, `stripDialPlanChars`, and the consult utilities (`getConsultedAgentId`, `getDestAgentIdForCBT`, `calculateDestAgentId`, `calculateDestType`, `buildConsultConferenceParamData`, `deriveConsultTransferDestinationType`). |
@@ -155,7 +155,7 @@ contract `contact-center-core-transport` (internal SDK contract, canonical sourc
 | `contact-center-core-transport`: `AqmReqs` (`req`, `reqEmpty`) and the `Req` configuration | Agent, contact, and dialer factories | Internal; additive config fields only, every in-package caller updated in the same change | `src/services/core/aqm-reqs.ts`, `src/services/core/types.ts` |
 | `contact-center-core-transport`: `WebexRequest.getInstance`, `request`, `uploadLogs` | `src/cc.ts`, config and other services, the error helpers | Internal; `request` returns or rejects with the host result unchanged | `src/services/core/WebexRequest.ts` |
 | `contact-center-core-transport`: `WebSocketManager` (`initWebSocket`, `close`, `handleConnectionLost`, `shouldReconnect`, `isSocketClosed`, `hasUsableSocket`, events `message` and `socketClose`) | `Services`, `src/cc.ts`, `TaskManager`, `AqmReqs`, `ConnectionService` | Internal; event names are string literals that listeners depend on | `src/services/core/websocket/WebSocketManager.ts` |
-| `contact-center-core-transport`: `ConnectionService` (`connect`, `reset`, `stop`, `setConnectionProp`; events `connectionLost`, `reconnectFailed`, `subscriptionMismatch`) | `src/cc.ts` | Internal; ContactCenter awaits transport and handles its notifications | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts` |
+| `contact-center-core-transport`: `ConnectionService` (`connect`, `reset`, `stop`, `setConnectionProp`, `handleRegionSwitch`, `sessionRestored`, `sessionRestoreFailed`; events `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`, `recoveryStateChanged`) | `src/cc.ts` | Internal; ContactCenter awaits registration transport and acknowledges regional station requests | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts` |
 | `contact-center-core-transport`: error and utility helpers, `Err` classes, `Msg`, `Failure`, `AugmentedError` | Agent, config, task, and plugin code | Internal; error `message` and `data` shapes are observed by callers | `src/services/core/Utils.ts`, `src/services/core/Err.ts`, `src/services/core/GlobalTypes.ts` |
 
 | Event | Data | Description |
@@ -164,8 +164,9 @@ contract `contact-center-core-transport` (internal SDK contract, canonical sourc
 | `socketClose` | `{shouldReconnect: boolean}` | Reports explicit or admitted socket closure. False disables retries. |
 | `connectionLost` | `ConnectionLostDetails` | Emitted by `ConnectionService` on ordinary lost, recovered, reconnected, and restore-failed transitions. A keepalive echo sets `isKeepAlive: true` and emits only in ordinary mode with no pending admission in progress. |
 | `reconnectFailed` | Original error (`unknown`) | Reports connection failures; ConnectionService owns retry/terminal policy when configured. Registration failures propagate through the awaited connection promise. |
-| `recoveryDiagnostic` | Metric name and normalized diagnostic payload | ContactCenter submits the mapped recovery metric through MetricsManager. |
-| `subscriptionMismatch` | No payload | A recognized primary subscribe mismatch is refreshing U2C. ContactCenter pauses RTD, retires stale Tasks, and publishes recovering. |
+| `recoveryStarted` | No payload | A regional switch, recognized mismatch or terminal recovery asks ContactCenter to clear pending Available, pause RTD and retire stale Tasks. |
+| `sessionRestoreRequired` | `SessionRestoreRequest` (`attempt`, `startedAt`) | After Welcome, ContactCenter restores the station and returns the same request to `sessionRestored()` or `sessionRestoreFailed()`. |
+| `recoveryStateChanged` | `RegionRecoveryState` | ConnectionService owns complete snapshots; ContactCenter forwards them through the public event. |
 
 Generic message wrapper used throughout the SDK. All WebSocket messages and AQM responses conform to this shape:
 `Msg<T>` in [GlobalTypes.ts](../GlobalTypes.ts) carries `type`, `orgId`, `trackingId`, and a `data` payload of type `T`, so a typed event such as a login success is declared as `Msg<{agentId, status, ...}>` and arrives as `{type, orgId, trackingId, data: {agentId, status, ...}}`.
@@ -194,7 +195,7 @@ Do not remove or reinterpret exported symbols/events without a documented consum
 | CORE-R-001 | WebexRequest must delegate service/resource/method/body options to the authenticated host request API and return or reject with the host result unchanged. | All Contact Center REST clients share host-owned authentication and service routing without duplicating credential logic. | `src/services/core/WebexRequest.ts` | `test/unit/spec/services/core/WebexRequest.ts` | Authorization-header masking belongs to `AqmReqs` HTTP-failure handling, not `WebexRequest.request`. | PRESENT |
 | CORE-R-002 | `initWebSocket({body, resource}): Promise<WelcomeResponse>` resolves on an accepted current Welcome. Application notifications, including `SYSTEM_REGION_SWITCH`, are delivered after Welcome. `AGENT_MULTI_LOGIN` can close the attempt before Welcome. | A socket must finish admission before delivering station, state, task, or region-switch messages. | `src/services/core/websocket/WebSocketManager.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/cc.ts` | Subscription failure, invalid URL, supersession, and socket close before Welcome reject initialization. | PRESENT |
 | CORE-R-003 | AqmReqs must be constructed with the primary WebSocket manager and settle generated request promises from `notifSuccess`/`notifFail` binds or `TIMEOUT_REQ`. | HTTP acknowledgement alone does not represent backend operation completion. | `src/services/core/aqm-reqs.ts` | `test/unit/spec/services/core/aqm-reqs.ts` | None. | PRESENT |
-| CORE-R-004 | ConnectionService owns subscribe/connect and ordinary transport recovery with one pending ordinary attempt. ContactCenter handles system region switches, awaits connect(), then restores the station and publishes the outcome. | Transport retry scheduling stays separate from ContactCenter station policy and profile/device effects. | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts`, `src/cc.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | None. | PRESENT |
+| CORE-R-004 | ConnectionService owns subscribe/connect, ordinary transport recovery with one pending ordinary attempt, and regional coordination. It handles forwarded system region switches and waits for ContactCenter to acknowledge station restoration before completing or retrying recovery. | Recovery sequencing stays in ConnectionService; station policy and profile/device effects stay in ContactCenter. | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts`, `src/cc.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | None. | PRESENT |
 | CORE-R-005 | The keepalive worker must use `KEEPALIVE_WORKER_INTERVAL` as its interval and `CLOSE_SOCKET_TIMEOUT` as its close-socket timeout, and AQM requests default to `TIMEOUT_REQ` unless disabled/overridden (values in the timer table under Concurrency and reactive flow). | Accurate timing is required for predictable recovery and request failure behavior. | `src/services/core/constants.ts`, `src/services/core/websocket/WebSocketManager.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` | Socket tests assert the worker start values; the AQM default is asserted by its timeout cases. | PRESENT |
 | CORE-R-007 | AQM routing-failure logging never emits the raw routing message payload or error verbatim; the failure-bind path logs only a fixed redacted diagnostic regardless of `redactSensitiveLogs`. When an AQM request additionally sets `redactSensitiveLogs`, timeout logs must also omit the request URL, bind key, and response while preserving settlement and cleanup behavior. | Dynamic request paths and routing messages can contain participant identifiers or phone numbers that must not enter diagnostic logs. | `src/services/core/aqm-reqs.ts`, `src/services/core/types.ts` | `test/unit/spec/services/core/aqm-reqs.ts` | The timeout flag is internal and opt-in; ordinary AQM logging remains backward compatible while routing-failure logging is unconditionally redacted. | PRESENT |
 | CORE-R-008 | `WebSocketManager` opens a socket only for a subscribe/register `webSocketUrl` that parses as a `wss` URL whose host equals, or is a subdomain of, an entry in `ALLOWED_ROUTING_NOTIFS_DOMAINS`; a malformed, non-`wss`, or non-allow-listed URL is rejected with an error and no socket is opened. | A server-controlled subscribe response could otherwise direct the realtime connection to an untrusted or non-secure endpoint. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | The allow-list is a fixed domain set; subdomain matching is exact suffix matching on the parsed hostname. | PRESENT |
@@ -206,8 +207,8 @@ Do not remove or reinterpret exported symbols/events without a documented consum
 | CORE-R-014 | `uploadLogs(metaData)` submits diff logs with a fresh `feedbackId`, tracks `UPLOAD_LOGS_SUCCESS` or `UPLOAD_LOGS_FAILED`, resolves `{trackingid, feedbackId}` plus any returned `url`, `userId`, `correlationId`, and rethrows a failure. | The JSDoc: logs are uploaded to the backend for diagnostics; the `feedbackId` and `correlationId` let support find them. | `src/services/core/WebexRequest.ts` | `test/unit/spec/services/core/WebexRequest.ts` | None. | PRESENT |
 | CORE-R-015 | `getErrorDetails` and `generateTaskErrorObject` keep the error shapes and the logging and log-upload side effects specified under Caller-visible failure modes. | Callers rely on one error shape per flow for metrics, UI messages, and station-login field hints. | `src/services/core/Utils.ts` | `test/unit/spec/services/core/Utils.ts` | `generateTaskErrorObject` has no unit case in this module's tests. | PRESENT |
 | CORE-R-016 | Socket initialization owns the subscription, socket, 30-second Welcome deadline after subscription, and keepalive resources. Supersession, timeout, or explicit close disposes that attempt; a late subscription response cannot open its socket. | An obsolete socket or unresolved Welcome cannot claim the current transport. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | ConnectionService owns recovery policy. | PRESENT |
-| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. A stopped or expired attempt cannot open a late socket. ConnectionService refreshes U2C and retries once for a recognized primary subscribe mismatch, and owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ContactCenter owns regional delays and station retry budgets. | PRESENT |
-| CORE-R-018 | ContactCenter's regional station retries use the same AQM notification bindings, duplicate-request handling, and timeout as ordinary station requests, after awaiting ConnectionService transport. | The region switch changes the notification connection. | `src/services/core/aqm-reqs.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/cc.ts` | Live station recovery remains release verification. | PRESENT |
+| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. A stopped or expired attempt cannot open a late socket. ConnectionService refreshes U2C and retries once for a recognized primary subscribe mismatch, and owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
+| CORE-R-018 | ContactCenter's regional station retries use the same AQM notification bindings, duplicate-request handling, and timeout as ordinary station requests, after ConnectionService requests station restoration on an admitted socket. | The region switch changes the notification connection. | `src/services/core/aqm-reqs.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/cc.ts` | Live station recovery remains release verification. | PRESENT |
 
 ## Design overview
 
@@ -218,7 +219,7 @@ Core separates four responsibilities:
 1. `WebexRequest` wraps the authenticated host request API and service-catalog routing.
 2. `WebSocketManager` subscribes, validates the returned URL against the `wss` and `ALLOWED_ROUTING_NOTIFS_DOMAINS` rules, connects the socket, owns the keepalive worker, and emits raw messages/socket lifecycle events.
 3. `AqmReqs` registers bind matchers on the primary WebSocket, sends HTTP through WebexRequest, and settles requests only from matching notifications, HTTP failure, or timeout.
-4. ConnectionService owns connect and ordinary reconnect, reporting transport events. ContactCenter schedules regional recovery, awaits connect, restores the station, and publishes application outcomes.
+4. ConnectionService owns connect, ordinary reconnect and regional coordination. It requests application cleanup and station restoration through events; ContactCenter acknowledges the result before the coordinator advances or retries.
 
 Component instantiation order (`Services` constructor in `src/services/index.ts`, after the plugin
 has called `WebexRequest.getInstance({webex})` in `src/cc.ts`):
@@ -453,26 +454,28 @@ sequenceDiagram
       end
     end
   else Eligible regional switch
-    CC->>CC: Validate switch and publish recovering
-    CC->>CS: stop()
+    CC->>CS: handleRegionSwitch(message)
+    CS->>CS: Validate switch, stop ordinary monitoring and publish recovering
+    CS->>CC: recoveryStarted
     CC->>CC: Pause RTD and retire stale Tasks
-    CC->>CC: Wait for regional retry delay
-    CC->>CS: await connect()
+    CS->>CS: Wait for regional retry delay; connect()
     CS->>WS: initWebSocket({body, resource})
     WS-->>CS: Welcome
-    CS-->>CC: Welcome
+    CS-->>CC: sessionRestoreRequired(request)
     CC->>Agent: Reload or bounded station-login fallback
     Agent-->>CC: Accepted session or failure
     CC->>CC: Apply profile/device/wxApp effects and determine Available intent
-    CC->>CS: reset()
-    CC->>CC: Publish ready or stationLoginRequired
+    CC->>CS: sessionRestored(request, state) or sessionRestoreFailed(request, error)
+    CS->>CS: Resume monitoring or schedule retry
+    CS-->>CC: recoveryStateChanged(snapshot)
+    CC->>CC: Forward region:stateChange
     CC->>CC: Connect RTD when enabled and request Available when voice is ready
   end
 ```
 
 ConnectionService owns the ordinary 8-second loss detection, five-second retry slots, and
-50-second restore watchdog, plus subscription mismatch/U2C handling. ContactCenter owns regional
-retry timing, snapshots, diagnostics, station retry budgets, deferred Available,
+50-second restore watchdog, plus subscription mismatch/U2C handling. It also owns regional
+retry timing, snapshots and diagnostics. ContactCenter owns station retry budgets, deferred Available,
 profile/device changes, and task/RTD effects. Both paths reuse the existing subscribe-and-connect WebSocketManager.
 
 ## Class and component relationships
@@ -511,13 +514,19 @@ actions using `region:stateChange`.
 
 - The constructor accepts `{webex, webSocketManager, subscribeRequest}` options.
 - `connect()` returns primary Welcome and refreshes U2C for one retry after a recognized mismatch.
-  It emits `subscriptionMismatch` before discovery refresh so ContactCenter can prepare application state.
+  It emits `recoveryStarted` and publishes recovering before discovery refresh so ContactCenter can prepare application state.
 - `reset(socketReconnected = false)` resumes liveness monitoring or ordinary subscription retries;
   `reset(true)` reports an already reconnected socket through `connectionLost`.
 - `setConnectionProp({lostConnectionRecoveryTimeout})` retains the existing watchdog override.
-- `stop()` clears ordinary retry timers, closes a pending socket, and removes monitoring listeners.
+- `stop()` clears ordinary and regional retry timers, invalidates an outstanding station acknowledgement, closes a pending ordinary socket, and removes monitoring listeners.
+- `setRecoverySettings()` stores the registration settings without clearing an ongoing discovery snapshot.
+- `endRegistration()` stops recovery and clears settings, switch tracking and the snapshot.
+- `handleRegionSwitch()` owns switch validation, deduplication and delayed connection attempts.
+- `sessionRestored(request, state)` accepts the current station result, resumes monitoring and publishes it; `sessionRestoreFailed(request, error)` applies terminal or connection-retry policy.
+- `getRecoveryState()` / `publishRegionState()` provide the one recovery snapshot; ContactCenter forwards changes and reports availability outcomes. `isRecovering()` reports the active regional attempt.
+- `stationLoggedOut()` clears nonterminal recovery state and preserves an accepted socket.
 - `reconnectFailed` reports failed ordinary attempts. Terminal authentication/mismatch failures stop
-  transport retries; ContactCenter publishes the application failure outcome.
+  transport retries; ConnectionService publishes the snapshot that ContactCenter forwards.
 - Regional scheduling, eligibility, snapshots, station logic, and RTD effects belong to ContactCenter.
 
 ## Use cases and flows
@@ -527,7 +536,7 @@ actions using `region:stateChange`.
 | `UC-1` Authenticated REST | Any service | Pass the service key and request options to the host and return its response or rejection unchanged. | Rejection passes through unchanged | `src/services/core/WebexRequest.ts`, `test/unit/spec/services/core/WebexRequest.ts` |
 | `UC-2` Subscribe/connect | ConnectionService for primary, ContactCenter for RTD | Call `initWebSocket({body, resource})` to subscribe and await Welcome. | HTTP failure, URL rejection, socket error/early close, timeout, explicit close, or supersession reject the owning step; primary mismatch/U2C policy belongs to ConnectionService | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` |
 | `UC-3` AQM correlation | Agent, contact, and dialer factories | Send HTTP but settle on matching notification/failure/timeout. | Duplicate pending, HTTP failure, failure bind, timeout | `src/services/core/aqm-reqs.ts`, `test/unit/spec/services/core/aqm-reqs.ts` |
-| `UC-4` Reconnect | `ConnectionService` | Retry socket initialization. Ordinary recovery emits connection details; ContactCenter awaits explicit regional connect, then restores the station and publishes the outcome. | Offline retries; restore failure stops ordinary reconnect; regional retries use their own pacing | `src/services/core/websocket/connection-service.ts`, `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` |
+| `UC-4` Reconnect | `ConnectionService` | Retry socket initialization. Ordinary recovery emits connection details; regional recovery requests station restoration and publishes the outcome after its acknowledgement. | Offline retries; restore failure stops ordinary reconnect; regional retries use their own pacing | `src/services/core/websocket/connection-service.ts`, `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` |
 | `UC-5` Error normalization | Agent, config, and task code | Convert a caught error into an `Error` with `data`, log it, and upload logs | Silent-relogin `AGENT_NOT_FOUND` is not logged | `src/services/core/Utils.ts`, `test/unit/spec/services/core/Utils.ts` |
 | `UC-6` Diagnostics upload | Error helpers and the plugin | `uploadLogs({correlationId})` returns the feedback and tracking ids | Failure tracked and rethrown | `src/services/core/WebexRequest.ts`, `test/unit/spec/services/core/WebexRequest.ts` |
 
@@ -543,7 +552,7 @@ actions using `region:stateChange`.
 ## Client state model
 
 WebSocketManager owns socket, Welcome, and worker state. AqmReqs owns pending notification
-bindings and operation settlement. ConnectionService owns ordinary transport state; ContactCenter owns regional and station recovery state.
+bindings and operation settlement. ConnectionService owns ordinary and regional recovery state; ContactCenter owns station restoration and automatic availability state.
 
 | State or slice | Owner | Initial state | Transition triggers | Reset or persistence boundary |
 | -------------- | ----- | ------------- | ------------------- | ----------------------------- |
@@ -569,8 +578,10 @@ Interval ticks skip a pending attempt; offline and retryable failures wait for t
 A catalogue refresh that finishes after the ordinary restore timeout does not start another subscribe.
 A keepalive resets ordinary liveness timers and emits only when no connection attempt is pending.
 Slots are anchored to the loss time by the interval, without timestamp calculations or catch-up.
-ContactCenter stops ordinary monitoring while its regional timer reconnects transport and restores
-the station. It calls reset() after determining the station outcome.
+ConnectionService stops ordinary monitoring while its regional timer reconnects transport. It emits
+`sessionRestoreRequired` after Welcome and resumes monitoring only after the current request is acknowledged.
+ContactCenter's async listener does not control `emit()` completion; it explicitly calls `sessionRestored()`
+or `sessionRestoreFailed()`. A reply to an ended request is ignored, preserving attempt ownership.
 Registration also keeps monitoring stopped until profile, Mercury, and optional station restoration complete.
 Stop clears pending work and listeners.
 
@@ -588,10 +599,10 @@ Regional attempts wait 100, 60, 30, then 15 seconds, with up to 50% added jitter
 retain the 15-second base. ContactCenter's station reload retries use plain waits of 2, 4, and 8 seconds
 and check socket readiness before continuing. Each station-recovery call starts a fresh budget,
 permits one station-login fallback, and allows one further reload after a session-already-exists response.
-ContactCenter's registration teardown clears its regional timer, settings, and snapshot separately
-from ConnectionService.stop().
+Registration teardown calls ConnectionService.endRegistration() to stop ordinary/regional timers,
+invalidate the pending station request, and clear registration settings, switch tracking and the snapshot.
 
-ContactCenter handles normalized region-switch messages directly, including while ordinary
+ContactCenter forwards region-switch messages to ConnectionService, including while ordinary
 ping listeners are detached during regional recovery.
 
 ## State machine
@@ -602,6 +613,11 @@ stateDiagram-v2
   Stopped --> Ordinary: reset()
   Ordinary --> Ordinary: loss, subscription retry, or keepalive
   Ordinary --> Stopped: watchdog, terminal failure, explicit stop, or close without reconnect
+  Ordinary --> Regional: eligible region switch
+  Stopped --> Regional: eligible region switch
+  Regional --> Regional: connection retry or station failure on a lost socket
+  Regional --> Ordinary: sessionRestored(current request, state)
+  Regional --> Stopped: terminal failure or registration teardown
 ```
 
 Sockets become usable only after the current attempt receives Welcome. Explicit close and admitted
@@ -655,7 +671,7 @@ Source: [`keepalive.worker.js`](../websocket/keepalive.worker.js) — a Web Work
 | Condition | Signal or result | Caller behavior | Retry or recovery | Evidence |
 | --------- | ---------------- | --------------- | ----------------- | -------- |
 | HTTP subscribe rejects through the host HTTP interceptor | `initWebSocket` rejects with the host error | ContactCenter handles registration failure; ConnectionService owns primary retry policy | A recognized primary 409 refreshes U2C and retries once; other failures follow ordinary or regional recovery policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
-| Subscribe exceeds the 20-second HTTP request timeout | The host request rejects socket initialization | Registration or resubscription fails | ConnectionService applies ordinary retry policy; ContactCenter schedules regional retries | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts` |
+| Subscribe exceeds the 20-second HTTP request timeout | The host request rejects socket initialization | Registration or resubscription fails | ConnectionService applies ordinary and regional connection retry policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts` |
 | No Welcome within 30 seconds after subscription completes | `Error('Welcome deadline exceeded')` | `register()` fails; the attempt's socket and timers are disposed, and the worker's keepalive loop is stopped | Caller retries `register()`; recovery driver applies its own retry policy | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` (“starts the Welcome deadline after subscription completes”) |
 | Socket initialization is explicitly closed or superseded, including during subscription | `Error` named `AbortError` | Pending `initWebSocket` rejects and releases the socket | The caller owns subsequent attempts | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |
 | Subscribe response URL missing, malformed, non-`wss`, or not allow-listed | `Error('Rejected webSocketUrl from RoutingNotifs registration: scheme or host not allow-listed')` | Socket admission fails | Caller handles the error | `src/services/core/websocket/WebSocketManager.ts` |
@@ -773,7 +789,7 @@ const errDetails = createErrDetailsObject(webexRequestPayload);
 
 ## Pitfalls and constraints
 
-- `initWebSocket({body, resource})` reuses the existing subscription request and connects its returned URL; ContactCenter owns regional orchestration and awaits ConnectionService transport.
+- `initWebSocket({body, resource})` reuses the existing subscription request and connects its returned URL; ConnectionService owns regional orchestration and waits for ContactCenter station acknowledgements.
 - AqmReqs installs notification binds before HTTP and never resolves from acknowledgement; duplicate binds, timeout, and cleanup ordering are correctness-critical.
 - `AqmReqs` calls `WebexRequest.getInstance()` without options, so `WebexRequest.getInstance({webex})`
   must run first (the plugin does this before `Services.getInstance`); otherwise `webexRequest` is
@@ -795,7 +811,7 @@ const errDetails = createErrDetailsObject(webexRequestPayload);
 - DO mask authorization headers in the `AqmReqs` HTTP-error/timeout paths before those details are logged or surfaced.
 - DO enable `redactSensitiveLogs` for AQM requests whose dynamic URL or event payload can contain identity/PII.
 - DO clear success/failure/cancel bind entries together when an AQM request settles.
-- DO keep ConnectionService focused on connect and ordinary reconnect. ContactCenter owns regional timing, snapshots, station retry policy, deferred Available, and profile/device/task/RTD effects.
+- DO keep ordinary/regional recovery coordination, timers, diagnostics and snapshots in ConnectionService. ContactCenter executes station operations, acknowledges their result, and owns deferred Available and profile/device/task/RTD effects.
 - DON'T treat timeout constants as feature flags or reuse one timer for another lifecycle purpose: the keepalive closure, lost-connection detection, five-second single-flight ordinary retry slots, and recovery timeout in the timer table are separate controls and must not be conflated. `Services` constructs ConnectionService unconditionally; regional recovery uses the accepted organization settings.
 - Do: All core-level constants (timeouts, intervals, participant types, method names) are defined in [`constants.ts`](../constants.ts). Any new constants for the core layer should be added there.
 - Do: use `getErrorDetails` for agent/config-style flows (agent service operations, station
@@ -840,7 +856,7 @@ const trackingId = response.headers?.trackingid ||
 | Chosen trade-off | Preserved invariant or benefit | Cost or limitation | Decision evidence |
 | ---------------- | ------------------------------ | ------------------ | ----------------- |
 | Request initiation stays HTTP while completion can arrive asynchronously over WebSocket | Explicit timers and correlation preserve backend fidelity (CORE-R-003) | Increased lifecycle complexity: bind keys, pending maps, and timeouts must be cleaned up together | `src/services/core/aqm-reqs.ts` |
-| ConnectionService owns transport recovery; ContactCenter owns station restoration | Transport operations stay separate from regional application orchestration and profile/device handling (CORE-R-004) | ContactCenter awaits the existing transport operation before station restoration; RTD retains a separate lifecycle | `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
+| ConnectionService owns transport recovery; ContactCenter owns station restoration | Recovery coordination stays separate from station operations and profile/device handling (CORE-R-004) | ConnectionService requests and awaits an explicit station acknowledgement after transport admission; RTD retains a separate lifecycle | `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
 
 ## Verification
 

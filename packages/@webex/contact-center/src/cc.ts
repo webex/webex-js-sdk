@@ -8,7 +8,6 @@
 
 import {WebexPlugin} from '@webex/webex-core';
 import EventEmitter from 'events';
-import isEqual from 'lodash/isEqual';
 import {v4 as uuidv4} from 'uuid';
 import {
   SetStateResponse,
@@ -58,17 +57,13 @@ import type * as Agent from './services/agent/types';
 import {
   getErrorDetails,
   getStationRecoveryFailureCategory,
-  getSubscriptionMismatchReason,
   isRecord,
   isValidDialNumber,
   sanitizeForObservability,
   createRegionRecoveryError,
   normalizeRecoveryFailure,
-  normalizeRegionSwitch,
   isRegionRecoveryError,
 } from './services/core/Utils';
-import type {RecoveryFailure} from './services/core/types';
-import type {MultiRegionSettings, SystemRegionSwitch} from './services/config/types';
 import {
   Profile,
   WelcomeEvent,
@@ -79,7 +74,8 @@ import {
   Entity,
   SYSTEM_EVENTS,
 } from './services/config/types';
-import {ConnectionLostDetails} from './services/core/websocket/types';
+import {ConnectionLostDetails, SessionRestoreRequest} from './services/core/websocket/types';
+import {RECOVERY_EVENTS} from './services/core/constants';
 import TaskManager from './services/task/TaskManager';
 import WebCallingService from './services/WebCallingService';
 import AnswerCallOnWebexService from './services/AnswerCallOnWebexService';
@@ -116,7 +112,6 @@ import type {
  */
 const CC_EVENT_ALLOW_LIST = new Set<string>(Object.values(CC_EVENTS));
 const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
-const REGION_RETRY_DELAYS_MS = [100000, 60000, 30000, 15000];
 
 /**
  * The main Contact Center plugin class that enables integration with Webex Contact Center.
@@ -342,10 +337,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private wellnessRegistrationGeneration = 0;
   private rtdPaused = true;
   private pendingAutoAvailable = false;
-  private regionRecoveryTimer?: ReturnType<typeof setTimeout>;
-  private lastSwitchTrackingId?: string;
-  private multiRegionSettings?: MultiRegionSettings;
-  private regionState?: RegionRecoveryState;
 
   private clearStationProfile(): void {
     if (this.agentConfig) {
@@ -360,14 +351,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   /** Stops transports and clears registration state. */
   private terminateRegistration(): void {
     this.cancelAutoAvailable();
-    this.clearRegionRecovery();
-    this.lastSwitchTrackingId = undefined;
-    this.multiRegionSettings = undefined;
-    this.regionState = undefined;
     this.wellnessRegistrationGeneration += 1;
     this.clearStationProfile();
     this.wellbeingBreakIdleCode = undefined;
-    this.services.connectionService.stop();
+    this.services.connectionService.endRegistration();
     this.pauseRtd('registrationEnded');
     this.services.webSocketManager.close(false, 'registrationEnded');
     this.removeEventListeners();
@@ -438,10 +425,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.cancelAutoAvailable();
     this.clearStationProfile();
     this.updateWellnessSession();
-    const wasRecovering = Boolean(this.regionRecoveryTimer);
-    this.clearRegionRecovery();
-    if (wasRecovering) this.services.connectionService.reset();
-    if (this.regionState?.status !== 'unavailable') this.regionState = undefined;
+    this.services.connectionService.stationLoggedOut();
   }
 
   private updateWellnessSession(agentSessionId?: string): void {
@@ -944,9 +928,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       this.services.connectionService.stop();
       this.services.webSocketManager.close(false, 'registrationFailed');
       this.pauseRtd();
+      if (this.services.connectionService.getRecoveryState()?.status === 'recovering')
+        this.services.connectionService.handleReconnectFailed(error);
       this.removeEventListeners();
-      if (this.regionState?.status === 'recovering') this.handleReconnectFailed(error);
-      this.multiRegionSettings = undefined;
+      this.services.connectionService.setRecoverySettings();
       if (isRegionRecoveryError(error)) throw error;
       this.metricsManager.trackEvent(
         METRIC_EVENT_NAMES.WEBSOCKET_REGISTER_FAILED,
@@ -1170,7 +1155,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       const agentId = data.agentId;
       const orgId = this.$webex.credentials.getOrgId();
       this.agentConfig = await this.services.config.getAgentConfig(orgId, agentId);
-      this.multiRegionSettings = this.agentConfig.multiRegionSettings;
+      this.services.connectionService.setRecoverySettings(this.agentConfig.multiRegionSettings);
       // Keep recovery settings private when register() returns this profile.
       delete this.agentConfig.multiRegionSettings;
       this.agentConfig.orgId = orgId;
@@ -1245,8 +1230,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       this.services.connectionService.reset();
-      if (this.regionState?.status === 'recovering' && !this.agentConfig?.isAgentLoggedIn) {
-        this.publishRegionState({
+      if (
+        this.services.connectionService.getRecoveryState()?.status === 'recovering' &&
+        !this.agentConfig?.isAgentLoggedIn
+      ) {
+        this.services.connectionService.publishRegionState({
           status: 'stationLoginRequired',
           reason: 'region-mismatch',
         });
@@ -1296,7 +1284,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * ```
    */
   public async stationLogin(data: AgentLogin): Promise<StationLoginResponse> {
-    const manual = this.regionState?.status === 'stationLoginRequired';
+    const manual =
+      this.services.connectionService.getRecoveryState()?.status === 'stationLoginRequired';
     const loggerContext = {module: CC_FILE, method: METHODS.STATION_LOGIN};
 
     try {
@@ -1372,7 +1361,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       );
 
       await this.ensureWxAppPostStationLogin();
-      this.publishRegionState({
+      this.services.connectionService.publishRegionState({
         status: 'ready',
         reason: manual ? 'region-switch' : 'initial-login',
       });
@@ -1701,8 +1690,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private handleWebsocketMessage = (event: string) => {
     const eventData = JSON.parse(event);
     if (eventData.type === SYSTEM_EVENTS.SYSTEM_REGION_SWITCH) {
-      const regionSwitch = normalizeRegionSwitch(eventData);
-      if (regionSwitch) this.handleRegionSwitch(regionSwitch);
+      this.services.connectionService.handleRegionSwitch(eventData);
 
       return;
     }
@@ -1785,7 +1773,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       case CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS: {
         const {channelsMap, ...loginData} = eventData.data;
         this.updateWellnessSession(loginData.agentSessionId);
-        if (!this.regionRecoveryTimer) {
+        if (!this.services.connectionService.isRecovering()) {
           this.webCallingService.setLoginOption(loginData.deviceType as LoginOption);
           if (
             loginData.deviceType === LoginOption.EXTENSION ||
@@ -2491,15 +2479,29 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   private setupEventListeners() {
     this.services.connectionService.on('connectionLost', this.handleConnectionLost);
-    this.services.connectionService.on('subscriptionMismatch', this.handleSubscriptionMismatch);
-    this.services.connectionService.on('reconnectFailed', this.handleReconnectFailed);
+    this.services.connectionService.on(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
+    this.services.connectionService.on(
+      RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED,
+      this.handleSessionRestoreRequired
+    );
+    this.services.connectionService.on(
+      RECOVERY_EVENTS.STATE_CHANGED,
+      this.handleRecoveryStateChange
+    );
     this.incomingTaskListener();
   }
 
   private removeEventListeners(): void {
     this.services.connectionService.off('connectionLost', this.handleConnectionLost);
-    this.services.connectionService.off('subscriptionMismatch', this.handleSubscriptionMismatch);
-    this.services.connectionService.off('reconnectFailed', this.handleReconnectFailed);
+    this.services.connectionService.off(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
+    this.services.connectionService.off(
+      RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED,
+      this.handleSessionRestoreRequired
+    );
+    this.services.connectionService.off(
+      RECOVERY_EVENTS.STATE_CHANGED,
+      this.handleRecoveryStateChange
+    );
     this.services.webSocketManager.off('message', this.handleWebsocketMessage);
     this.taskManager.off(TASK_EVENTS.TASK_INCOMING, this.handleIncomingTask);
     this.taskManager.off(TASK_EVENTS.TASK_HYDRATE, this.handleTaskHydrate);
@@ -2512,180 +2514,41 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.taskManager.unregisterIncomingCallEvent();
   }
 
-  private prepareRegionRecovery(): void {
+  private prepareRegionRecovery = (): void => {
     this.cancelAutoAvailable();
     this.pauseRtd();
     this.taskManager.invalidateRegionalTasks();
-  }
-
-  private handleSubscriptionMismatch = (): void => {
-    this.prepareRegionRecovery();
-    this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
   };
 
-  private handleReconnectFailed = (error: unknown): void => {
-    const failure = normalizeRecoveryFailure(error);
-    if (failure.reason === 'RECOVERY_INTERRUPTED') return;
-    let reason: RegionRecoveryState['reason'];
-    if (getSubscriptionMismatchReason(error)) reason = 'region-mismatch';
-    else if (failure.status === 401 || failure.status === 403) reason = 'authentication-failed';
-    else if (this.regionState?.status === 'recovering') reason = 'recovery-failed';
-    else return;
-    this.clearRegionRecovery();
-    this.services.connectionService.stop();
-    this.services.webSocketManager.close(false, 'recoveryFailed');
-    this.prepareRegionRecovery();
-    this.publishRegionState({status: 'unavailable', reason, autoAvailable: undefined});
-  };
-
-  private clearRegionRecovery(): void {
-    clearTimeout(this.regionRecoveryTimer);
-    this.regionRecoveryTimer = undefined;
-  }
-
-  private publishRegionState(state: RegionRecoveryState): void {
-    const {trackingId, operation, scope, autoAvailable} = this.regionState ?? {};
-    const retained = {
-      ...(trackingId ? {trackingId, operation, scope} : {}),
-      ...(autoAvailable && state.status === 'ready' ? {autoAvailable} : {}),
-      ...state,
-    };
-    delete retained.homeRegion;
-    const homeRegion = this.multiRegionSettings?.homeRegion;
-    const snapshot = Object.freeze({
-      ...retained,
-      ...(homeRegion ? {homeRegion} : {}),
-    });
-    if (isEqual(snapshot, this.regionState)) return;
-    this.regionState = snapshot;
+  private handleRecoveryStateChange = (state: RegionRecoveryState): void => {
     // @ts-ignore
-    this.trigger(REGION_RECOVERY_EVENTS.STATE_CHANGE, snapshot);
-  }
+    this.trigger(REGION_RECOVERY_EVENTS.STATE_CHANGE, state);
+  };
 
-  private recordRecoveryDiagnostic(
-    stage: string,
-    outcome: string,
-    attempt: number,
-    startedAt: number,
-    failure?: RecoveryFailure
-  ): void {
-    const elapsedMs = Math.max(0, Date.now() - startedAt);
-    const [id, trackingId] = [failure?.id, failure?.trackingId].map((value) => {
-      const identifier = sanitizeForObservability(value);
-
-      return /^[A-Za-z0-9_.:-]+$/.test(identifier) ? identifier : undefined;
-    });
-    const payload = {
-      stage,
-      outcome,
-      attempt,
-      elapsedMs,
-      ...(failure?.status !== undefined ? {status: failure.status} : {}),
-      ...(failure?.reasonCode !== undefined ? {reasonCode: failure.reasonCode} : {}),
-      ...(id ? {id} : {}),
-      ...(trackingId ? {trackingId} : {}),
-    };
-    LoggerProxy.info('Region recovery', {
-      module: CC_FILE,
-      method: METHODS.RECORD_RECOVERY_DIAGNOSTIC,
-      data: payload,
-    });
-    let metric: METRIC_EVENT_NAMES | undefined;
-    if (stage === 'admission') {
-      if (outcome === 'succeeded') metric = METRIC_EVENT_NAMES.REGION_RECOVERY_SUCCESS;
-      else if (outcome === 'retrying' || outcome === 'terminal')
-        metric = METRIC_EVENT_NAMES.REGION_RECOVERY_FAILED;
-    } else if (stage === 'reload') {
-      if (outcome === 'succeeded') metric = METRIC_EVENT_NAMES.STATION_RELOGIN_SUCCESS;
-      else if (['retrying', 'terminal', 'failed'].includes(outcome))
-        metric = METRIC_EVENT_NAMES.STATION_RELOGIN_FAILED;
-    }
-    if (metric) this.metricsManager.trackEvent(metric, payload, ['operational']);
-  }
-
-  private handleRegionSwitch(event: SystemRegionSwitch): void {
-    const startedAt = Date.now();
-    if (
-      event.orgId !== this.$webex.credentials.getOrgId() ||
-      !this.multiRegionSettings ||
-      this.lastSwitchTrackingId === event.trackingId
-    ) {
-      this.recordRecoveryDiagnostic('ignored-event', 'dropped', 0, startedAt, {
-        trackingId: event.trackingId,
-      });
-
-      return;
-    }
-    this.lastSwitchTrackingId = event.trackingId;
-    this.clearRegionRecovery();
-    this.services.connectionService.stop();
-    this.prepareRegionRecovery();
-    this.regionState = undefined;
-    this.services.webSocketManager.close(false, 'regionRecovery');
-    const context = {trackingId: event.trackingId, ...event.data};
-    if (!this.multiRegionSettings.multiRegionEnabled) {
-      this.publishRegionState({status: 'unavailable', reason: 'not-eligible', ...context});
-
-      return;
-    }
-    this.publishRegionState({status: 'recovering', reason: 'region-switch', ...context});
-    this.recoverRegion();
-  }
-
-  private recoverRegion(attempt = 1): void {
-    const base = REGION_RETRY_DELAYS_MS[Math.min(attempt, REGION_RETRY_DELAYS_MS.length) - 1];
-    const delay = base * (1 + 0.5 * Math.random());
-    const startedAt = Date.now();
+  private handleSessionRestoreRequired = async (request: SessionRestoreRequest): Promise<void> => {
     const connection = this.services.connectionService;
-    const manager = this.services.webSocketManager;
-    const timer = setTimeout(async () => {
-      const welcomeStartedAt = Date.now();
-      try {
-        await connection.connect();
-        if (this.regionRecoveryTimer !== timer) return;
-        this.recordRecoveryDiagnostic('welcome', 'succeeded', attempt, welcomeStartedAt);
-        const state = await this.silentRelogin('region-switch');
-        if (this.regionRecoveryTimer !== timer) return;
-        if (!manager.hasUsableSocket()) throw new Error('WebSocket closed');
-        this.recordRecoveryDiagnostic('admission', 'succeeded', attempt, startedAt);
-        this.clearRegionRecovery();
-        connection.reset();
-        this.publishRegionState(state);
+    try {
+      const state = await this.silentRelogin('region-switch');
+      if (connection.sessionRestored(request, state)) {
         this.initializeRTDWebSocket();
         this.requestAutoAvailable();
-      } catch (error) {
-        if (this.regionRecoveryTimer !== timer) return;
-        const failure = normalizeRecoveryFailure(error);
-        const terminal =
-          failure.status === 401 ||
-          failure.status === 403 ||
-          Boolean(getSubscriptionMismatchReason(error)) ||
-          manager.hasUsableSocket();
-        this.recordRecoveryDiagnostic(
-          'admission',
-          terminal ? 'terminal' : 'retrying',
-          attempt,
-          startedAt,
-          failure
-        );
-        if (terminal) this.handleReconnectFailed(error);
-        else this.recoverRegion(attempt + 1);
       }
-    }, delay);
-    this.regionRecoveryTimer = timer;
-    this.recordRecoveryDiagnostic('scheduled-wait', 'waiting', attempt, startedAt);
-    this.publishRegionState({status: 'recovering', reason: 'region-switch', retryAfterMs: delay});
-  }
+    } catch (error) {
+      connection.sessionRestoreFailed(request, error);
+    }
+  };
 
   private cancelAutoAvailable(): void {
     if (!this.pendingAutoAvailable) return;
     this.pendingAutoAvailable = false;
-    const state = this.regionState;
-    if (state?.status === 'ready') this.publishRegionState({...state, autoAvailable: 'cancelled'});
+    const state = this.services.connectionService.getRecoveryState();
+    if (state?.status === 'ready')
+      this.services.connectionService.publishRegionState({...state, autoAvailable: 'cancelled'});
   }
 
   private async requestAutoAvailable(): Promise<void> {
-    const state = this.regionState;
+    const connection = this.services.connectionService;
+    const state = connection.getRecoveryState();
     if (
       !this.pendingAutoAvailable ||
       state?.status !== 'ready' ||
@@ -2693,7 +2556,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     )
       return;
     this.pendingAutoAvailable = false;
-    this.publishRegionState({...state, autoAvailable: 'requesting'});
+    connection.publishRegionState({...state, autoAvailable: 'requesting'});
     const startedAt = Date.now();
     let outcome: 'succeeded' | 'failed' = 'succeeded';
     try {
@@ -2709,8 +2572,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     } catch {
       outcome = 'failed';
     }
-    this.recordRecoveryDiagnostic('auto-available', outcome, 1, startedAt);
-    this.publishRegionState({...state, autoAvailable: outcome});
+    connection.recordRecoveryDiagnostic('auto-available', outcome, 1, startedAt);
+    connection.publishRegionState({...state, autoAvailable: outcome});
   }
 
   /**
@@ -2749,14 +2612,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       if (
         this.$config?.allowAutomatedRelogin &&
         this.agentConfig?.isAgentLoggedIn !== false &&
-        this.regionState?.status !== 'stationLoginRequired'
+        this.services.connectionService.getRecoveryState()?.status !== 'stationLoginRequired'
       ) {
         try {
           await this.silentRelogin();
           this.initializeRTDWebSocket();
         } catch (error) {
           const failure = normalizeRecoveryFailure(error);
-          if (failure.status === 401 || failure.status === 403) this.handleReconnectFailed(error);
+          if (failure.status === 401 || failure.status === 403)
+            this.services.connectionService.handleReconnectFailed(error);
         }
       }
     }
@@ -2765,6 +2629,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private async restoreStationSession(
     regional: boolean
   ): Promise<Agent.ReloginSuccess | Agent.StationLoginSuccess | undefined> {
+    const connection = this.services.connectionService;
     const profile = this.agentConfig;
     const canRestoreStation = Boolean(
       profile?.isAgentLoggedIn &&
@@ -2808,7 +2673,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             : undefined;
         if (category === 'auth') {
           if (regional)
-            this.recordRecoveryDiagnostic(diagnosticStage, 'failed', attempt, startedAt, failure);
+            connection.recordRecoveryDiagnostic(
+              diagnosticStage,
+              'failed',
+              attempt,
+              startedAt,
+              failure
+            );
           throw error;
         }
         if (stage === 'fallback' && category === 'exists') stage = 'post1035';
@@ -2816,11 +2687,23 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           if (retryDelay === undefined) stage = 'fallback';
         } else {
           if (regional)
-            this.recordRecoveryDiagnostic(diagnosticStage, 'failed', attempt, startedAt, failure);
+            connection.recordRecoveryDiagnostic(
+              diagnosticStage,
+              'failed',
+              attempt,
+              startedAt,
+              failure
+            );
           break;
         }
         if (regional)
-          this.recordRecoveryDiagnostic(diagnosticStage, 'retrying', attempt, startedAt, failure);
+          connection.recordRecoveryDiagnostic(
+            diagnosticStage,
+            'retrying',
+            attempt,
+            startedAt,
+            failure
+          );
         if (retryDelay !== undefined) {
           // eslint-disable-next-line no-await-in-loop -- Station retries are serial.
           await new Promise<void>((resolve) => {
@@ -2832,7 +2715,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         if (regional && !manager.hasUsableSocket())
           throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
         if (regional)
-          this.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
+          connection.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
         this.saveAgentSessionToProfile(response);
         const {data} = response;
         let loginOption = profile.deviceType;
@@ -2884,7 +2767,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           status: 'stationLoginRequired',
           reason: 'session-restore-failed',
         };
-        if (!regional) this.publishRegionState(state);
+        if (!regional) this.services.connectionService.publishRegionState(state);
 
         return state;
       }
@@ -2906,7 +2789,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             : 'requesting';
       }
       if (!regional) {
-        this.publishRegionState(state);
+        this.services.connectionService.publishRegionState(state);
         await this.requestAutoAvailable();
       }
 

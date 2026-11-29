@@ -483,6 +483,15 @@ describe('webex.cc', () => {
       },
     };
 
+    let recoveryState;
+    mockServicesInstance.connectionService.getRecoveryState.mockImplementation(() => recoveryState);
+    mockServicesInstance.connectionService.publishRegionState.mockImplementation((state) => {
+      recoveryState = state;
+    });
+    mockServicesInstance.connectionService.endRegistration.mockImplementation(() => {
+      recoveryState = undefined;
+    });
+
     mockTaskManager = {
       apiAIAssistant: mockApiAIAssistant,
       contact: mockContact,
@@ -6850,7 +6859,7 @@ describe('regional recovery wiring', () => {
           type: CC_EVENTS.AGENT_STATION_LOGIN,
         });
         await flush();
-        expect(cc['regionState']).toMatchObject({status: 'ready'});
+        expect(cc.services.connectionService.getRecoveryState()).toMatchObject({status: 'ready'});
       });
     }
   );
@@ -7164,7 +7173,7 @@ describe('regional recovery wiring', () => {
     );
   });
 
-  it('completes the original registration after refreshing a subscribe conflict', async () => {
+  it.each([true, null])('completes registration after a subscribe conflict with enablement %s', async (multiRegionEnabled) => {
     await withRouting(
       async ({cc, requests, currentRouting, updateServices}) => {
         const state = jest.fn();
@@ -7188,7 +7197,7 @@ describe('regional recovery wiring', () => {
         expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(2);
         expect(requests.filter(({resource}) => resource === '/v1/agents/login')).toHaveLength(0);
       },
-      {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER')}
+      {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER'), multiRegionEnabled}
     );
   });
 

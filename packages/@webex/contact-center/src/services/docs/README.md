@@ -244,11 +244,12 @@ Understanding the instantiation order is essential — getting it wrong causes r
 Each WebSocketManager uses its existing subscribe-and-connect path for primary or RTD transport.
 The subscription has a 20-second HTTP timeout and adds the organization header required in INT.
 ConnectionService reuses its constructor's subscribe settings and Webex host for primary connection
-and recognized mismatch/U2C refresh. ContactCenter listens for `connectionLost`, `reconnectFailed`,
-and `subscriptionMismatch` during registration. It handles regional cleanup and retry timing, awaits
-`connectionService.connect()`, then restores the station and publishes public recovery snapshots.
-Station retries, deferred Available, profile/device updates, task/RTD effects, and recovery metrics
-remain in ContactCenter; no application-recovery callback is installed in ConnectionService.
+and recognized mismatch/U2C refresh. ConnectionService owns regional filtering, retry timing, snapshots
+and diagnostics. ContactCenter listens for `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`
+and `recoveryStateChanged`. It performs application cleanup, restores the station and acknowledges
+success or failure before the coordinator advances. Station retries, deferred Available, profile/device
+updates and task/RTD effects remain in ContactCenter; public recovery snapshots are forwarded from the
+coordinator and no application-recovery callback configuration is installed.
 
 AQM factory shape (`routingAgent`, `routingContact`, `aqmDialer`): agent and task operations use a
 factory pattern where each method is defined as a `routing.req()` call. Each entry returns a
