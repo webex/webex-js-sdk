@@ -433,8 +433,9 @@ sequenceDiagram
 sets the selected login option and local voice requirement; `initializeWebCalling()` uses it for
 normal station-login Calling setup. `handleDeviceType()` retains the existing reload Calling setup.
 `updateWellnessSession()` accepts the backend session ID. `initializeRTDWebSocket()` owns RTD setup.
-`removeEventListeners()` groups the existing deregistration cleanup. The connection-lost listener
-uses the same callback reference for subscription and removal.
+`removeEventListeners()` groups deregistration cleanup. The connection-lost listener uses the same
+callback reference for subscription and removal, fixing the previous listener leak so reconnect
+events after deregistration no longer trigger silent relogin.
 
 ```mermaid
 sequenceDiagram
