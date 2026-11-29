@@ -329,21 +329,22 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   private async stationLoginInternal(data: AgentLogin): Promise<Agent.StationLoginSuccess> {
     const deviceId = this.getDeviceId(data.loginOption, data.dialNumber);
-    const payload: Agent.UserStationLogin = {
-      // BROWSER DN must be webrtc-{agentId} so VPOP/RTMS do not treat a bare UUID as PSTN.
-      dialNumber: data.loginOption === LoginOption.BROWSER ? deviceId : data.dialNumber,
-      teamId: data.teamId,
-      deviceType: data.loginOption,
-      isExtension: data.loginOption === LoginOption.EXTENSION,
-      deviceId,
-      roles: [AGENT],
-      teamName: EMPTY_STRING,
-      siteId: EMPTY_STRING,
-      usesOtherDN: false,
-      auxCodeId: EMPTY_STRING,
-    };
 
-    return this.services.agent.stationLogin({data: payload});
+    return this.services.agent.stationLogin({
+      data: {
+        // BROWSER DN must be webrtc-{agentId} so VPOP/RTMS do not treat a bare UUID as PSTN.
+        dialNumber: data.loginOption === LoginOption.BROWSER ? deviceId : data.dialNumber,
+        teamId: data.teamId,
+        deviceType: data.loginOption,
+        isExtension: data.loginOption === LoginOption.EXTENSION,
+        deviceId,
+        roles: [AGENT],
+        teamName: EMPTY_STRING,
+        siteId: EMPTY_STRING,
+        usesOtherDN: false,
+        auxCodeId: EMPTY_STRING,
+      },
+    });
   }
 
   private configureStationCalling(loginOption: LoginOption): void {
