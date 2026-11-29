@@ -367,13 +367,18 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     }
   }
 
+  private saveAgentSessionToProfile(
+    response: Agent.ReloginSuccess | Agent.StationLoginSuccess
+  ): void {
+    this.updateWellnessSession(response.data.agentSessionId);
+    this.agentConfig.currentTeamId = response.data.teamId;
+  }
+
   private saveStationLoginPreferences(loginOption: LoginOption, dialNumber?: string): void {
-    if (this.agentConfig) {
-      this.agentConfig.deviceType = loginOption;
-      if (loginOption === LoginOption.AGENT_DN || loginOption === LoginOption.EXTENSION) {
-        this.agentConfig.defaultDn = dialNumber;
-        this.agentConfig.dn = dialNumber;
-      }
+    this.agentConfig.deviceType = loginOption;
+    if (loginOption === LoginOption.AGENT_DN || loginOption === LoginOption.EXTENSION) {
+      this.agentConfig.defaultDn = dialNumber;
+      this.agentConfig.dn = dialNumber;
     }
   }
 
@@ -1262,8 +1267,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
       const resp = await this.stationLoginInternal(data);
       await this.initializeStationCalling(data.loginOption);
-      this.updateWellnessSession(resp.data.agentSessionId);
-      this.agentConfig.currentTeamId = resp.data.teamId;
+      this.saveAgentSessionToProfile(resp);
       this.saveStationLoginPreferences(data.loginOption, data.dialNumber);
       const {channelsMap, ...loginData} = resp.data;
       const response = {
@@ -2449,7 +2453,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
     try {
       const reLoginResponse = await this.services.agent.reload();
-      this.updateWellnessSession(reLoginResponse.data.agentSessionId);
+      this.saveAgentSessionToProfile(reLoginResponse);
 
       const {
         agentId,
@@ -2462,7 +2466,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       let {auxCodeId} = reLoginResponse.data;
       this.agentConfig.lastStateChangeTimestamp = lastStateChangeTimestamp;
       this.agentConfig.lastIdleCodeChangeTimestamp = lastIdleCodeChangeTimestamp;
-      this.agentConfig.currentTeamId = reLoginResponse.data.teamId;
       await this.handleDeviceType(deviceType as LoginOption, dn);
 
       if (lastStateChangeReason === 'agent-wss-disconnect') {
@@ -2535,7 +2538,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private async handleDeviceType(deviceType: LoginOption, dn: string): Promise<void> {
     this.webCallingService.setLoginOption(deviceType);
     this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(deviceType));
-    this.agentConfig.deviceType = deviceType;
+    this.saveStationLoginPreferences(deviceType, dn);
     switch (deviceType) {
       case LoginOption.BROWSER:
         if (this.isWebRTCRegistrationDisabled()) {
@@ -2560,8 +2563,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         break;
       case LoginOption.AGENT_DN:
       case LoginOption.EXTENSION:
-        this.agentConfig.defaultDn = dn;
-        this.agentConfig.dn = dn;
         break;
       default:
         LoggerProxy.error(`Unsupported device type: ${deviceType}`, {
