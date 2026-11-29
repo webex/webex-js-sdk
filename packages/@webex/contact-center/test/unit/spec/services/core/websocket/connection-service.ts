@@ -172,6 +172,23 @@ describe('ConnectionService', () => {
     expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(1);
   });
 
+  it('does not request station restoration after stopping during Welcome', async () => {
+    const welcome = createDeferred<any>();
+    mockWebSocketManager.initWebSocket.mockReturnValueOnce(welcome.promise);
+    const restoreSession = jest.fn();
+    connectionService.on('sessionRestoreRequired', restoreSession);
+    startRegionRecovery();
+    await tick(100000);
+
+    connectionService.stop();
+    welcome.resolve({agentId: 'agent'});
+    await flush();
+
+    expect(restoreSession).not.toHaveBeenCalled();
+    expect(connectionService.isRecovering()).toBe(false);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('monitors an existing socket and resets listeners without reconnecting it', async () => {
     reset();
     expect(mockWebSocketManager.listenerCount('message')).toBe(1);

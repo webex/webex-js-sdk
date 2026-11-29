@@ -163,7 +163,7 @@ contract `contact-center-core-transport` (internal SDK contract, canonical sourc
 | `message` | string (JSON) | WebSocket message received |
 | `socketClose` | `{shouldReconnect: boolean}` | Reports explicit or admitted socket closure. False disables retries. |
 | `connectionLost` | `ConnectionLostDetails` | Emitted by `ConnectionService` on ordinary lost, recovered, reconnected, and restore-failed transitions. A keepalive echo sets `isKeepAlive: true` and emits only in ordinary mode with no pending admission in progress. |
-| `reconnectFailed` | Original error (`unknown`) | Reports connection failures; ConnectionService owns retry/terminal policy when configured. Registration failures propagate through the awaited connection promise. |
+| `reconnectFailed` | Original error (`unknown`) | Reports connection failures; ConnectionService owns retry/terminal policy. Registration failures propagate through the awaited connection promise. |
 | `recoveryStarted` | No payload | A regional switch, recognized mismatch or terminal recovery asks ContactCenter to clear pending Available, pause RTD and retire stale Tasks. |
 | `sessionRestoreRequired` | `SessionRestoreRequest` (`attempt`, `startedAt`) | After Welcome, ContactCenter restores the station and returns the same request to `sessionRestored()` or `sessionRestoreFailed()`. |
 | `recoveryStateChanged` | `RegionRecoveryState` | ConnectionService owns complete snapshots; ContactCenter forwards them through the public event. |
@@ -448,7 +448,7 @@ sequenceDiagram
     else Subscription failure
       WS-->>CS: Original error
       alt Terminal failure
-        CS-->>CC: reconnectFailed(error) and unavailable snapshot
+        CS-->>CC: recoveryStateChanged(unavailable)
       else Retryable failure
         CS->>CS: Wait for the next retry slot
       end
@@ -528,7 +528,7 @@ actions using `region:stateChange`.
 - `stationLoggedOut()` clears nonterminal recovery state and preserves an accepted socket.
 - `reconnectFailed` reports failed ordinary attempts. Terminal authentication/mismatch failures stop
   transport retries; ConnectionService publishes the snapshot that ContactCenter forwards.
-- Regional scheduling, eligibility, snapshots, station logic, and RTD effects belong to ContactCenter.
+- ConnectionService owns regional scheduling, eligibility and snapshots; ContactCenter owns station logic and RTD effects.
 
 ## Use cases and flows
 

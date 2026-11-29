@@ -70,25 +70,21 @@ export class ConnectionService extends EventEmitter {
     this.setupEventListeners();
   }
 
-  public async connect(refreshServices = false): Promise<WelcomeResponse> {
+  public async connect(): Promise<WelcomeResponse> {
+    const options = {body: this.subscribeRequest, resource: SUBSCRIBE_API};
     try {
-      if (refreshServices) {
-        const ordinaryReconnect = this.pending;
-        this.emit(RECOVERY_EVENTS.STARTED);
-        this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
-        await this.webex.internal.services.updateServices({forceRefresh: true});
-        // The ordinary restore timeout may have stopped retries while discovery was pending.
-        if (ordinaryReconnect && !this.pending)
-          throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
-      }
-
-      return await this.webSocketManager.initWebSocket({
-        body: this.subscribeRequest,
-        resource: SUBSCRIBE_API,
-      });
+      return await this.webSocketManager.initWebSocket(options);
     } catch (error) {
-      if (!refreshServices && getSubscriptionMismatchReason(error)) return this.connect(true);
-      throw error;
+      if (!getSubscriptionMismatchReason(error)) throw error;
+      const ordinaryReconnect = this.pending;
+      this.emit(RECOVERY_EVENTS.STARTED);
+      this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
+      await this.webex.internal.services.updateServices({forceRefresh: true});
+      // The ordinary restore timeout may have stopped retries while discovery was pending.
+      if (ordinaryReconnect && !this.pending)
+        throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
+
+      return this.webSocketManager.initWebSocket(options);
     }
   }
 
@@ -112,9 +108,7 @@ export class ConnectionService extends EventEmitter {
   }
 
   public stationLoggedOut(): void {
-    const wasRecovering = this.isRecovering();
-    this.clearRegionRecovery();
-    if (wasRecovering) this.reset();
+    if (this.isRecovering()) this.reset();
     if (this.regionState?.status !== 'unavailable') this.regionState = undefined;
   }
 
@@ -131,12 +125,6 @@ export class ConnectionService extends EventEmitter {
     this.emit(RECOVERY_EVENTS.STARTED);
     this.publishRegionState({status: 'unavailable', reason, autoAvailable: undefined});
   };
-
-  private clearRegionRecovery(): void {
-    clearTimeout(this.regionRecoveryTimer);
-    this.regionRecoveryTimer = undefined;
-    this.sessionRestoreRequest = undefined;
-  }
 
   public publishRegionState(state: RegionRecoveryState): void {
     const {trackingId, operation, scope, autoAvailable} = this.regionState ?? {};
@@ -232,20 +220,19 @@ export class ConnectionService extends EventEmitter {
     const base = REGION_RETRY_DELAYS_MS[Math.min(attempt, REGION_RETRY_DELAYS_MS.length) - 1];
     const delay = base * (1 + 0.5 * Math.random());
     const startedAt = Date.now();
-    const timer = setTimeout(async () => {
+    this.regionRecoveryTimer = setTimeout(async () => {
       const welcomeStartedAt = Date.now();
       const request = {attempt, startedAt};
       this.sessionRestoreRequest = request;
       try {
         await this.connect();
-        if (this.regionRecoveryTimer !== timer) return;
+        if (this.sessionRestoreRequest !== request) return;
         this.recordRecoveryDiagnostic('welcome', 'succeeded', attempt, welcomeStartedAt);
         this.emit(RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED, request);
       } catch (error) {
         this.sessionRestoreFailed(request, error);
       }
     }, delay);
-    this.regionRecoveryTimer = timer;
     this.recordRecoveryDiagnostic('scheduled-wait', 'waiting', attempt, startedAt);
     this.publishRegionState({status: 'recovering', reason: 'region-switch', retryAfterMs: delay});
   }
@@ -354,7 +341,9 @@ export class ConnectionService extends EventEmitter {
   }
 
   public stop(): void {
-    this.clearRegionRecovery();
+    clearTimeout(this.regionRecoveryTimer);
+    this.regionRecoveryTimer = undefined;
+    this.sessionRestoreRequest = undefined;
     this.isStopped = true;
     clearInterval(this.reconnectInterval);
     clearTimeout(this.reconnectingTimer);
@@ -432,8 +421,6 @@ export class ConnectionService extends EventEmitter {
 
         return;
       }
-      const {status} = normalizeRecoveryFailure(error);
-      if (status === 401 || status === 403 || getSubscriptionMismatchReason(error)) this.stop();
       this.handleReconnectFailed(error);
       this.emit('reconnectFailed', error);
     }
