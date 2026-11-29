@@ -369,9 +369,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     return this.services.agent.stationLogin({data: payload});
   }
 
-  private async initializeStationCalling(loginOption: LoginOption): Promise<void> {
+  private configureStationCalling(loginOption: LoginOption): void {
     this.webCallingService.setLoginOption(loginOption);
     this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(loginOption));
+  }
+
+  private async initializeStationCalling(loginOption: LoginOption): Promise<void> {
+    this.configureStationCalling(loginOption);
 
     if (this.isBrowserVoiceRequired(loginOption)) {
       await this.webCallingService.registerWebCallingLine();
@@ -390,24 +394,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     }
   }
 
-  private saveAgentSessionToProfile(
-    response: Agent.ReloginSuccess | Agent.StationLoginSuccess
-  ): void {
-    const {data} = response;
-    const profile = this.agentConfig;
-    profile.lastStateAuxCodeId = data.auxCodeId;
-    profile.lastStateChangeTimestamp = data.lastStateChangeTimestamp;
-    profile.lastIdleCodeChangeTimestamp = data.lastIdleCodeChangeTimestamp ?? undefined;
-    profile.isAgentLoggedIn = true;
-    this.updateWellnessSession(data.agentSessionId);
-    profile.currentTeamId = data.teamId || profile.currentTeamId;
-  }
-
-  private saveStationLoginPreferences(loginOption: LoginOption, dialNumber?: string): void {
-    this.agentConfig.deviceType = loginOption;
-    this.agentConfig.defaultDn =
-      loginOption === LoginOption.BROWSER ? this.getDeviceId(loginOption, dialNumber) : dialNumber;
-    this.agentConfig.dn = this.agentConfig.defaultDn;
+  private saveAgentSessionToProfile(session: Partial<Profile>): void {
+    Object.assign(this.agentConfig, session);
   }
 
   private clearStationSession(): void {
@@ -1307,11 +1295,25 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
-      this.saveAgentSessionToProfile(resp);
-      if (manual) {
-        await this.handleDeviceType(data.loginOption, data.dialNumber, true);
+      const dialNumber =
+        data.loginOption === LoginOption.BROWSER
+          ? this.getDeviceId(data.loginOption, data.dialNumber)
+          : data.dialNumber;
+      this.updateWellnessSession(resp.data.agentSessionId);
+      this.saveAgentSessionToProfile({
+        currentTeamId: resp.data.teamId || this.agentConfig.currentTeamId,
+        lastStateAuxCodeId: resp.data.auxCodeId,
+        lastStateChangeTimestamp: resp.data.lastStateChangeTimestamp,
+        lastIdleCodeChangeTimestamp: resp.data.lastIdleCodeChangeTimestamp ?? undefined,
+        isAgentLoggedIn: true,
+        deviceType: data.loginOption,
+        defaultDn: dialNumber,
+        dn: dialNumber,
+      });
+      if (manual && data.loginOption === LoginOption.BROWSER) {
+        this.configureStationCalling(data.loginOption);
+        this.webCallingService.ensureWebCallingLine();
       } else {
-        this.saveStationLoginPreferences(data.loginOption, data.dialNumber);
         await this.initializeStationCalling(data.loginOption);
       }
       const {channelsMap, ...loginData} = resp.data;
@@ -2553,10 +2555,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         auxCodeId: AGENT_STATE_AVAILABLE_ID,
         lastStateChangeReason: 'agent-wss-disconnect',
       })) as StateChangeSuccess;
-      this.agentConfig.lastStateAuxCodeId = AGENT_STATE_AVAILABLE_ID;
-      this.agentConfig.lastStateChangeTimestamp = result.data.lastStateChangeTimestamp;
-      this.agentConfig.lastIdleCodeChangeTimestamp =
-        result.data.lastIdleCodeChangeTimestamp ?? undefined;
+      this.saveAgentSessionToProfile({
+        lastStateAuxCodeId: AGENT_STATE_AVAILABLE_ID,
+        lastStateChangeTimestamp: result.data.lastStateChangeTimestamp,
+        lastIdleCodeChangeTimestamp: result.data.lastIdleCodeChangeTimestamp ?? undefined,
+      });
     } catch {
       outcome = 'failed';
     }
@@ -2685,8 +2688,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
     }
     if (!response) return undefined;
-    this.saveAgentSessionToProfile(response);
     const {data} = response;
+    this.updateWellnessSession(data.agentSessionId);
+    this.saveAgentSessionToProfile({
+      currentTeamId: data.teamId || profile.currentTeamId,
+      lastStateAuxCodeId: data.auxCodeId,
+      lastStateChangeTimestamp: data.lastStateChangeTimestamp,
+      lastIdleCodeChangeTimestamp: data.lastIdleCodeChangeTimestamp ?? undefined,
+      isAgentLoggedIn: true,
+    });
     let loginOption = profile.deviceType;
     let dialNumber = profile.dn;
     if (data.type !== CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS) {
@@ -2702,7 +2712,17 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
     }
     if (loginOption) {
-      await this.handleDeviceType(loginOption, dialNumber, regional || stage !== 'reload');
+      if (loginOption === LoginOption.BROWSER)
+        dialNumber = this.getDeviceId(loginOption, dialNumber);
+      this.configureStationCalling(loginOption);
+      this.saveAgentSessionToProfile({
+        deviceType: loginOption,
+        defaultDn: dialNumber,
+        dn: dialNumber,
+      });
+      if (loginOption === LoginOption.BROWSER && (regional || stage !== 'reload'))
+        this.webCallingService.ensureWebCallingLine();
+      else await this.handleDeviceType(loginOption);
     }
     await this.ensureWxAppPostStationLogin();
 
@@ -2790,27 +2810,14 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   /**
    * Handles device type specific configuration and setup
-   * Configures services and settings based on the login device type
+   * Registers browser Calling when needed for the selected device type
    * @param {LoginOption} deviceType The type of device being used for login
-   * @param {string} dn The dial number associated with the device
-   * @param {boolean} [restoringRegion] Preserve Calling's line on regional restore
    * @returns {Promise<void>}
    * @private
    */
-  private async handleDeviceType(
-    deviceType: LoginOption,
-    dn: string,
-    restoringRegion = false
-  ): Promise<void> {
-    this.webCallingService.setLoginOption(deviceType);
-    this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(deviceType));
-    this.saveStationLoginPreferences(deviceType, dn);
+  private async handleDeviceType(deviceType: LoginOption): Promise<void> {
     switch (deviceType) {
       case LoginOption.BROWSER:
-        if (restoringRegion) {
-          this.webCallingService.ensureWebCallingLine();
-          break;
-        }
         if (this.isWebRTCRegistrationDisabled()) {
           LoggerProxy.info(
             'Skipping web calling line registration because disableWebRTCRegistration is enabled',

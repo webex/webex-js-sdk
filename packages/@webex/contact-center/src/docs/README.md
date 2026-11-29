@@ -421,10 +421,11 @@ sequenceDiagram
 
 ### Station login, logout, and agent state
 
-`stationLoginInternal()` constructs and sends the station request. `initializeStationCalling()` owns
-Calling setup. `saveAgentSessionToProfile()` stores the accepted session, team, state and timestamps.
-`saveStationLoginPreferences()` owns device/dial-number updates and is also used by
-`handleDeviceType()`. `initializeRTDWebSocket()` owns RTD setup.
+`stationLoginInternal()` constructs and sends the station request. `configureStationCalling()`
+sets the selected login option and local voice requirement; `initializeStationCalling()` uses it for
+normal station-login Calling setup. `handleDeviceType()` retains the existing reload Calling setup.
+`saveAgentSessionToProfile()` writes only the Profile fields supplied by its caller, and
+`updateWellnessSession()` accepts the backend session ID. `initializeRTDWebSocket()` owns RTD setup.
 `removeEventListeners()` groups the existing deregistration cleanup. The connection-lost listener
 uses the same callback reference for subscription and removal.
 

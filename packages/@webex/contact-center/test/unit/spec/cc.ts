@@ -1948,6 +1948,9 @@ describe('webex.cc', () => {
 
       webex.cc.agentConfig = {
         agentId: 'agentId',
+        currentTeamId: 'previous-team',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
         webRtcEnabled: true,
         loginVoiceOptions: ['BROWSER', 'EXTENSION', 'AGENT_DN'],
       };
@@ -1955,7 +1958,9 @@ describe('webex.cc', () => {
       const registerWebCallingLineSpy = jest.spyOn(
         webex.cc.webCallingService,
         'registerWebCallingLine'
-      );
+      ).mockImplementation(async () => {
+        expect(webex.cc.agentConfig.currentTeamId).toBe('teamId');
+      });
 
       const mockData = {
         data: {
@@ -2028,6 +2033,11 @@ describe('webex.cc', () => {
       ]);
       expect(result).toEqual(responseMock);
       expect(webex.cc.agentConfig.deviceType).toBe(LoginOption.BROWSER);
+      expect(webex.cc.agentConfig).toMatchObject({
+        currentTeamId: 'teamId',
+        defaultDn: 'webrtc-agentId',
+        dn: 'webrtc-agentId',
+      });
 
       const ccEmitSpy = jest.spyOn(webex.cc, 'emit');
       // Verify websocket message handling
@@ -6930,6 +6940,7 @@ describe('regional recovery wiring', () => {
       });
       await login(LoginOption.BROWSER);
 
+      const ensureLine = jest.spyOn(calling, 'ensureWebCallingLine');
       const setLoginOption = jest.spyOn(calling, 'setLoginOption');
       const setBrowserVoiceRequired = jest.spyOn(calling, 'setBrowserVoiceRequired');
       const metrics = jest.spyOn(cc['metricsManager'], 'trackEvent');
@@ -6963,6 +6974,7 @@ describe('regional recovery wiring', () => {
       expect(
         metrics.mock.calls.filter(([name]) => name === METRIC_EVENT_NAMES.WXAPP_SESSION_SKIPPED)
       ).toHaveLength(1);
+      expect(ensureLine).toHaveBeenCalledTimes(1);
       expect(register).toHaveBeenCalledTimes(1);
       expect(line.deregister).not.toHaveBeenCalled();
       expect(calling['line']).toBe(line);
