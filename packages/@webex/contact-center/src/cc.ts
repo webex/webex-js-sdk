@@ -352,7 +352,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(loginOption));
   }
 
-  private async initializeStationCalling(loginOption: LoginOption): Promise<void> {
+  private async initializeWebCalling(loginOption: LoginOption): Promise<void> {
     this.configureStationCalling(loginOption);
 
     if (this.isBrowserVoiceRequired(loginOption)) {
@@ -370,10 +370,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       );
     }
-  }
-
-  private saveAgentSessionToProfile(session: Partial<Profile>): void {
-    Object.assign(this.agentConfig, session);
   }
 
   private updateWellnessSession(agentSessionId?: string): void {
@@ -1249,9 +1245,9 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
-      await this.initializeStationCalling(data.loginOption);
+      await this.initializeWebCalling(data.loginOption);
       this.updateWellnessSession(resp.data.agentSessionId);
-      this.saveAgentSessionToProfile({
+      Object.assign(this.agentConfig, {
         currentTeamId: resp.data.teamId,
         deviceType: data.loginOption,
         ...((data.loginOption === LoginOption.AGENT_DN ||
@@ -2469,13 +2465,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       } = reLoginResponse.data;
       let {auxCodeId} = reLoginResponse.data;
       this.updateWellnessSession(reLoginResponse.data.agentSessionId);
-      this.saveAgentSessionToProfile({
+      Object.assign(this.agentConfig, {
         currentTeamId: reLoginResponse.data.teamId,
         lastStateChangeTimestamp,
         lastIdleCodeChangeTimestamp,
       });
       this.configureStationCalling(deviceType as LoginOption);
-      this.saveAgentSessionToProfile({
+      Object.assign(this.agentConfig, {
         deviceType: deviceType as LoginOption,
         ...((deviceType === LoginOption.AGENT_DN || deviceType === LoginOption.EXTENSION) && {
           defaultDn: dn,
@@ -2500,7 +2496,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           const agentStatusResponse = (await this.setAgentState(
             stateChangeData
           )) as StateChangeSuccess;
-          this.saveAgentSessionToProfile({
+          Object.assign(this.agentConfig, {
             lastStateChangeTimestamp: agentStatusResponse.data.lastStateChangeTimestamp,
             lastIdleCodeChangeTimestamp: agentStatusResponse.data.lastIdleCodeChangeTimestamp,
           });
@@ -2511,7 +2507,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           );
         }
       }
-      this.saveAgentSessionToProfile({lastStateAuxCodeId: auxCodeId, isAgentLoggedIn: true});
+      Object.assign(this.agentConfig, {lastStateAuxCodeId: auxCodeId, isAgentLoggedIn: true});
 
       await this.ensureWxAppPostStationLogin();
 
