@@ -422,7 +422,6 @@ export class ConnectionService extends EventEmitter {
         return;
       }
       this.handleReconnectFailed(error);
-      this.emit('reconnectFailed', error);
     }
   };
 

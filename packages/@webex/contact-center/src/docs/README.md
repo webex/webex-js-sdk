@@ -383,7 +383,9 @@ the logged-in flag determines whether recovery can restore it.
 After station acknowledgement, ConnectionService resumes ordinary monitoring and publishes
 `ready` or `stationLoginRequired`; ContactCenter reconnects RTD for either outcome. A recognized primary subscribe
 mismatch refreshes U2C and retries subscribe once inside ConnectionService. Ordinary reconnect also
-reconnects RTD after station restoration when a 409 discovery refresh paused it.
+uses the bounded reload/fallback policy after that mismatch and reconnects RTD after station
+restoration. If automatic relogin is disabled or the station is logged out, it publishes
+`stationLoginRequired` and resumes RTD. An unexpected restoration failure ends recovery as unavailable.
 
 `rtdSubscriptionStarted` starts false and records pending or active RTD setup. Setup failure,
 socket closure, and explicit teardown clear it so later initialization can subscribe again.
@@ -393,7 +395,9 @@ Station reload, login, and agent-state requests retain the existing AQM matching
 ContactCenter schedules Auto-Available after required browser voice is ready and invokes the existing
 `setAgentState()` (CONTACT_CENTER-R-015). Initial reload, ordinary reconnect, and regional recovery
 share this path. The pending flag is cleared before sending the request, and the accepted response
-updates the profile. A confirmed station logout after recovery retains the recovered socket.
+updates the profile. Completion updates the Available outcome on the latest recovery snapshot,
+preserving its current status and switch details. A confirmed station logout after recovery retains
+the recovered socket.
 
 ```mermaid
 sequenceDiagram

@@ -7012,11 +7012,11 @@ describe('regional recovery wiring', () => {
     }, {browserVoice: true});
   });
 
-  it.each(['succeeded', 'failed', 'socket-closed', 'logout'])(
+  it.each(['succeeded', 'failed', 'socket-closed', 'logout', 'failback'])(
     'handles automatic Available outcome %s after browser-station recovery',
     async (outcome) => {
       await withRouting(
-        async ({cc, requests, connectBackup, login}) => {
+        async ({cc, requests, connectBackup, login, startSwitch}) => {
           const calling = cc.webCallingService;
           const line = {mobiusDeviceId: 'browser-line', deregister: jest.fn()};
           const state = jest.fn();
@@ -7067,6 +7067,21 @@ describe('regional recovery wiring', () => {
           await flush();
           expect(stateRequests()).toHaveLength(1);
           expect(stateRequests()[0].body).toMatchObject({state: 'Available'});
+          if (outcome === 'failback') {
+            startSwitch('FAILBACK');
+            const failback = state.mock.calls.at(-1)[0];
+            expect(failback).toMatchObject({status: 'recovering', trackingId: 'FAILBACK'});
+
+            jest.advanceTimersByTime(20000);
+            await flush();
+
+            expect(state).toHaveBeenLastCalledWith({...failback, autoAvailable: 'failed'});
+            expect(cc.services.connectionService.getRecoveryState())
+              .toEqual({...failback, autoAvailable: 'failed'});
+            expect(cc.services.webSocketManager.hasUsableSocket()).toBe(false);
+
+            return;
+          }
           backup.message({
             ...agentFrame(
               outcome === 'failed'
@@ -7556,6 +7571,80 @@ describe('regional recovery wiring', () => {
         ...(loginFailure === 1035 ? ['/v1/agents/reload'] : []),
       ]);
     }, {browserVoice: true});
+  });
+
+  it.each([
+    {title: 'a transient reload succeeds', exhausted: false},
+    {title: 'transient retries and fallback are exhausted', exhausted: true},
+  ])('finishes ordinary 409 recovery when $title', async ({exhausted}) => {
+    await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, login}) => {
+      await login();
+      const state = jest.fn();
+      cc.on('region:stateChange', state);
+      const start = requests.length;
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
+      currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
+      const replacement = currentRouting();
+      replacement.welcome();
+      await flush();
+
+      const failures = exhausted ? 4 : 1;
+      for (let attempt = 0; attempt < failures; attempt += 1) {
+        replacement.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_FAILED, {reasonCode: 1037}));
+        await flush();
+        const delay = [2000, 4000, 8000][attempt];
+        if (delay !== undefined) {
+          jest.advanceTimersByTime(delay);
+          await flush();
+        }
+      }
+
+      if (exhausted) {
+        expect(requests.at(-1).resource).toBe('/v1/agents/login');
+        replacement.message({
+          ...agentFrame(CC_EVENTS.AGENT_STATION_LOGIN_FAILED, {reasonCode: 9999}),
+          type: CC_EVENTS.AGENT_STATION_LOGIN,
+        });
+      } else {
+        expect(requests.filter(({resource}) => resource === '/v1/agents/reload')).toHaveLength(2);
+        replacement.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
+      }
+      await flush();
+
+      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({
+        status: exhausted ? 'stationLoginRequired' : 'ready',
+      }));
+      expect(requests.slice(start).filter(({resource}) => resource === '/v1/agents/login'))
+        .toHaveLength(exhausted ? 1 : 0);
+      expect(cc.services.webSocketManager.hasUsableSocket()).toBe(true);
+    });
+  });
+
+  it.each([
+    {title: 'automatic relogin is disabled', loggedIn: true, allowRelogin: false},
+    {title: 'the station is logged out', loggedIn: false, allowRelogin: true},
+  ])('ends ordinary 409 recovery when $title', async ({loggedIn, allowRelogin}) => {
+    await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, login}) => {
+      await login();
+      cc.agentConfig.isAgentLoggedIn = loggedIn;
+      cc.$config.allowAutomatedRelogin = allowRelogin;
+      const state = jest.fn();
+      cc.on('region:stateChange', state);
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
+      currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
+      currentRouting().welcome();
+      await flush();
+
+      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({
+        status: 'stationLoginRequired',
+        reason: allowRelogin ? 'session-restore-failed' : 'automatic-relogin-disabled',
+      }));
+      expect(requests.some(({resource}) => resource === '/v1/agents/reload')).toBe(false);
+    });
   });
 
   it('ends regional recovery if station restoration rejects expired credentials', async () => {

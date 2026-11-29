@@ -42,7 +42,6 @@ const lost = {
 describe('ConnectionService', () => {
   let connectionService: ConnectionService;
   let mockWebSocketManager: SocketManagerDouble;
-  let failures: jest.Mock;
   let events: jest.Mock;
   const mockSubscribeRequest: SubscribeRequest = {
     force: true,
@@ -73,11 +72,9 @@ describe('ConnectionService', () => {
       subscribeRequest: mockSubscribeRequest,
     });
     jest.spyOn(MetricsManager, 'getInstance').mockReturnValue({trackEvent: jest.fn()} as any);
-    failures = jest.fn();
     events = jest.fn();
     reset();
     connectionService.on('connectionLost', events);
-    connectionService.on('reconnectFailed', failures);
   });
 
   afterEach(() => {
@@ -242,8 +239,6 @@ describe('ConnectionService', () => {
     mockWebSocketManager.initWebSocket.mockRejectedValueOnce(error);
     lose();
     await tick(5000);
-    expect(failures).toHaveBeenCalledTimes(1);
-    expect(failures).toHaveBeenCalledWith(error);
     await tick(4999);
     expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(1);
     await tick(1);
@@ -292,21 +287,6 @@ describe('ConnectionService', () => {
     await flush();
     expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(1);
     expect(events.mock.calls.filter(([event]) => event.isSocketReconnected)).toHaveLength(0);
-    expect(failures).not.toHaveBeenCalled();
-  });
-
-  it('forwards the raw connection failure and lets its caller stop retries', async () => {
-    const error = {statusCode: 409, body: {reason: 'consumer-classified-failure'}};
-    mockWebSocketManager.initWebSocket.mockRejectedValueOnce(error);
-    connectionService.once('reconnectFailed', () => connectionService.stop());
-    lose();
-    await tick(5000);
-    expect(failures).toHaveBeenCalledTimes(1);
-    expect(failures).toHaveBeenCalledWith(error);
-    expect(mockWebSocketManager.listenerCount('socketClose')).toBe(0);
-    await tick(60000);
-    expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(1);
-    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('reports an externally restored socket once before ordinary keepalives resume', () => {
@@ -323,7 +303,6 @@ describe('ConnectionService', () => {
     mockWebSocketManager.emit('socketClose', {shouldReconnect: false});
     await tick(60000);
     expect(mockWebSocketManager.initWebSocket).not.toHaveBeenCalled();
-    expect(failures).not.toHaveBeenCalled();
     expect(mockWebSocketManager.listenerCount('socketClose')).toBe(0);
   });
 

@@ -2573,7 +2573,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       outcome = 'failed';
     }
     connection.recordRecoveryDiagnostic('auto-available', outcome, 1, startedAt);
-    connection.publishRegionState({...state, autoAvailable: outcome});
+    connection.publishRegionState({...connection.getRecoveryState(), autoAvailable: outcome});
   }
 
   /**
@@ -2609,19 +2609,32 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         'event=handleConnectionReconnect | Connection reconnected attempting to request silent relogin',
         {module: CC_FILE, method: METHODS.HANDLE_CONNECTION_LOST}
       );
+      const connection = this.services.connectionService;
       if (
         this.$config?.allowAutomatedRelogin &&
         this.agentConfig?.isAgentLoggedIn !== false &&
-        this.services.connectionService.getRecoveryState()?.status !== 'stationLoginRequired'
+        connection.getRecoveryState()?.status !== 'stationLoginRequired'
       ) {
         try {
           await this.silentRelogin();
           this.initializeRTDWebSocket();
         } catch (error) {
           const failure = normalizeRecoveryFailure(error);
-          if (failure.status === 401 || failure.status === 403)
-            this.services.connectionService.handleReconnectFailed(error);
+          if (
+            failure.status === 401 ||
+            failure.status === 403 ||
+            connection.getRecoveryState()?.status === 'recovering'
+          )
+            connection.handleReconnectFailed(error);
         }
+      } else if (connection.getRecoveryState()?.status === 'recovering') {
+        connection.publishRegionState({
+          status: 'stationLoginRequired',
+          reason: this.$config?.allowAutomatedRelogin
+            ? 'session-restore-failed'
+            : 'automatic-relogin-disabled',
+        });
+        this.initializeRTDWebSocket();
       }
     }
   };
@@ -2753,7 +2766,9 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     });
 
     try {
-      const reLoginResponse = await this.restoreStationSession(regional);
+      const reLoginResponse = await this.restoreStationSession(
+        regional || this.services.connectionService.getRecoveryState()?.status === 'recovering'
+      );
       if (!reLoginResponse) {
         const state: RegionRecoveryState = {
           status: 'stationLoginRequired',
