@@ -425,6 +425,8 @@ sequenceDiagram
 Calling setup. `saveAgentSessionToProfile()` stores the accepted session, team, state and timestamps.
 `saveStationLoginPreferences()` owns device/dial-number updates and is also used by
 `handleDeviceType()`. `initializeRTDWebSocket()` owns RTD setup.
+`removeEventListeners()` groups the existing deregistration cleanup. The connection-lost listener
+uses the same callback reference for subscription and removal.
 
 ```mermaid
 sequenceDiagram

@@ -499,6 +499,7 @@ classDiagram
 
 ### WebSocketManager members
 
+`register()` returns the validated subscribe URL; `initWebSocket()` stores it before connecting.
 `connect()` constructs the socket; `setupWebSocketHandlers()` attaches its socket and keepalive handlers.
 
 `hasUsableSocket()` requires an open socket with an accepted Welcome. Explicit close rejects a pending subscription or

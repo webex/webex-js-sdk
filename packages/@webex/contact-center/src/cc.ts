@@ -2479,6 +2479,17 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   }
 
   private removeEventListeners(): void {
+    this.taskManager.off(TASK_EVENTS.TASK_INCOMING, this.handleIncomingTask);
+    this.taskManager.off(TASK_EVENTS.TASK_HYDRATE, this.handleTaskHydrate);
+    this.taskManager.off(TASK_EVENTS.TASK_MULTI_LOGIN_HYDRATE, this.handleTaskMultiLoginHydrate);
+    this.taskManager.off(TASK_EVENTS.TASK_MERGED, this.handleTaskMerged);
+    this.taskManager.off(
+      TASK_EVENTS.TASK_CAMPAIGN_PREVIEW_RESERVATION,
+      this.handleCampaignPreviewReservation
+    );
+    this.taskManager.unregisterIncomingCallEvent();
+
+    this.services.webSocketManager.off('message', this.handleWebsocketMessage);
     this.services.connectionService.off('connectionLost', this.handleConnectionLost);
     this.services.connectionService.off(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
     this.services.connectionService.off(
@@ -2489,16 +2500,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       RECOVERY_EVENTS.STATE_CHANGED,
       this.handleRecoveryStateChange
     );
-    this.services.webSocketManager.off('message', this.handleWebsocketMessage);
-    this.taskManager.off(TASK_EVENTS.TASK_INCOMING, this.handleIncomingTask);
-    this.taskManager.off(TASK_EVENTS.TASK_HYDRATE, this.handleTaskHydrate);
-    this.taskManager.off(TASK_EVENTS.TASK_MULTI_LOGIN_HYDRATE, this.handleTaskMultiLoginHydrate);
-    this.taskManager.off(TASK_EVENTS.TASK_MERGED, this.handleTaskMerged);
-    this.taskManager.off(
-      TASK_EVENTS.TASK_CAMPAIGN_PREVIEW_RESERVATION,
-      this.handleCampaignPreviewReservation
-    );
-    this.taskManager.unregisterIncomingCallEvent();
   }
 
   private prepareRegionRecovery = (): void => {
