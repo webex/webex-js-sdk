@@ -35,18 +35,6 @@ export const WELCOME_TIMEOUT = 30000;
 export const RTD_PING_EVENT = 'rtd-online-status';
 
 /**
- * WebSocket envelope type for all AQM routing notifications (agent and task).
- * @ignore
- */
-export const ROUTING_MESSAGE_TYPE = 'RoutingMessage';
-
-/**
- * WebSocket envelope type used for agent request notifications.
- * @ignore
- */
-export const AGENT_REQUEST_EVENT_TYPE = 'AgentRequestEvent';
-
-/**
  * Timeout in milliseconds for individual HTTP requests.
  * @ignore
  */
