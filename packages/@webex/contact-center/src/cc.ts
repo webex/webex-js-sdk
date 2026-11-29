@@ -374,10 +374,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     if (this.agentConfig?.agentId) this.taskManager.invalidateRegionalTasks();
   }
 
-  private async stationLoginInternal(
-    data: AgentLogin,
-    restoringRegion = false
-  ): Promise<Agent.StationLoginSuccess> {
+  private async stationLoginInternal(data: AgentLogin): Promise<Agent.StationLoginSuccess> {
     const deviceId = this.getDeviceId(data.loginOption, data.dialNumber);
     const payload: Agent.UserStationLogin = {
       // BROWSER DN must be webrtc-{agentId} so VPOP/RTMS do not treat a bare UUID as PSTN.
@@ -392,20 +389,39 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       usesOtherDN: false,
       auxCodeId: EMPTY_STRING,
     };
-    const response = await this.services.agent.stationLogin({data: payload});
-    await this.handleStationLoginSuccess(response, payload, restoringRegion);
 
-    return response;
+    return this.services.agent.stationLogin({data: payload});
+  }
+
+  private async initializeStationCalling(loginOption: LoginOption): Promise<void> {
+    this.webCallingService.setLoginOption(loginOption);
+    this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(loginOption));
+
+    if (this.isBrowserVoiceRequired(loginOption)) {
+      await this.webCallingService.registerWebCallingLine();
+    } else if (
+      this.agentConfig.webRtcEnabled &&
+      loginOption === LoginOption.BROWSER &&
+      this.isWebRTCRegistrationDisabled()
+    ) {
+      LoggerProxy.info(
+        'Skipping web calling line registration because disableWebRTCRegistration is enabled',
+        {
+          module: CC_FILE,
+          method: METHODS.STATION_LOGIN,
+        }
+      );
+    }
   }
 
   private async handleStationLoginSuccess(
     response: Agent.ReloginSuccess | Agent.StationLoginSuccess,
-    station?: Agent.UserStationLogin,
+    station?: AgentLogin,
     restoringRegion = true
   ): Promise<void> {
     const data = response.data as Agent.ReloginSuccess['data'];
     const profile = this.agentConfig;
-    let loginOption = (station?.deviceType || data.deviceType) as LoginOption;
+    let loginOption = (station?.loginOption || data.deviceType) as LoginOption;
     let dialNumber = station?.dialNumber || data.dn || data.dialNumber;
     if (!loginOption) {
       if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
@@ -425,22 +441,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       loginOption === LoginOption.BROWSER ? this.getDeviceId(loginOption, dialNumber) : dialNumber
     );
 
-    if (
-      station &&
-      loginOption === LoginOption.BROWSER &&
-      !this.isBrowserVoiceRequired(loginOption)
-    ) {
-      this.webCallingService.setLoginOption(loginOption);
-      this.webCallingService.setBrowserVoiceRequired(false);
-      if (profile.webRtcEnabled && this.isWebRTCRegistrationDisabled()) {
-        LoggerProxy.info(
-          'Skipping web calling line registration because disableWebRTCRegistration is enabled',
-          {
-            module: CC_FILE,
-            method: METHODS.STATION_LOGIN,
-          }
-        );
-      }
+    if (station && (!restoringRegion || !this.isBrowserVoiceRequired(loginOption))) {
+      await this.initializeStationCalling(loginOption);
     } else if (loginOption) {
       await this.handleDeviceType(loginOption, profile.dn, restoringRegion);
     }
@@ -1351,7 +1353,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       }
 
-      const resp = await this.stationLoginInternal(data, manual);
+      const resp = await this.stationLoginInternal(data);
+      await this.handleStationLoginSuccess(resp, data, manual);
       const {channelsMap, ...loginData} = resp.data;
       const response = {
         ...loginData,
@@ -2797,15 +2800,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         if (stage === 'reload') reloads += 1;
         if (stage === 'fallback') {
           if (!canRestoreStation) break;
+          const station = {
+            teamId: profile.currentTeamId,
+            loginOption: profile.deviceType,
+            dialNumber: profile.dn,
+          };
           // eslint-disable-next-line no-await-in-loop -- A fallback is dispatched at most once.
-          response = await this.stationLoginInternal(
-            {
-              teamId: profile.currentTeamId,
-              loginOption: profile.deviceType,
-              dialNumber: profile.dn,
-            },
-            true
-          );
+          response = await this.stationLoginInternal(station);
+          // eslint-disable-next-line no-await-in-loop -- Apply the accepted fallback station.
+          await this.handleStationLoginSuccess(response, station);
         } else {
           // eslint-disable-next-line no-await-in-loop -- Reloads use a bounded serial budget.
           response = await this.services.agent.reload();
