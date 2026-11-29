@@ -56,6 +56,52 @@ describe('AQM routing agent', () => {
     expect(req).toBeDefined();
     expect(reqSpy).toHaveBeenCalled();
   });
+  it.each([
+    ['stationLoginV2', '/v2/agents/login', 'AgentStationLoginSuccess', 'AgentStationLoginFailed'],
+    ['logoutV2', '/v2/agents/logout', 'AgentLogoutSuccess', 'AgentLogoutFailed'],
+  ])('%s uses the V2 endpoint with the V1 notifications', (method, url, success, failure) => {
+    const data = {} as any;
+    const conf = (agent[method] as any)({data});
+
+    expect(conf).toEqual(
+      expect.objectContaining({
+        url,
+        data,
+        notifSuccess: expect.objectContaining({bind: expect.objectContaining({data: {type: success}})}),
+        notifFail: expect.objectContaining({bind: expect.objectContaining({data: {type: failure}})}),
+      })
+    );
+  });
+
+  it('reloadV2 settles on either relogin type', () => {
+    const conf = (agent.reloadV2 as any)();
+
+    expect(conf.url).toBe('/v2/agents/reload');
+    expect(conf.notifSuccess.bind).toEqual({
+      type: ['AgentReloginSuccess', 'AgentChannelReloginSuccess'],
+      data: {type: ['AgentReloginSuccess', 'AgentChannelReloginSuccess']},
+    });
+    expect(conf.notifFail.errId).toBe('Service.aqm.agent.reload');
+  });
+
+  it('stateChangeV2 sends the channel request and binds the channel notifications', () => {
+    const data = {channelType: ['chat', 'email'], state: 'Idle', auxCodeId: 'idle-1', agentId: 'a1'} as any;
+    const conf = (agent.stateChangeV2 as any)({data});
+    const envelopes = ['AgentChannelStateChange', 'AgentRequestEvent', 'RoutingMessage'];
+
+    expect(conf.url).toBe('/v2/agents/session/state');
+    expect(conf.method).toBe('PUT');
+    expect(conf.data).toBe(data);
+    expect(conf.notifSuccess.bind).toEqual({
+      type: envelopes,
+      data: {type: 'AgentChannelStateChanged'},
+    });
+    expect(conf.notifFail).toEqual({
+      bind: {type: envelopes, data: {type: 'AgentChannelStateChangeFailed'}},
+      errId: 'Service.aqm.agent.stateChange',
+    });
+  });
+
   it('buddyAgents', async () => {
     const reqSpy = jest.spyOn(fakeAqm, 'req');
     const req = await agent.buddyAgents({data: {} as any});
