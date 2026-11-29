@@ -1967,6 +1967,9 @@ describe('webex.cc', () => {
 
       webex.cc.agentConfig = {
         agentId: 'agentId',
+        currentTeamId: 'previous-team',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
         webRtcEnabled: true,
         loginVoiceOptions: ['BROWSER', 'EXTENSION', 'AGENT_DN'],
       };
@@ -1974,7 +1977,9 @@ describe('webex.cc', () => {
       const registerWebCallingLineSpy = jest.spyOn(
         webex.cc.webCallingService,
         'registerWebCallingLine'
-      );
+      ).mockImplementation(async () => {
+        expect(webex.cc.agentConfig.currentTeamId).toBe('previous-team');
+      });
 
       const mockData = {
         data: {
@@ -2047,6 +2052,11 @@ describe('webex.cc', () => {
       ]);
       expect(result).toEqual(responseMock);
       expect(webex.cc.agentConfig.deviceType).toBe(LoginOption.BROWSER);
+      expect(webex.cc.agentConfig).toMatchObject({
+        currentTeamId: 'teamId',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
+      });
 
       const onSpy = jest.spyOn(mockTaskManager, 'on');
       const emitSpy = jest.spyOn(webex.cc, 'trigger');
