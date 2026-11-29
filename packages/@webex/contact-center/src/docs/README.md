@@ -430,9 +430,8 @@ sequenceDiagram
 ### Station login, logout, and agent state
 
 `stationLoginInternal()` constructs and sends the station request. `configureStationCalling()`
-sets the selected login option and local voice requirement; `initializeStationCalling()` uses it for
+sets the selected login option and local voice requirement; `initializeWebCalling()` uses it for
 normal station-login Calling setup. `handleDeviceType()` retains the existing reload Calling setup.
-`saveAgentSessionToProfile()` writes only the Profile fields supplied by its caller, and
 `updateWellnessSession()` accepts the backend session ID. `initializeRTDWebSocket()` owns RTD setup.
 `removeEventListeners()` groups the existing deregistration cleanup. The connection-lost listener
 uses the same callback reference for subscription and removal.
