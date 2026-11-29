@@ -374,7 +374,7 @@ ContactCenter owns station reload retries, fallback login, and existing-session 
 station-recovery call has its own bounded retry budget, as in Desktop. Public station
 login and recovery fallback share the private `stationLoginInternal()` request. The recovery retry loop
 applies the accepted session once for reload and fallback, then restores Calling and the existing Webex
-App hooks. `getReloadStation()` resolves station values only for reload responses.
+App hooks. Station values are resolved directly in the reload path.
 The accepted Profile holds the station team, device type, and dial number; reload updates returned
 values and retains omitted station details for a later fallback login.
 After connection and station restoration, ContactCenter resumes ordinary monitoring, publishes

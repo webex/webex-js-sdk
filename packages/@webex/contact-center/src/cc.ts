@@ -434,23 +434,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.agentConfig.dn = this.agentConfig.defaultDn;
   }
 
-  private getReloadStation(
-    data: Agent.ReloginSuccess['data']
-  ): Pick<AgentLogin, 'loginOption' | 'dialNumber'> {
-    const profile = this.agentConfig;
-    let loginOption = data.deviceType as LoginOption;
-    let dialNumber = data.dn || data.dialNumber;
-    if (!loginOption) {
-      if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
-      else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`) loginOption = LoginOption.BROWSER;
-      else if (dialNumber && data.isExtension === false) loginOption = LoginOption.AGENT_DN;
-      else loginOption = profile.deviceType;
-    }
-    if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
-
-    return {loginOption, dialNumber};
-  }
-
   private clearStationSession(): void {
     this.cancelAutoAvailable();
     this.clearStationProfile();
@@ -2852,17 +2835,23 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           this.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
         this.saveAgentSessionToProfile(response);
         const {data} = response;
-        const station =
-          data.type === CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS
-            ? {loginOption: profile.deviceType, dialNumber: profile.dn}
-            : this.getReloadStation(data);
-        if (station.loginOption) {
+        let loginOption = profile.deviceType;
+        let dialNumber = profile.dn;
+        if (data.type !== CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS) {
+          loginOption = data.deviceType as LoginOption;
+          dialNumber = data.dn || data.dialNumber;
+          if (!loginOption) {
+            if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
+            else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`)
+              loginOption = LoginOption.BROWSER;
+            else if (dialNumber && data.isExtension === false) loginOption = LoginOption.AGENT_DN;
+            else loginOption = profile.deviceType;
+          }
+          if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
+        }
+        if (loginOption) {
           // eslint-disable-next-line no-await-in-loop -- Apply the accepted station once.
-          await this.handleDeviceType(
-            station.loginOption,
-            station.dialNumber,
-            regional || stage !== 'reload'
-          );
+          await this.handleDeviceType(loginOption, dialNumber, regional || stage !== 'reload');
         }
         // eslint-disable-next-line no-await-in-loop -- Run the accepted station's existing hooks once.
         await this.ensureWxAppPostStationLogin();
