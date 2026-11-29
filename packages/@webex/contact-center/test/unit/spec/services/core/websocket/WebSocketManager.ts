@@ -451,7 +451,7 @@ describe('WebSocketManager subscription and connection', () => {
     webSocketManager.close(false, url);
     expectReleased(socket);
     const calls = (LoggerProxy.log as jest.Mock).mock.calls;
-    expect(calls).toContainEqual(['WebSocket connection closed', {
+    expect(calls).toContainEqual(['[WebSocketStatus] | event=webSocketClose | WebSocket connection closed manually', {
       module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CLOSE,
     }]);
     expect(JSON.stringify(calls)).not.toContain('private-sentinel');

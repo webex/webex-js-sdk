@@ -93,10 +93,10 @@ export class WebSocketManager extends EventEmitter {
     this.cleanupWebSocket(interrupted());
     if (hadSocket) this.emit('socketClose', {shouldReconnect});
     if (reason)
-      LoggerProxy.log('WebSocket connection closed', {
-        module: WEB_SOCKET_MANAGER_FILE,
-        method: METHODS.CLOSE,
-      });
+      LoggerProxy.log(
+        '[WebSocketStatus] | event=webSocketClose | WebSocket connection closed manually',
+        {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CLOSE}
+      );
   }
 
   handleConnectionLost(event: ConnectionLostDetails) {
@@ -153,6 +153,9 @@ export class WebSocketManager extends EventEmitter {
   }
 
   private connect(): void {
+    if (!this.url) {
+      return;
+    }
     LoggerProxy.log('[WebSocketStatus] | event=webSocketConnecting | Connecting to WebSocket', {
       module: WEB_SOCKET_MANAGER_FILE,
       method: METHODS.CONNECT,
@@ -167,6 +170,7 @@ export class WebSocketManager extends EventEmitter {
     this.websocket.onopen = () => {
       if (this.websocket !== websocket) return;
       this.isSocketClosed = false;
+      this.shouldReconnect = true;
 
       this.websocket.send(JSON.stringify({keepalive: 'true'}));
       this.keepaliveWorker.onmessage = (keepAliveEvent: {data: any}) => {
@@ -215,8 +219,10 @@ export class WebSocketManager extends EventEmitter {
       if (eventData.type === CC_EVENTS.WELCOME) {
         this.isWelcomeReceived = true;
         clearTimeout(this.welcomeTimer);
-        this.welcomePromiseResolve?.(eventData.data as WelcomeResponse);
-        this.welcomePromiseResolve = null;
+        if (this.welcomePromiseResolve) {
+          this.welcomePromiseResolve(eventData.data as WelcomeResponse);
+          this.welcomePromiseResolve = null;
+        }
         this.welcomePromiseReject = null;
       }
 
