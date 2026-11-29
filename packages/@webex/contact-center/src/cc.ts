@@ -441,7 +441,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       loginOption === LoginOption.BROWSER ? this.getDeviceId(loginOption, dialNumber) : dialNumber
     );
 
-    if (station && (!restoringRegion || !this.isBrowserVoiceRequired(loginOption))) {
+    if (
+      station &&
+      loginOption === LoginOption.BROWSER &&
+      (!restoringRegion || !this.isBrowserVoiceRequired(loginOption))
+    ) {
       await this.initializeStationCalling(loginOption);
     } else if (loginOption) {
       await this.handleDeviceType(loginOption, profile.dn, restoringRegion);
