@@ -56,7 +56,7 @@ export class WebSocketManager extends EventEmitter {
   }): Promise<WelcomeResponse> {
     const {body: connectionConfig, resource} = options;
     try {
-      await this.register(connectionConfig, resource);
+      this.url = await this.register(connectionConfig, resource);
     } catch (error) {
       LoggerProxy.error(`[WebSocketStatus] | Error in registering Websocket ${error}`, {
         module: WEB_SOCKET_MANAGER_FILE,
@@ -131,7 +131,7 @@ export class WebSocketManager extends EventEmitter {
         );
       }
 
-      this.url = webSocketUrl;
+      return webSocketUrl;
     } catch (e) {
       LoggerProxy.error(
         `Register API Failed, Request to RoutingNotifs websocket registration API failed ${e}`,
