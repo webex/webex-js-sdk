@@ -369,9 +369,10 @@ sequenceDiagram
 
 ### Station login, logout, and agent state
 
-`stationLoginInternal()` constructs and sends the request, then calls `handleStationLoginSuccess()` for
-Calling setup and station preferences. `saveStationLoginPreferences()` saves the accepted device/dial-number
-details, and `initializeRTDWebSocket()` owns RTD setup.
+`stationLoginInternal()` constructs and sends the station request. `initializeStationCalling()` owns
+Calling setup, and `saveStationLoginPreferences()` saves the accepted device/dial-number preferences.
+The request and Calling helpers are reused unchanged by the dependent recovery change.
+`initializeRTDWebSocket()` owns RTD setup.
 
 ```mermaid
 sequenceDiagram

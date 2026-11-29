@@ -342,17 +342,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       usesOtherDN: false,
       auxCodeId: EMPTY_STRING,
     };
-    const response = await this.services.agent.stationLogin({data: payload});
-    await this.handleStationLoginSuccess(response, payload);
 
-    return response;
+    return this.services.agent.stationLogin({data: payload});
   }
 
-  private async handleStationLoginSuccess(
-    response: Agent.StationLoginSuccess,
-    station: Agent.UserStationLogin
-  ): Promise<void> {
-    const loginOption = station.deviceType as LoginOption;
+  private async initializeStationCalling(loginOption: LoginOption): Promise<void> {
     this.webCallingService.setLoginOption(loginOption);
     this.webCallingService.setBrowserVoiceRequired(this.isBrowserVoiceRequired(loginOption));
 
@@ -371,9 +365,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       );
     }
-    this.updateWellnessSession(response.data.agentSessionId);
-    this.agentConfig.currentTeamId = response.data.teamId;
-    this.saveStationLoginPreferences(loginOption, station.dialNumber);
   }
 
   private saveStationLoginPreferences(loginOption: LoginOption, dialNumber?: string): void {
@@ -1270,6 +1261,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
+      await this.initializeStationCalling(data.loginOption);
+      this.updateWellnessSession(resp.data.agentSessionId);
+      this.agentConfig.currentTeamId = resp.data.teamId;
+      this.saveStationLoginPreferences(data.loginOption, data.dialNumber);
       const {channelsMap, ...loginData} = resp.data;
       const response = {
         ...loginData,
