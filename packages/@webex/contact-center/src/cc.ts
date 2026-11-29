@@ -334,7 +334,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   /** Registration generation that owns the wellness idle-code cache and in-flight lookups. */
   private wellnessRegistrationGeneration = 0;
-  private rtdPaused = true;
+  private rtdSubscriptionStarted = false;
   private pendingAutoAvailable = false;
 
   /** Stops transports and clears registration state. */
@@ -749,13 +749,18 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   }
 
   private pauseRtd(reason?: string): void {
-    const wasSubscribed = !this.rtdPaused;
-    this.rtdPaused = true;
+    const wasStarted = this.rtdSubscriptionStarted;
+    this.rtdSubscriptionStarted = false;
     const manager = this.services.rtdWebSocketManager;
     manager.off('message', this.handleRTDWebsocketMessage);
-    if (wasSubscribed || reason) manager.close(false, reason ?? 'regionRecovery');
-    if (wasSubscribed) this.taskManager.clearAISummaryState();
+    if (wasStarted || reason) manager.close(false, reason ?? 'regionRecovery');
+    if (wasStarted) this.taskManager.clearAISummaryState();
   }
+
+  private handleRTDWebsocketClose = (): void => {
+    this.rtdSubscriptionStarted = false;
+    this.services.rtdWebSocketManager.off('message', this.handleRTDWebsocketMessage);
+  };
 
   private initializeRTDWebSocket(): void {
     /**
@@ -763,7 +768,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
      * Extend this condition when additional AI RTD features are introduced.
      * Wellness break notifications also arrive on this websocket.
      */
-    if (!this.rtdPaused) return;
+    if (this.rtdSubscriptionStarted) return;
     if (
       this.agentConfig.aiFeature?.realtimeTranscripts?.enable ||
       this.agentConfig.aiFeature?.suggestedResponses?.enable ||
@@ -771,7 +776,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       this.agentConfig.aiFeature?.generatedSummaries?.consultTransferSummariesEnabled === true ||
       this.agentConfig.isWellnessBreakEnabled
     ) {
-      this.rtdPaused = false;
+      this.rtdSubscriptionStarted = true;
       LoggerProxy.info('Connecting to RTD websocket', {
         module: CC_FILE,
         method: METHODS.CONNECT_WEBSOCKET,
@@ -790,6 +795,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           this.services.rtdWebSocketManager.on('message', this.handleRTDWebsocketMessage);
         })
         .catch((error) => {
+          this.rtdSubscriptionStarted = false;
           LoggerProxy.error(`Error connecting to RTD websocket ${error}`, {
             module: CC_FILE,
             method: METHODS.CONNECT_WEBSOCKET,
@@ -2468,6 +2474,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * @private
    */
   private setupEventListeners() {
+    this.services.rtdWebSocketManager.on('socketClose', this.handleRTDWebsocketClose);
     this.services.connectionService.on('connectionLost', this.handleConnectionLost);
     this.services.connectionService.on(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
     this.services.connectionService.on(
@@ -2493,6 +2500,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.taskManager.unregisterIncomingCallEvent();
 
     this.services.webSocketManager.off('message', this.handleWebsocketMessage);
+    this.services.rtdWebSocketManager.off('socketClose', this.handleRTDWebsocketClose);
     this.services.connectionService.off('connectionLost', this.handleConnectionLost);
     this.services.connectionService.off(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
     this.services.connectionService.off(

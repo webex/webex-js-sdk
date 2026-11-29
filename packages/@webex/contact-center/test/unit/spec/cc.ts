@@ -1196,6 +1196,28 @@ describe('webex.cc', () => {
     );
   });
 
+  describe('RTD subscription startup', () => {
+    it('starts the first subscription and keeps one while setup is pending or active', async () => {
+      webex.cc.agentConfig = {
+        aiFeature: {realtimeTranscripts: {enable: true}},
+      };
+      const ready = createDeferred<void>();
+      const rtd = webex.cc.services.rtdWebSocketManager;
+      rtd.initWebSocket.mockReturnValueOnce(ready.promise);
+
+      webex.cc['initializeRTDWebSocket']();
+      webex.cc['initializeRTDWebSocket']();
+      expect(rtd.initWebSocket).toHaveBeenCalledTimes(1);
+
+      ready.resolve(undefined);
+      await flushMicrotasks();
+      webex.cc['initializeRTDWebSocket']();
+
+      expect(rtd.initWebSocket).toHaveBeenCalledTimes(1);
+      expect(rtd.on.mock.calls.filter(([event]) => event === 'message')).toHaveLength(1);
+    });
+  });
+
   describe('AI summary lifecycle wiring', () => {
     const sentinels = [
       'summary-sentinel-cc-lifecycle',
@@ -6337,6 +6359,7 @@ describe('regional recovery wiring', () => {
     initialSubscribeFailure?: SubscribeFailure;
     multiRegionEnabled?: boolean | null;
     rtdEnabled?: boolean;
+    rtdInitialFailure?: number;
     rtdReconnectFailure?: number;
     browserVoice?: boolean;
   };
@@ -6348,6 +6371,7 @@ describe('regional recovery wiring', () => {
       initialSubscribeFailure,
       multiRegionEnabled = true,
       rtdEnabled = false,
+      rtdInitialFailure,
       rtdReconnectFailure,
       browserVoice = false,
     }: RoutingOptions = {}
@@ -6441,6 +6465,9 @@ describe('regional recovery wiring', () => {
         }
         if (resource === 'v1/realtime/subscribe') {
           rtdSubscribes += 1;
+          if (rtdSubscribes === 1 && rtdInitialFailure) {
+            throw {statusCode: rtdInitialFailure};
+          }
           if (rtdSubscribes > 1 && rtdReconnectFailure) {
             throw {statusCode: rtdReconnectFailure};
           }
@@ -6595,6 +6622,7 @@ describe('regional recovery wiring', () => {
         await registration;
         await flush();
         expect(incomingCalls()).toBe(1);
+        expect(cc.services.rtdWebSocketManager.listenerCount('socketClose')).toBe(1);
       };
 
       expect(incomingCalls()).toBe(0);
@@ -6602,6 +6630,7 @@ describe('regional recovery wiring', () => {
       emitTasks();
       expect(received).toEqual([]);
       expect(incomingCalls()).toBe(0);
+      expect(cc.services.rtdWebSocketManager.listenerCount('socketClose')).toBe(0);
 
       await cc.deregister();
       emitTasks();
@@ -6620,6 +6649,7 @@ describe('regional recovery wiring', () => {
       emitTasks();
       expect(received).toEqual([...taskEvents, ...taskEvents]);
       expect(incomingCalls()).toBe(0);
+      expect(cc.services.rtdWebSocketManager.listenerCount('socketClose')).toBe(0);
 
       await register();
       emitTasks();
@@ -7782,6 +7812,46 @@ describe('regional recovery wiring', () => {
       await flush();
       expect(cc.services.rtdWebSocketManager.hasUsableSocket()).toBe(true);
     }, {rtdEnabled: true});
+  });
+
+  it.each([
+    {title: 'its initial subscription fails', rtdInitialFailure: 503},
+    {title: 'its accepted socket closes'},
+  ])('restarts RTD on ordinary reconnect after $title', async ({rtdInitialFailure}) => {
+    await withRouting(async ({cc, requests, sockets, currentRouting, login}) => {
+      const rtd = cc.services.rtdWebSocketManager;
+      const original = sockets.find((socket) => socket.url.includes('rtd.'));
+      if (original) {
+        original.welcome();
+        await flush();
+      }
+      await login();
+      if (original) original.lose();
+      expect(rtd.listenerCount('message')).toBe(0);
+
+      currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
+      const replacement = currentRouting();
+      replacement.welcome();
+      await flush();
+      replacement.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
+      await flush();
+
+      const rtdRequests = () => requests.filter(({resource}) => resource === RTD_SUBSCRIBE_API);
+      expect(rtdRequests()).toHaveLength(2);
+      const restoredRtd = sockets.filter((socket) => socket.url.includes('rtd.')).at(-1);
+      expect(restoredRtd).not.toBe(original);
+      restoredRtd.welcome();
+      await flush();
+      expect(rtd.hasUsableSocket()).toBe(true);
+      expect(rtd.listenerCount('message')).toBe(1);
+
+      cc['initializeRTDWebSocket']();
+      await flush();
+      expect(rtdRequests()).toHaveLength(2);
+      expect(rtd.listenerCount('message')).toBe(1);
+    }, {rtdEnabled: true, rtdInitialFailure});
   });
 
   it('keeps RTD connected when ordinary reconnect restores a new station session', async () => {

@@ -385,6 +385,10 @@ After station acknowledgement, ConnectionService resumes ordinary monitoring and
 mismatch refreshes U2C and retries subscribe once inside ConnectionService. Ordinary reconnect also
 reconnects RTD after station restoration when a 409 discovery refresh paused it.
 
+`rtdSubscriptionStarted` starts false and records pending or active RTD setup. Setup failure,
+socket closure, and explicit teardown clear it so later initialization can subscribe again.
+Socket closure also removes the old message listener before a replacement subscription.
+
 Station reload, login, and agent-state requests retain the existing AQM matching and timeout.
 ContactCenter schedules Auto-Available after required browser voice is ready and invokes the existing
 `setAgentState()` (CONTACT_CENTER-R-015). Initial reload, ordinary reconnect, and regional recovery
