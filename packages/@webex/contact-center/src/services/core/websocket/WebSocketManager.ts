@@ -86,17 +86,17 @@ export class WebSocketManager extends EventEmitter {
     return this.isWelcomeReceived && this.websocket?.readyState === 1;
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Keep existing callers compatible.
   close(shouldReconnect: boolean, reason = 'Unknown') {
     this.shouldReconnect = shouldReconnect;
     const hadSocket = Boolean(this.websocket);
     if (!hadSocket && !this.welcomePromiseReject) return;
     this.cleanupWebSocket(interrupted());
     if (hadSocket) this.emit('socketClose', {shouldReconnect});
-    if (reason)
-      LoggerProxy.log(
-        '[WebSocketStatus] | event=webSocketClose | WebSocket connection closed manually',
-        {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CLOSE}
-      );
+    LoggerProxy.log(
+      '[WebSocketStatus] | event=webSocketClose | WebSocket connection closed manually',
+      {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CLOSE}
+    );
   }
 
   handleConnectionLost(event: ConnectionLostDetails) {
