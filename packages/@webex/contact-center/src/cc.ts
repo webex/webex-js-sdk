@@ -62,7 +62,6 @@ import {
   sanitizeForObservability,
   createRegionRecoveryError,
   normalizeRecoveryFailure,
-  isRegionRecoveryError,
 } from './services/core/Utils';
 import {
   Profile,
@@ -338,21 +337,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private rtdPaused = true;
   private pendingAutoAvailable = false;
 
-  private clearStationProfile(): void {
-    if (this.agentConfig) {
-      this.agentConfig.isAgentLoggedIn = false;
-      this.agentConfig.currentTeamId = undefined;
-      this.agentConfig.deviceType = undefined;
-      this.agentConfig.dn = undefined;
-      this.agentConfig.defaultDn = undefined;
-    }
-  }
-
   /** Stops transports and clears registration state. */
   private terminateRegistration(): void {
     this.cancelAutoAvailable();
     this.wellnessRegistrationGeneration += 1;
-    this.clearStationProfile();
+    if (this.agentConfig) this.agentConfig.isAgentLoggedIn = false;
     this.wellbeingBreakIdleCode = undefined;
     this.services.connectionService.endRegistration();
     this.pauseRtd('registrationEnded');
@@ -423,7 +412,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   private clearStationSession(): void {
     this.cancelAutoAvailable();
-    this.clearStationProfile();
+    if (this.agentConfig) this.agentConfig.isAgentLoggedIn = false;
     this.updateWellnessSession();
     this.services.connectionService.stationLoggedOut();
   }
@@ -799,7 +788,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         method: METHODS.CONNECT_WEBSOCKET,
       });
 
-      this.services.rtdWebSocketManager.on('message', this.handleRTDWebsocketMessage);
       this.services.rtdWebSocketManager
         .initWebSocket({
           body: this.getConnectionConfig(),
@@ -810,6 +798,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             module: CC_FILE,
             method: METHODS.CONNECT_WEBSOCKET,
           });
+          this.services.rtdWebSocketManager.on('message', this.handleRTDWebsocketMessage);
         })
         .catch((error) => {
           LoggerProxy.error(`Error connecting to RTD websocket ${error}`, {
@@ -932,7 +921,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         this.services.connectionService.handleReconnectFailed(error);
       this.removeEventListeners();
       this.services.connectionService.setRecoverySettings();
-      if (isRegionRecoveryError(error)) throw error;
       this.metricsManager.trackEvent(
         METRIC_EVENT_NAMES.WEBSOCKET_REGISTER_FAILED,
         {
@@ -1245,7 +1233,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     } catch (error) {
       if (error?.name === 'AbortError') throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
       this.updateWellnessSession();
-      if (isRegionRecoveryError(error)) throw error;
       LoggerProxy.error(`Error during register: ${error}`, {
         module: CC_FILE,
         method: METHODS.CONNECT_WEBSOCKET,
@@ -2639,27 +2626,29 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     );
     let stage: 'reload' | 'fallback' | 'post1035' = 'reload';
     let reloads = 0;
+    let response: Agent.ReloginSuccess | Agent.StationLoginSuccess;
     const manager = this.services.webSocketManager;
     while (!regional || manager.hasUsableSocket()) {
       const diagnosticStage = stage === 'fallback' ? 'fallback-login' : 'reload';
       const attempt = stage === 'fallback' ? 1 : reloads + 1;
       const startedAt = Date.now();
-      let response: Agent.ReloginSuccess | Agent.StationLoginSuccess;
       try {
         if (stage === 'reload') reloads += 1;
         if (stage === 'fallback') {
           if (!canRestoreStation) break;
-          const station = {
+          // eslint-disable-next-line no-await-in-loop -- A fallback is dispatched at most once.
+          response = await this.stationLoginInternal({
             teamId: profile.currentTeamId,
             loginOption: profile.deviceType,
             dialNumber: profile.dn,
-          };
-          // eslint-disable-next-line no-await-in-loop -- A fallback is dispatched at most once.
-          response = await this.stationLoginInternal(station);
+          });
         } else {
           // eslint-disable-next-line no-await-in-loop -- Reloads use a bounded serial budget.
           response = await this.services.agent.reload();
         }
+        if (regional)
+          connection.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
+        break;
       } catch (error) {
         if (regional && !manager.hasUsableSocket())
           throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
@@ -2671,39 +2660,21 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           regional && stage === 'reload' && category === 'transient'
             ? STATION_RELOAD_RETRY_DELAYS_MS[reloads - 1]
             : undefined;
-        if (category === 'auth') {
-          if (regional)
-            connection.recordRecoveryDiagnostic(
-              diagnosticStage,
-              'failed',
-              attempt,
-              startedAt,
-              failure
-            );
-          throw error;
-        }
-        if (stage === 'fallback' && category === 'exists') stage = 'post1035';
-        else if (stage === 'reload') {
-          if (retryDelay === undefined) stage = 'fallback';
-        } else {
-          if (regional)
-            connection.recordRecoveryDiagnostic(
-              diagnosticStage,
-              'failed',
-              attempt,
-              startedAt,
-              failure
-            );
-          break;
-        }
+        const retrying =
+          category !== 'auth' &&
+          (stage === 'reload' || (stage === 'fallback' && category === 'exists'));
         if (regional)
           connection.recordRecoveryDiagnostic(
             diagnosticStage,
-            'retrying',
+            retrying ? 'retrying' : 'failed',
             attempt,
             startedAt,
             failure
           );
+        if (category === 'auth') throw error;
+        if (!retrying) break;
+        if (stage === 'fallback') stage = 'post1035';
+        else if (retryDelay === undefined) stage = 'fallback';
         if (retryDelay !== undefined) {
           // eslint-disable-next-line no-await-in-loop -- Station retries are serial.
           await new Promise<void>((resolve) => {
@@ -2711,39 +2682,30 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           });
         }
       }
-      if (response) {
-        if (regional && !manager.hasUsableSocket())
-          throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
-        if (regional)
-          connection.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
-        this.saveAgentSessionToProfile(response);
-        const {data} = response;
-        let loginOption = profile.deviceType;
-        let dialNumber = profile.dn;
-        if (data.type !== CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS) {
-          loginOption = data.deviceType as LoginOption;
-          dialNumber = data.dn || data.dialNumber;
-          if (!loginOption) {
-            if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
-            else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`)
-              loginOption = LoginOption.BROWSER;
-            else if (dialNumber && data.isExtension === false) loginOption = LoginOption.AGENT_DN;
-            else loginOption = profile.deviceType;
-          }
-          if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
-        }
-        if (loginOption) {
-          // eslint-disable-next-line no-await-in-loop -- Apply the accepted station once.
-          await this.handleDeviceType(loginOption, dialNumber, regional || stage !== 'reload');
-        }
-        // eslint-disable-next-line no-await-in-loop -- Run the accepted station's existing hooks once.
-        await this.ensureWxAppPostStationLogin();
-
-        return response;
-      }
     }
+    if (!response) return undefined;
+    this.saveAgentSessionToProfile(response);
+    const {data} = response;
+    let loginOption = profile.deviceType;
+    let dialNumber = profile.dn;
+    if (data.type !== CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS) {
+      loginOption = data.deviceType as LoginOption;
+      dialNumber = data.dn || data.dialNumber;
+      if (!loginOption) {
+        if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
+        else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`)
+          loginOption = LoginOption.BROWSER;
+        else if (dialNumber && data.isExtension === false) loginOption = LoginOption.AGENT_DN;
+        else loginOption = profile.deviceType;
+      }
+      if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
+    }
+    if (loginOption) {
+      await this.handleDeviceType(loginOption, dialNumber, regional || stage !== 'reload');
+    }
+    await this.ensureWxAppPostStationLogin();
 
-    return undefined;
+    return response;
   }
 
   /** Restores station state for registration, ordinary reconnect, or regional recovery. */

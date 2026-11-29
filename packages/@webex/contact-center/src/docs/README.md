@@ -373,11 +373,13 @@ conditional Available. Hosts pause new station actions during recovery.
 
 ContactCenter owns station reload retries, fallback login, and existing-session recovery. Each
 station-recovery call has its own bounded retry budget, as in Desktop. Public station
-login and recovery fallback share the private `stationLoginInternal()` request. The recovery retry loop
-applies the accepted session once for reload and fallback, then restores Calling and the existing Webex
-App hooks. Station values are resolved directly in the reload path.
+login and recovery fallback share the private `stationLoginInternal()` request. The retry loop selects
+the accepted reload or fallback response. After the loop, ContactCenter applies that session once and
+restores Calling and the existing Webex App hooks. Station values are resolved in the reload path.
 The accepted Profile holds the station team, device type, and dial number; reload updates returned
 values and retains omitted station details for a later fallback login.
+Logout marks the station logged out without clearing its team, device, or dial-number preferences;
+the logged-in flag determines whether recovery can restore it.
 After station acknowledgement, ConnectionService resumes ordinary monitoring and publishes
 `ready` or `stationLoginRequired`; ContactCenter reconnects RTD for either outcome. A recognized primary subscribe
 mismatch refreshes U2C and retries subscribe once inside ConnectionService. Ordinary reconnect also

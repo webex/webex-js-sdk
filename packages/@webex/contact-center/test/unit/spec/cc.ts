@@ -7687,6 +7687,12 @@ describe('regional recovery wiring', () => {
   ])('uses the active station after $title', async ({local, sessionId, restores}) => {
     await withRouting(async ({cc, requests, currentRouting, connectBackup, login}) => {
       await login();
+      const preferences = {
+        currentTeamId: cc.agentConfig.currentTeamId,
+        deviceType: cc.agentConfig.deviceType,
+        dn: cc.agentConfig.dn,
+        defaultDn: cc.agentConfig.defaultDn,
+      };
       const logout = local ? cc.stationLogout({logoutReason: 'User requested'}) : undefined;
       await flush();
       currentRouting().message({
@@ -7694,6 +7700,7 @@ describe('regional recovery wiring', () => {
         type: CC_EVENTS.AGENT_LOGOUT,
       });
       await logout;
+      expect(cc.agentConfig).toMatchObject({isAgentLoggedIn: restores, ...preferences});
 
       const state = jest.fn();
       cc.on('region:stateChange', state);
