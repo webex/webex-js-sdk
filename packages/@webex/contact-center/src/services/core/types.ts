@@ -11,7 +11,10 @@ import {Msg} from './GlobalTypes';
 export type Pending = {
   check: (msg: Msg) => boolean;
   handle: (msg: Msg) => void;
-  alternateBind?: string;
+  /** Plain bind print this entry correlates on (not unique per request). */
+  bindKey: string;
+  /** True once the owning request has settled and been cleared. */
+  isCleared: () => boolean;
 };
 
 export type BindType = string | string[] | {[key: string]: BindType};

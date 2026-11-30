@@ -11,6 +11,7 @@ import {WebSocketManager} from './websocket/WebSocketManager';
 export default class AqmReqs {
   private pendingRequests: Record<string, Pending> = {};
   private pendingNotifCancelrequest: Record<string, Pending> = {};
+  private requestCounter = 0;
   private webexRequest: WebexRequest;
   private webSocketManager: WebSocketManager;
 
@@ -60,10 +61,10 @@ export default class AqmReqs {
       const keyFail = c.notifFail ? this.bindPrint(c.notifFail.bind) : null;
       const keyCancel = c.notifCancel?.bind ? this.bindPrint(c.notifCancel.bind) : null;
       let k = '';
-      if (this.pendingRequests[keySuccess]) {
+      if (this.hasLiveBind(keySuccess)) {
         k = keySuccess;
       }
-      if (keyFail && this.pendingRequests[keyFail]) {
+      if (keyFail && this.hasLiveBind(keyFail)) {
         k += keyFail;
       }
       if (k && c.timeout !== 'disabled') {
@@ -77,43 +78,61 @@ export default class AqmReqs {
         return;
       }
 
+      // Every request owns unique map keys so concurrent requests sharing a bind never collide.
+      this.requestCounter += 1;
+      const requestId = this.requestCounter;
+      const uniqueKey = (bindKey: string) => `${bindKey}#${requestId}`;
+      const mapKeySuccess = uniqueKey(keySuccess);
+      const mapKeyFail = keyFail ? uniqueKey(keyFail) : null;
+      const mapKeyCancel = keyCancel ? uniqueKey(keyCancel) : null;
+
       let isClear = false;
+      const isCleared = () => isClear;
       const clear = () => {
-        delete this.pendingRequests[keySuccess];
-        if (keyFail) {
-          delete this.pendingRequests[keyFail];
+        delete this.pendingRequests[mapKeySuccess];
+        if (mapKeyFail) {
+          delete this.pendingRequests[mapKeyFail];
         }
-        if (keyCancel) {
-          delete this.pendingNotifCancelrequest[keyCancel];
+        if (mapKeyCancel) {
+          delete this.pendingNotifCancelrequest[mapKeyCancel];
         }
         isClear = true;
       };
 
-      this.pendingRequests[keySuccess] = {
+      this.pendingRequests[mapKeySuccess] = {
         check: (msg: Msg) => this.bindCheck(c.notifSuccess.bind, msg),
         handle: (msg: Msg) => {
+          if (isClear) {
+            return;
+          }
           clear();
           resolve(msg as any);
         },
+        bindKey: keySuccess,
+        isCleared,
       };
-      if (keyCancel) {
-        this.pendingRequests[keySuccess].alternateBind = keyCancel;
-        this.pendingNotifCancelrequest[keyCancel] = {
+      if (mapKeyCancel && keyCancel) {
+        this.pendingNotifCancelrequest[mapKeyCancel] = {
           check: (msg: Msg) => this.bindCheck(c.notifCancel?.bind, msg),
           handle: (msg: Msg) => {
-            const alternateBindKey = this.pendingNotifCancelrequest[keyCancel].alternateBind;
-            if (alternateBindKey) {
-              this.pendingRequests[alternateBindKey].handle(msg);
+            if (isClear) {
+              return;
             }
+            clear();
+            resolve(msg as any);
           },
-          alternateBind: keySuccess,
+          bindKey: keyCancel,
+          isCleared,
         };
       }
 
-      if (keyFail) {
-        this.pendingRequests[keyFail] = {
+      if (mapKeyFail && keyFail) {
+        this.pendingRequests[mapKeyFail] = {
           check: (msg: Msg) => this.bindCheck(c.notifFail!.bind, msg),
           handle: (msg: Msg) => {
+            if (isClear) {
+              return;
+            }
             clear();
             const notifFail = c.notifFail!;
             if ('errId' in notifFail) {
@@ -130,6 +149,8 @@ export default class AqmReqs {
               reject(notifFail.err(msg as any));
             }
           },
+          bindKey: keyFail,
+          isCleared,
         };
       }
       let response: WebexRequestPayload | null = null;
@@ -200,6 +221,17 @@ export default class AqmReqs {
         );
       }
     });
+  }
+
+  /**
+   * Checks whether a live (not yet cleared) pending request correlates on the given bind print
+   * @param bindKey - The bind print to look for
+   * @returns True if a live pending request uses this bind
+   */
+  private hasLiveBind(bindKey: string): boolean {
+    return Object.values(this.pendingRequests).some(
+      (pending) => pending.bindKey === bindKey && !pending.isCleared()
+    );
   }
 
   /**
@@ -323,6 +355,10 @@ export default class AqmReqs {
     const kReq = Object.keys(this.pendingRequests);
     for (const thisReq of kReq) {
       const req = this.pendingRequests[thisReq];
+      // An earlier handler in this pass may have cleared this entry
+      if (!req || req.isCleared()) {
+        continue;
+      }
       if (req.check(event)) {
         req.handle(event);
         isHandled = true;
@@ -333,6 +369,9 @@ export default class AqmReqs {
     const kReqAlt = Object.keys(this.pendingNotifCancelrequest);
     for (const thisReq of kReqAlt) {
       const req = this.pendingNotifCancelrequest[thisReq];
+      if (!req || req.isCleared()) {
+        continue;
+      }
       if (req.check(event)) {
         req.handle(event);
         isHandled = true;

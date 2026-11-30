@@ -707,6 +707,186 @@ describe('AqmReqs', () => {
     });
   });
 
+  describe('request isolation', () => {
+    const sharedConfig = (overrides: Record<string, any> = {}) => ({
+      host: 'fake-host',
+      url: '/v1/shared',
+      data: {},
+      err: (error: any) => error,
+      notifSuccess: {
+        bind: {type: 'RoutingMessage', data: {type: 'SharedDone', interactionId: 'interaction'}},
+      },
+      notifFail: {
+        bind: {type: 'RoutingMessage', data: {type: 'SharedFailed'}},
+        errId: 'Service.aqm.contact.consult' as const,
+      },
+      ...overrides,
+    });
+    const cancelConfig = (overrides: Record<string, any> = {}) =>
+      sharedConfig({
+        timeout: 'disabled',
+        notifCancel: {
+          bind: {type: 'RoutingMessage', data: {type: 'SharedCancelled', interactionId: 'interaction'}},
+        },
+        ...overrides,
+      });
+    const doneEvent = {type: 'RoutingMessage', data: {type: 'SharedDone', interactionId: 'interaction'}};
+    const cancelEvent = {
+      type: 'RoutingMessage',
+      data: {type: 'SharedCancelled', interactionId: 'interaction'},
+    };
+    const emit = (event: any) => webSocketManagerInstance.emit('message', JSON.stringify(event));
+    const flushPromises = async () => {
+      for (let i = 0; i < 5; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+    };
+
+    beforeEach(() => {
+      webexRequestInstance.request.mockResolvedValue(mockWebexRequestResolvedValue);
+    });
+
+    it('keeps both disabled-timeout requests with the same bind pending and settles each independently', async () => {
+      const first = aqm['createPromise'](sharedConfig({timeout: 'disabled'}));
+      const second = aqm['createPromise'](sharedConfig({timeout: 'disabled'}));
+      const settled: string[] = [];
+      first.then(() => settled.push('first'));
+      second.then(() => settled.push('second'));
+
+      expect(Object.keys(aqm['pendingRequests'])).toHaveLength(4);
+
+      emit(doneEvent);
+      await flushPromises();
+      expect(settled).toEqual(['first']);
+      expect(Object.keys(aqm['pendingRequests'])).toHaveLength(2);
+
+      emit(doneEvent);
+      await flushPromises();
+      expect(settled).toEqual(['first', 'second']);
+      expect(aqm['pendingRequests']).toEqual({});
+    });
+
+    it('rejects a duplicate bind with Service.aqm.reqs.Pending when timeout is not disabled', async () => {
+      const first = aqm['createPromise'](sharedConfig({timeout: 5000}));
+      const duplicate = aqm['createPromise'](sharedConfig({timeout: 5000}));
+
+      await expect(duplicate).rejects.toMatchObject({id: 'Service.aqm.reqs.Pending'});
+      expect(webexRequestInstance.request).toHaveBeenCalledTimes(1);
+
+      emit(doneEvent);
+      await expect(first).resolves.toEqual(doneEvent);
+      expect(aqm['pendingRequests']).toEqual({});
+    });
+
+    it.each([
+      ['timeout', 'Service.aqm.reqs.Timeout'],
+      ['HTTP failure', undefined],
+    ])('clears only its own entries on %s', async (reason) => {
+      jest.useFakeTimers();
+      (global.window as any).setTimeout = global.setTimeout;
+
+      try {
+        if (reason === 'HTTP failure') {
+          webexRequestInstance.request.mockRejectedValueOnce({headers: {}});
+        }
+        const first = aqm['createPromise'](sharedConfig({timeout: 1000}));
+        const firstOutcome = first.catch((e) => e);
+        const second = aqm['createPromise'](sharedConfig({timeout: 'disabled'}));
+
+        if (reason === 'timeout') {
+          jest.advanceTimersByTime(1000);
+        }
+        await flushPromises();
+        await firstOutcome;
+
+        expect(Object.keys(aqm['pendingRequests'])).toHaveLength(2);
+
+        emit(doneEvent);
+        await expect(second).resolves.toEqual(doneEvent);
+        expect(aqm['pendingRequests']).toEqual({});
+      } finally {
+        jest.useRealTimers();
+        (global.window as any).setTimeout = global.setTimeout;
+      }
+    });
+
+    it('ignores a cancel notification for a request that was already cleared', async () => {
+      const promise = aqm['createPromise'](cancelConfig());
+      const cancelEntry = Object.values(aqm['pendingNotifCancelrequest'])[0];
+
+      emit(doneEvent);
+      await expect(promise).resolves.toEqual(doneEvent);
+
+      expect(() => cancelEntry.handle(cancelEvent as any)).not.toThrow();
+      await expect(promise).resolves.toEqual(doneEvent);
+      expect(aqm['pendingRequests']).toEqual({});
+      expect(aqm['pendingNotifCancelrequest']).toEqual({});
+    });
+
+    it('routes a cancel to its own request when two disabled-timeout requests share binds', async () => {
+      const first = aqm['createPromise'](cancelConfig());
+      const firstCancel = Object.values(aqm['pendingNotifCancelrequest'])[0];
+      const second = aqm['createPromise'](cancelConfig());
+      const settled: string[] = [];
+      first.then(() => settled.push('first'));
+      second.then(() => settled.push('second'));
+
+      firstCancel.handle(cancelEvent as any);
+      await flushPromises();
+
+      expect(settled).toEqual(['first']);
+      expect(Object.keys(aqm['pendingRequests'])).toHaveLength(2);
+      expect(Object.keys(aqm['pendingNotifCancelrequest'])).toHaveLength(1);
+    });
+
+    it('does not throw when a handler clears entries later in the same onMessage pass', async () => {
+      const first = aqm['createPromise'](cancelConfig());
+      const second = aqm['createPromise'](cancelConfig());
+      const settled: string[] = [];
+      first.then(() => settled.push('first'));
+      second.then(() => settled.push('second'));
+      const unrelated = aqm['createPromise'](
+        sharedConfig({
+          timeout: 'disabled',
+          notifSuccess: {bind: {type: 'RoutingMessage', data: {type: 'Other'}}},
+          notifFail: undefined,
+        })
+      );
+      let unrelatedSettled = false;
+      unrelated.then(() => {
+        unrelatedSettled = true;
+      });
+
+      expect(() => emit(cancelEvent)).not.toThrow();
+      await flushPromises();
+
+      expect(settled).toEqual(['first', 'second']);
+      expect(unrelatedSettled).toBe(false);
+      expect(Object.keys(aqm['pendingRequests'])).toHaveLength(1);
+      expect(aqm['pendingNotifCancelrequest']).toEqual({});
+    });
+
+    it('settles a request only once when an event matches both its success and cancel binds', async () => {
+      const bothEvent = {type: 'RoutingMessage', data: {type: 'SharedDone', interactionId: 'interaction'}};
+      const promise = aqm['createPromise'](
+        cancelConfig({
+          notifCancel: {bind: {type: 'RoutingMessage', data: {type: 'SharedDone'}}},
+        })
+      );
+      const onResolve = jest.fn();
+      promise.then(onResolve);
+
+      expect(() => emit(bothEvent)).not.toThrow();
+      await flushPromises();
+
+      expect(onResolve).toHaveBeenCalledTimes(1);
+      expect(onResolve).toHaveBeenCalledWith(bothEvent);
+      expect(aqm['pendingRequests']).toEqual({});
+      expect(aqm['pendingNotifCancelrequest']).toEqual({});
+    });
+  });
+
   describe('typeMapCheck', () => {
     const typeMapCheck = (AqmReqs as any).typeMapCheck.bind(AqmReqs);
 
