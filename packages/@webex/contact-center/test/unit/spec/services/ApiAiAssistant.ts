@@ -1,5 +1,6 @@
 import ApiAIAssistant from '../../../../src/services/ApiAiAssistant';
 import MetricsManager from '../../../../src/metrics/MetricsManager';
+import {METRIC_EVENT_NAMES} from '../../../../src/metrics/constants';
 import LoggerProxy from '../../../../src/logger-proxy';
 import WebexRequest from '../../../../src/services/core/WebexRequest';
 import {
@@ -279,6 +280,32 @@ describe('ApiAIAssistant', () => {
     expect(typeof trackingId).toBe('string');
     expect(trackingId.startsWith('WX_CC_SDK_')).toBe(true);
     expect(result).toEqual({ok: true});
+  });
+
+  it('should not include free-text context in the real-time assistance success metric', async () => {
+    const context = 'Need assistance with credit card payment due date';
+    const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+    apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+
+    await apiAIAssistant.getRealTimeAssistance({
+      agentId: 'test-agent-id',
+      interactionId: 'interaction-1',
+      context,
+    });
+
+    expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+      METRIC_EVENT_NAMES.AI_ASSISTANT_GET_REAL_TIME_ASSISTANCE_SUCCESS,
+      {
+        agentId: 'test-agent-id',
+        orgId: 'test-org-id',
+        interactionId: 'interaction-1',
+        eventName: 'ADD_SUGGESTIONS_EXTRA_CONTEXT',
+        trackingId: expect.stringMatching(/^WX_CC_SDK_/),
+      },
+      ['operational']
+    );
+    expect(JSON.stringify(mockMetricsManager.trackEvent.mock.calls)).not.toContain('credit card');
+    expect(sendEventSpy.mock.calls[0][4]).toEqual({context});
   });
 
   it('should treat whitespace-only context as GET_SUGGESTIONS', async () => {
