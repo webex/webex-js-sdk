@@ -7,6 +7,7 @@ import testUtils from './testUtils';
 const MEDIA_OPERATION_TIMEOUT = 80000;
 // A test can set up two participants in sequence, as in space-meeting.
 const MEDIA_TEST_TIMEOUT = 180000;
+const isMediaReadyTypeString = (type) => typeof type === 'string';
 
 const addMedia = async (user, options = {}) => {
   const {microphone, camera} = options;
@@ -18,7 +19,7 @@ const addMedia = async (user, options = {}) => {
       : ['remoteAudio', 'remoteVideo'];
   }
   const pending = new Map(
-    expectedTypes.filter((type) => typeof type === 'string').map((type) => [type, new Defer()])
+    expectedTypes.filter(isMediaReadyTypeString).map((type) => [type, new Defer()])
   );
   let sdkPending = true;
   const mediaReady = (media) => {

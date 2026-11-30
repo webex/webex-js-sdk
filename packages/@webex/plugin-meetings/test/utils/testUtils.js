@@ -1,4 +1,5 @@
 const max = 30000;
+const isTimeoutDescriptionFactory = (description) => typeof description === 'function';
 const waitForSpy = (spy, event) => {
   let timer;
 
@@ -183,7 +184,7 @@ const withTimeout = async (promise, timeout = max, description = 'Operation time
       promise,
       new Promise((resolve, reject) => {
         timer = setTimeout(() => {
-          const message = typeof description === 'function' ? description() : description;
+          const message = isTimeoutDescriptionFactory(description) ? description() : description;
 
           reject(new Error(`${message} in ${timeout} ms`));
         }, timeout);
