@@ -4393,9 +4393,28 @@ describe('webex.cc', () => {
       const destination = '1234567890';
       const origin = '+19403016307';
       const types = ['behavioral', 'business', 'operational'];
+      // Representative common AQM tracking fields the real helpers return; asserting these in the
+      // full payload guards against the common-field spread being dropped from the source.
+      const commonSuccessFields = {trackingId: 'outdial-success-tracking', status: 202};
+      const commonFailureFields = {trackingId: 'outdial-failure-tracking', status: 500};
 
       beforeEach(() => {
         webex.cc.agentConfig = {outDialEp: 'test-entry-point'};
+        (MetricsManager.getCommonTrackingFieldForAQMResponse as jest.Mock).mockReturnValue(
+          commonSuccessFields
+        );
+        (MetricsManager.getCommonTrackingFieldForAQMResponseFailed as jest.Mock).mockReturnValue(
+          commonFailureFields
+        );
+      });
+
+      afterEach(() => {
+        (MetricsManager.getCommonTrackingFieldForAQMResponse as jest.Mock).mockImplementation(
+          () => ({})
+        );
+        (MetricsManager.getCommonTrackingFieldForAQMResponseFailed as jest.Mock).mockImplementation(
+          () => ({})
+        );
       });
 
       const trackedCalls = () => JSON.stringify(mockMetricsManager.trackEvent.mock.calls);
@@ -4412,7 +4431,7 @@ describe('webex.cc', () => {
 
         expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
           METRIC_EVENT_NAMES.TASK_OUTDIAL_SUCCESS,
-          {hasOrigin, mediaType: OUTDIAL_MEDIA_TYPE},
+          {...commonSuccessFields, hasOrigin, mediaType: OUTDIAL_MEDIA_TYPE},
           types
         );
         expect(trackedCalls()).not.toContain(destination);
@@ -4435,7 +4454,7 @@ describe('webex.cc', () => {
 
         expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
           METRIC_EVENT_NAMES.TASK_OUTDIAL_FAILED,
-          {hasOrigin: true, mediaType: OUTDIAL_MEDIA_TYPE},
+          {...commonFailureFields, hasOrigin: true, mediaType: OUTDIAL_MEDIA_TYPE},
           types
         );
         expect(trackedCalls()).not.toContain('12345');

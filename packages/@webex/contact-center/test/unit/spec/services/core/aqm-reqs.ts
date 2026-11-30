@@ -708,9 +708,12 @@ describe('AqmReqs', () => {
 
     describe('request timeout with sensitive response data', () => {
       const participantId = '+1/timeout-plain-secret';
+      // Non-credential probe value used only to assert the Authorization header never reaches
+      // logs or the surfaced error; it is not a token and carries no secret.
+      const sensitiveAuthHeader = 'redaction-probe-authorization-value';
       const timeoutResponse = () => ({
         statusCode: 202,
-        headers: {trackingid: 'track-123', Authorization: 'Bearer secret'},
+        headers: {trackingid: 'track-123', Authorization: sensitiveAuthHeader},
         body: {customerNumber: '+15550001111'},
       });
 
@@ -765,7 +768,7 @@ describe('AqmReqs', () => {
 
         expect(logged).not.toContain(participantId);
         expect(logged).not.toContain('+15550001111');
-        expect(logged).not.toContain('Bearer secret');
+        expect(logged).not.toContain(sensitiveAuthHeader);
         expect(aqm['pendingRequests']).toEqual({});
       });
 
@@ -778,7 +781,7 @@ describe('AqmReqs', () => {
           response: {statusCode: 202, trackingId: 'track-123'},
         });
         expect(JSON.stringify(error.details)).not.toContain('+15550001111');
-        expect(JSON.stringify(error.details)).not.toContain('Bearer');
+        expect(JSON.stringify(error.details)).not.toContain(sensitiveAuthHeader);
       });
     });
   });
