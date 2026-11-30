@@ -872,7 +872,7 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}&search=${search}&filter=${filter}&attributes=${attributes}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}&search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}&attributes=${encodeURIComponent(attributes)}`,
         method: 'GET',
       });
       expect(result).toEqual(mockResponse.body.data);
@@ -915,7 +915,7 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}&attributes=${attributes}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}&attributes=${encodeURIComponent(attributes)}`,
         method: 'GET',
       });
       expect(result).toEqual(mockResponse.body.data);
@@ -1067,7 +1067,64 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=0&pageSize=10&search=${search}&filter=${filter}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=0&pageSize=10&search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}`,
+        method: 'GET',
+      });
+    });
+
+    it('encodes crafted query parameter values', async () => {
+      const craftedSearch = 'a&b=c';
+      const craftedFilter = 'x=1&inject=true';
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: mockOutdialANI,
+        search: craftedSearch,
+        filter: craftedFilter,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?search=${encodeURIComponent(craftedSearch)}&filter=${encodeURIComponent(craftedFilter)}`,
+        method: 'GET',
+      });
+    });
+
+    it('encodes outdialANI value', async () => {
+      const craftedANI = 'ani/special?x=1';
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: craftedANI,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${encodeURIComponent(craftedANI)}/entry`,
+        method: 'GET',
+      });
+    });
+
+    it('normal parameters produce unchanged request', async () => {
+      const page = 1;
+      const pageSize = 25;
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: mockOutdialANI,
+        page,
+        pageSize,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}`,
         method: 'GET',
       });
     });

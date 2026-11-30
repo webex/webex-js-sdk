@@ -537,4 +537,76 @@ it('should register and connect to WebSocket without X-ORGANIZATION-ID header fo
       {module: WEB_SOCKET_MANAGER_FILE, method: 'webSocketOnCloseHandler'}
     );
   });
+
+  describe('WebSocketManager onmessage', () => {
+    const wsSubscribeResponse = {body: {webSocketUrl: 'wss://fake-url.cisco.com'}};
+
+    it('ignores malformed JSON frame without throwing', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValueOnce(wsSubscribeResponse);
+      await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+
+      const resolveSpy = jest.fn();
+      webSocketManager['welcomePromiseResolve'] = resolveSpy;
+      jest.clearAllMocks();
+
+      expect(() => {
+        MockWebSocket.inst.onmessage({data: 'not-json'});
+      }).not.toThrow();
+
+      expect((LoggerProxy.error as jest.Mock)).toHaveBeenCalledWith(
+        expect.stringContaining('[WebSocketStatus]'),
+        {module: WEB_SOCKET_MANAGER_FILE, method: 'connect'}
+      );
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(MockWebSocket.inst.close).not.toHaveBeenCalled();
+    });
+
+    it('ignores non-object parsed payload', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValueOnce(wsSubscribeResponse);
+      await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+
+      const resolveSpy = jest.fn();
+      webSocketManager['welcomePromiseResolve'] = resolveSpy;
+
+      expect(() => {
+        MockWebSocket.inst.onmessage({data: 'null'});
+      }).not.toThrow();
+
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(MockWebSocket.inst.close).not.toHaveBeenCalled();
+    });
+
+    it('handles valid WELCOME frame unchanged', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValueOnce(wsSubscribeResponse);
+      await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+
+      const welcomeData = {agentId: 'agent-1', orgId: 'org-1'};
+      const resolveSpy = jest.fn();
+      webSocketManager['welcomePromiseResolve'] = resolveSpy;
+      webSocketManager['isWelcomeReceived'] = false;
+
+      MockWebSocket.inst.onmessage({
+        data: JSON.stringify({type: 'Welcome', data: welcomeData}),
+      });
+
+      expect(webSocketManager['isWelcomeReceived']).toBe(true);
+      expect(resolveSpy).toHaveBeenCalledWith(welcomeData);
+      expect(MockWebSocket.inst.close).not.toHaveBeenCalled();
+    });
+
+    it('handles valid AGENT_MULTI_LOGIN frame unchanged', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValueOnce(wsSubscribeResponse);
+      await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+
+      jest.clearAllMocks();
+
+      MockWebSocket.inst.onmessage({data: JSON.stringify({type: 'AGENT_MULTI_LOGIN'})});
+
+      expect(MockWebSocket.inst.close).toHaveBeenCalled();
+      expect((LoggerProxy.error as jest.Mock)).toHaveBeenCalledWith(
+        '[WebSocketStatus] | event=agentMultiLogin | WebSocket connection closed by agent multiLogin',
+        {module: WEB_SOCKET_MANAGER_FILE, method: 'connect'}
+      );
+    });
+  });
 });
