@@ -34376,6 +34376,7 @@ __metadata:
     "@webex/internal-plugin-calendar": "workspace:*"
     "@webex/internal-plugin-device": "workspace:*"
     "@webex/internal-plugin-dss": "workspace:*"
+    "@webex/internal-plugin-identity": "workspace:*"
     "@webex/internal-plugin-llm": "workspace:*"
     "@webex/internal-plugin-mercury": "workspace:*"
     "@webex/internal-plugin-presence": "workspace:*"
