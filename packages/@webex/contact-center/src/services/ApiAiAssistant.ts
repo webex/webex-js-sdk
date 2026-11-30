@@ -463,6 +463,16 @@ export class ApiAIAssistant {
         throw detailedError;
       }
 
+      const authAgentId = this.wellnessContextProvider?.()?.agentId;
+      if (!agentId || agentId !== authAgentId || !this.isValidTranscriptIdentifier(interactionId)) {
+        const {error: detailedError} = getErrorDetails(
+          new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
+          METHODS.GET_REAL_TIME_ASSISTANCE,
+          CC_FILE
+        );
+        throw detailedError;
+      }
+
       const orgId = this.webex.credentials.getOrgId();
 
       const response = await this.sendEvent(
@@ -553,6 +563,16 @@ export class ApiAIAssistant {
         throw detailedError;
       }
 
+      const authAgentId = this.wellnessContextProvider?.()?.agentId;
+      if (!agentId || agentId !== authAgentId || !this.isValidTranscriptIdentifier(interactionId)) {
+        const {error: detailedError} = getErrorDetails(
+          new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
+          METHODS.SEND_REAL_TIME_ASSISTANCE_USER_ACTION,
+          CC_FILE
+        );
+        throw detailedError;
+      }
+
       const orgId = this.webex.credentials.getOrgId();
       const response = await this.sendEvent(
         agentId,
@@ -631,6 +651,16 @@ export class ApiAIAssistant {
     if (!this.aiFeature?.realtimeTranscripts?.enable) {
       const {error: detailedError} = getErrorDetails(
         new Error('REAL_TIME_TRANSCRIPTION_NOT_ENABLED'),
+        METHODS.FETCH_HISTORIC_TRANSCRIPTS,
+        CC_FILE
+      );
+      throw detailedError;
+    }
+
+    const authAgentId = this.wellnessContextProvider?.()?.agentId;
+    if (!agentId || agentId !== authAgentId) {
+      const {error: detailedError} = getErrorDetails(
+        new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
         METHODS.FETCH_HISTORIC_TRANSCRIPTS,
         CC_FILE
       );

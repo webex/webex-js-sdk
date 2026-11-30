@@ -94,7 +94,7 @@ describe('ApiAIAssistant', () => {
     } as unknown as jest.Mocked<MetricsManager>;
     (MetricsManager.getInstance as jest.Mock).mockReturnValue(mockMetricsManager);
 
-    wellnessContext = {isWellnessBreakEnabled: false};
+    wellnessContext = {isWellnessBreakEnabled: false, agentId: 'test-agent-id'};
     apiAIAssistant = new ApiAIAssistant(mockWebex, () => wellnessContext);
   });
 
@@ -409,6 +409,48 @@ describe('ApiAIAssistant', () => {
     }
 
     expect(errorMessage).toBe('Error while performing sendRealTimeAssistanceUserAction');
+  });
+
+  describe('authenticated agent identity enforcement', () => {
+    it('getRealTimeAssistance rejects mismatched agentId', async () => {
+      wellnessContext = {...wellnessContext, agentId: 'authenticated-agent'};
+      apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+      const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+
+      await expect(
+        apiAIAssistant.getRealTimeAssistance({agentId: 'other-agent', interactionId: 'interaction-1'})
+      ).rejects.toBeDefined();
+      expect(sendEventSpy).not.toHaveBeenCalled();
+    });
+
+    it('sendRealTimeAssistanceUserAction rejects mismatched agentId', async () => {
+      wellnessContext = {...wellnessContext, agentId: 'authenticated-agent'};
+      apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+      const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+
+      await expect(
+        apiAIAssistant.sendRealTimeAssistanceUserAction({
+          agentId: 'other-agent',
+          interactionId: 'interaction-1',
+          adaptiveCardId: 'card-1',
+          actionId: RealTimeAssistanceUserActionId.LIKE,
+        })
+      ).rejects.toBeDefined();
+      expect(sendEventSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {desc: 'valid-format mismatched agentId', agentId: 'other-agent', interactionId: 'interaction-1'},
+      {desc: 'malformed interactionId with authenticated agentId', agentId: 'test-agent-id', interactionId: 'bad id!'},
+    ])('fetchHistoricTranscripts rejects $desc', async ({agentId: callerAgentId, interactionId: callerInteractionId}) => {
+      wellnessContext = {...wellnessContext, agentId: 'test-agent-id'};
+      apiAIAssistant.setAIFeatureFlags({realtimeTranscripts: {enable: true}} as any);
+
+      await expect(
+        apiAIAssistant.fetchHistoricTranscripts(callerAgentId, callerInteractionId)
+      ).rejects.toBeDefined();
+      expect(mockWebex.request).not.toHaveBeenCalled();
+    });
   });
 
   describe('Agent Wellness Break actions', () => {
