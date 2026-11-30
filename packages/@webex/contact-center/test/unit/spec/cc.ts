@@ -33,6 +33,7 @@ import LoggerProxy from '../../../src/logger-proxy';
 import * as Utils from '../../../src/services/core/Utils';
 import {
   CC_FILE,
+  AGENT_STATE_AGENT_ID_MISMATCH,
   OUTDIAL_DIRECTION,
   OUTBOUND_TYPE,
   ATTRIBUTES,
@@ -3415,6 +3416,66 @@ describe('webex.cc', () => {
   });
 
   describe('setAgentStatus', () => {
+    beforeEach(() => {
+      webex.cc.agentConfig = {agentId: 'agent123', teams: [{id: 'team1'}]} as any;
+    });
+
+    it('should reject setAgentState for a different agentId', async () => {
+      const stateChangeSpy = jest.spyOn(webex.cc.services.agent, 'stateChange');
+
+      await expect(
+        webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle', agentId: 'other-agent'})
+      ).rejects.toThrow(AGENT_STATE_AGENT_ID_MISMATCH);
+
+      expect(stateChangeSpy).not.toHaveBeenCalled();
+      expect(getErrorDetailsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: AGENT_STATE_AGENT_ID_MISMATCH,
+          details: expect.objectContaining({
+            type: 'SDK_VALIDATION_ERROR',
+            data: {reason: AGENT_STATE_AGENT_ID_MISMATCH},
+          }),
+        }),
+        'setAgentState',
+        CC_FILE
+      );
+      expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_FAILED,
+        expect.objectContaining({state: 'Idle', auxCodeId: 'idle'}),
+        ['behavioral', 'business', 'operational']
+      );
+    });
+
+    it.each([
+      ['omitted', undefined],
+      ['matching', 'agent123'],
+    ])('should send the authenticated agentId when agentId is %s', async (_name, agentId) => {
+      const payload = {state: 'Idle', auxCodeId: 'idle'};
+      const stateChangeSpy = jest
+        .spyOn(webex.cc.services.agent, 'stateChange')
+        .mockResolvedValue({data: payload});
+
+      await webex.cc.setAgentState({...payload, agentId});
+
+      expect(stateChangeSpy).toHaveBeenCalledWith({data: {...payload, agentId: 'agent123'}});
+    });
+
+    it('should reject setAgentState when no authenticated agent is available', async () => {
+      webex.cc.agentConfig = {teams: [{id: 'team1'}]} as any;
+      const stateChangeSpy = jest.spyOn(webex.cc.services.agent, 'stateChange');
+
+      await expect(webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle'})).rejects.toThrow(
+        AGENT_STATE_AGENT_ID_MISMATCH
+      );
+
+      expect(stateChangeSpy).not.toHaveBeenCalled();
+      expect(getErrorDetailsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({details: expect.objectContaining({type: 'SDK_VALIDATION_ERROR'})}),
+        'setAgentState',
+        CC_FILE
+      );
+    });
+
     it('should reject browser voice state changes while WebRTC registration is unavailable', async () => {
       const webCallingService = webex.cc.webCallingService;
       jest.spyOn(webCallingService, 'isBrowserVoiceRequired').mockReturnValue(true);
@@ -3448,7 +3509,7 @@ describe('webex.cc', () => {
       const webCallingService = webex.cc.webCallingService;
       jest.spyOn(webCallingService, 'isBrowserVoiceRequired').mockReturnValue(true);
       jest.spyOn(webCallingService, 'isVoiceReady').mockReturnValue(false);
-      const payload = {state: 'Idle', auxCodeId: 'idle-code', agentId: 'agent-id'};
+      const payload = {state: 'Idle', auxCodeId: 'idle-code', agentId: 'agent123'};
       const stateChangeSpy = jest
         .spyOn(webex.cc.services.agent, 'stateChange')
         .mockResolvedValue({data: payload});
@@ -3462,7 +3523,7 @@ describe('webex.cc', () => {
       const webCallingService = webex.cc.webCallingService;
       jest.spyOn(webCallingService, 'isBrowserVoiceRequired').mockReturnValue(false);
       jest.spyOn(webCallingService, 'isVoiceReady').mockReturnValue(false);
-      const expectedPayload = {state: 'Meeting', auxCodeId: '12345', agentId: '123'};
+      const expectedPayload = {state: 'Meeting', auxCodeId: '12345', agentId: 'agent123'};
       const stateChangeSpy = jest
         .spyOn(webex.cc.services.agent, 'stateChange')
         .mockResolvedValue({data: expectedPayload});
@@ -3476,7 +3537,7 @@ describe('webex.cc', () => {
       const expectedPayload = {
         state: 'Available',
         auxCodeId: '0',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'Agent is available',
       };
 
@@ -3511,7 +3572,7 @@ describe('webex.cc', () => {
       const expectedPayload = {
         state: 'Meeting',
         auxCodeId: '12345',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'Agent is in meeting',
       };
 
@@ -3542,7 +3603,7 @@ describe('webex.cc', () => {
       const expectedPayload = {
         state: 'Meeting',
         auxCodeId: '12345',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'Agent is in meeting',
       };
 
@@ -3574,7 +3635,7 @@ describe('webex.cc', () => {
       const invalidPayload = {
         state: 'invalid',
         auxCodeId: '12345',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'invalid',
       };
       const error = {
@@ -3600,7 +3661,7 @@ describe('webex.cc', () => {
       const expectedPayload = {
         state: 'Available',
         auxCodeId: '0',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'Available\r\ninjected: evil',
       };
 
@@ -3621,7 +3682,7 @@ describe('webex.cc', () => {
       const expectedPayload = {
         state: 'Meeting',
         auxCodeId: '12345',
-        agentId: '123',
+        agentId: 'agent123',
         lastStateChangeReason: 'Meeting\r\ninjected: evil',
       };
       const error = {

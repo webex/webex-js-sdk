@@ -285,7 +285,10 @@ export type StateChange = {
   auxCodeId: string;
   /** Reason for the state change */
   lastStateChangeReason?: string;
-  /** ID of the agent whose state is being changed */
+  /**
+   * ID of the agent whose state is being changed. Optional; when supplied it must equal the
+   * authenticated agent's id, otherwise the request is rejected.
+   */
   agentId?: string;
 };
 

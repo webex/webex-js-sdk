@@ -45,6 +45,7 @@ import {
   METHODS,
   WELLNESS_BREAK_HANDLER,
   DEFAULT_VOICE_CONNECTION_STATE,
+  AGENT_STATE_AGENT_ID_MISMATCH,
 } from './constants';
 import {AGENT_STATE_AVAILABLE, AGENT_STATE_AVAILABLE_ID} from './services/config/constants';
 import {AGENT, RTD_SUBSCRIBE_API, SUBSCRIBE_API, WEB_RTC_PREFIX} from './services/constants';
@@ -1404,9 +1405,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * - agent:stateChangeSuccess: Emitted when agent state change is successful
    * - agent:stateChangeFailed: Emitted when agent state change attempt fails
    *
-   * @param {StateChange} data State change parameters including the new state
+   * @param {StateChange} data State change parameters including the new state. `agentId` is optional
+   * and, when supplied, must match the authenticated agent.
    * @returns {Promise<SetStateResponse>} Response with updated state information
-   * @throws {Error} If state change fails
+   * @throws {Error} If state change fails, or `agentId` does not match the authenticated agent
+   * (rejected with `SDK_VALIDATION_ERROR` before any request is sent)
    * @public
    * @example
    * ```typescript
@@ -1451,6 +1454,17 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_SUCCESS,
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_FAILED,
       ]);
+      const authenticatedAgentId = this.agentConfig?.agentId;
+      if (!authenticatedAgentId || (data.agentId && data.agentId !== authenticatedAgentId)) {
+        const error = new Error(AGENT_STATE_AGENT_ID_MISMATCH) as GenericError;
+        error.details = {
+          type: 'SDK_VALIDATION_ERROR',
+          orgId: this.$webex.credentials.getOrgId(),
+          trackingId: EMPTY_STRING,
+          data: {reason: AGENT_STATE_AGENT_ID_MISMATCH},
+        };
+        throw error;
+      }
       if (
         data.state === AGENT_STATE_AVAILABLE &&
         this.webCallingService?.isBrowserVoiceRequired() &&
@@ -1466,7 +1480,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         throw error;
       }
       const agentStatusResponse = await this.services.agent.stateChange({
-        data: {...data, agentId: data.agentId || this.agentConfig.agentId},
+        data: {...data, agentId: authenticatedAgentId},
       });
 
       this.metricsManager.trackEvent(
