@@ -402,6 +402,10 @@ sequenceDiagram
   CC-->>App: LogoutSuccess
 ```
 
+When an AGENT_DN login supplies a dial number that fails dial-plan validation, `stationLogin` rejects
+with `INVALID_DIAL_NUMBER` and the validation-failure log records only the dial-plan entry count; the
+caller-supplied dial number is never written to any log.
+
 Every failure branch tracks the failed metric and rethrows the `getErrorDetails` error.
 `updateAgentProfile()` runs `stationLogout()` then `stationLogin()` and returns the login response
 typed `AgentDeviceTypeUpdateSuccess`.
