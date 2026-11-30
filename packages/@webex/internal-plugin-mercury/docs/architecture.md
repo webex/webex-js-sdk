@@ -140,6 +140,7 @@ override for the socket hook. No HTTP surface exists, so `api-specs/openapi.yaml
 | State or slice | Owner | Transition triggers | Persistence or reset boundary |
 | -------------- | ----- | ------------------- | ----------------------------- |
 | Session sockets and connection flags | Mercury plugin | connect, close, disconnect, switchover | In memory per webex instance; cleared by `disconnectAll()` |
+| Pending disconnect operations | Mercury plugin | disconnect callers for the same instance/socket | Private weak maps; entries removed when the operation settles |
 | Per-connection timers and sequence number | Socket | open, ping, pong, close | In memory per `Socket`; timers cleared on close |
 
 Slice detail is in each module spec.
