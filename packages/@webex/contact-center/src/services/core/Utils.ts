@@ -13,7 +13,12 @@ import {
   Interaction,
   InteractionParticipant,
 } from '../task/types';
-import {PARTICIPANT_TYPES, STATE_CONSULT} from './constants';
+import {
+  MAX_DIAL_NUMBER_LENGTH,
+  MAX_DIAL_PLAN_REGEX_LENGTH,
+  PARTICIPANT_TYPES,
+  STATE_CONSULT,
+} from './constants';
 import {DialPlan} from '../config/types';
 
 /** Returns whether a value is a non-null object with string keys. */
@@ -74,6 +79,115 @@ export const stripDialPlanChars = (input: string, strippedChars: string): string
     .join('');
 };
 
+type RegexGroupFrame = {hasAlternation: boolean; plainAtoms: number; quantifiedAtoms: number};
+
+/**
+ * Reads a regex quantifier (`*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`) starting at `index`.
+ *
+ * @returns the index after the quantifier (including a lazy `?` suffix) and whether it is
+ * unbounded, or null when no quantifier starts at `index`.
+ */
+const readRegexQuantifier = (
+  pattern: string,
+  index: number
+): {end: number; unbounded: boolean} | null => {
+  const char = pattern[index];
+  let end: number;
+  let unbounded = false;
+
+  if (char === '*' || char === '+') {
+    end = index + 1;
+    unbounded = true;
+  } else if (char === '?') {
+    end = index + 1;
+  } else if (char === '{') {
+    const match = /^\{\d+(,\d*)?\}/.exec(pattern.slice(index));
+    if (!match) {
+      return null;
+    }
+    end = index + match[0].length;
+    unbounded = match[1] === ',';
+  } else {
+    return null;
+  }
+  if (pattern[end] === '?') {
+    end += 1;
+  }
+
+  return {end, unbounded};
+};
+
+/**
+ * Detects tenant dial plan regex constructs that can cause catastrophic backtracking, using a
+ * single linear scan: backreferences, and groups repeated without an upper bound
+ * (`*`, `+`, `{n,}`) whose body contains an alternation or consists only of quantified atoms,
+ * e.g. `(\d+)+`, `(a*)*`, `(\d|\d)+`.
+ *
+ * @param pattern - The dial plan regex source
+ * @returns true when the pattern is considered unsafe to evaluate
+ */
+export const isUnsafeDialPlanRegex = (pattern: string): boolean => {
+  const stack: RegexGroupFrame[] = [{hasAlternation: false, plainAtoms: 0, quantifiedAtoms: 0}];
+  let i = 0;
+
+  const addAtom = (nextIndex: number): {unbounded: boolean} => {
+    const frame = stack[stack.length - 1];
+    const quantifier = readRegexQuantifier(pattern, nextIndex);
+    if (quantifier) {
+      frame.quantifiedAtoms += 1;
+      i = quantifier.end;
+    } else {
+      frame.plainAtoms += 1;
+      i = nextIndex;
+    }
+
+    return {unbounded: Boolean(quantifier?.unbounded)};
+  };
+
+  while (i < pattern.length) {
+    const char = pattern[i];
+    if (char === '\\') {
+      if (/[1-9k]/.test(pattern[i + 1] ?? '')) {
+        return true;
+      }
+      addAtom(i + 2);
+    } else if (char === '[') {
+      let end = i + 1;
+      while (end < pattern.length && pattern[end] !== ']') {
+        end += pattern[end] === '\\' ? 2 : 1;
+      }
+      addAtom(end + 1);
+    } else if (char === '(') {
+      stack.push({hasAlternation: false, plainAtoms: 0, quantifiedAtoms: 0});
+      i += 1;
+      if (pattern[i] === '?') {
+        i +=
+          pattern[i + 1] === '<' && !/[=!]/.test(pattern[i + 2] ?? '')
+            ? pattern.indexOf('>', i) - i + 1
+            : 2;
+      }
+    } else if (char === ')' && stack.length > 1) {
+      const group = stack.pop() as RegexGroupFrame;
+      const {unbounded} = addAtom(i + 1);
+      if (
+        unbounded &&
+        (group.hasAlternation || (group.plainAtoms === 0 && group.quantifiedAtoms > 0))
+      ) {
+        return true;
+      }
+    } else if (char === '|') {
+      stack[stack.length - 1].hasAlternation = true;
+      i += 1;
+    } else if (char === '^' || char === '$') {
+      i += 1;
+    } else {
+      addAtom(i + 1);
+    }
+  }
+
+  return false;
+};
+
 /**
  * Validates a dial number against the provided dial plan regex patterns.
  * A number is valid if it matches at least one regex pattern in the dial plans.
@@ -105,8 +219,32 @@ export const isValidDialNumber = (
     return true;
   }
 
+  if (input.length > MAX_DIAL_NUMBER_LENGTH) {
+    LoggerProxy.warn(`Dial number exceeds the maximum length of ${MAX_DIAL_NUMBER_LENGTH}.`, {
+      module: 'Utils',
+      method: 'isValidDialNumber',
+    });
+
+    return false;
+  }
+
   return dialPlanEntries.some((entry) => {
     try {
+      if (
+        typeof entry.regex !== 'string' ||
+        entry.regex.length > MAX_DIAL_PLAN_REGEX_LENGTH ||
+        isUnsafeDialPlanRegex(entry.regex)
+      ) {
+        LoggerProxy.warn(
+          `Skipping unsafe or oversized dial plan pattern for entry "${entry.name}".`,
+          {
+            module: 'Utils',
+            method: 'isValidDialNumber',
+          }
+        );
+
+        return false;
+      }
       const sanitizedInput = stripDialPlanChars(input, entry.strippedChars);
       const regex = new RegExp(entry.regex);
 
