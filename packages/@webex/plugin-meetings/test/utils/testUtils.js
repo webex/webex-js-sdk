@@ -22,15 +22,18 @@ const waitForSpy = (spy, event) => {
 
 const waitForStateChange = (meeting, state) => {
   let timer;
+  let interval;
 
   return Promise.race([
     new Promise((resolve, reject) => {
       timer = setTimeout(() => {
+        // A rejected wait must stop polling the failed or destroyed meeting.
+        clearInterval(interval);
         reject(new Error(`Expected:  ${state} , Actual: ${meeting.state}`));
       }, max);
     }),
     new Promise((resolve) => {
-      const interval = setInterval(() => {
+      interval = setInterval(() => {
         if (meeting.state === state) {
           clearTimeout(timer);
           clearInterval(interval);

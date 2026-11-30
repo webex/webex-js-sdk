@@ -184,4 +184,38 @@ describe('meeting browser event helper', () => {
     assert.equal(rejected.firstCall.args[0].message, 'waiting for SDK in 80000 ms');
     assertClean();
   });
+
+  it('returns the reached meeting state and releases both polling timers', async () => {
+    const states = {joined: true};
+    const meeting = {state: 'IDLE', locusInfo: {parsedLocus: {states}}};
+    const done = sinon.spy();
+    const wait = testUtils.waitForStateChange(meeting, 'JOINED').then(done);
+
+    await clock.tickAsync(1000);
+    assert.notCalled(done);
+    meeting.state = 'JOINED';
+    await clock.tickAsync(1000);
+    await wait;
+
+    assert.calledOnceWithExactly(done, states);
+    assertClean();
+  });
+
+  it('stops reading meeting state after its deadline and releases the polling interval', async () => {
+    const getState = sinon.stub().returns('IDLE');
+    const meeting = {};
+    Object.defineProperty(meeting, 'state', {get: getState});
+    const rejected = sinon.spy();
+    const wait = testUtils.waitForStateChange(meeting, 'JOINED').catch(rejected);
+
+    await clock.tickAsync(30000);
+    await wait;
+
+    assert.calledOnce(rejected);
+    assert.include(rejected.firstCall.args[0].message, 'Expected:  JOINED , Actual: IDLE');
+    const readsAtDeadline = getState.callCount;
+    await clock.tickAsync(5000);
+    assert.equal(getState.callCount, readsAtDeadline);
+    assertClean();
+  });
 });
