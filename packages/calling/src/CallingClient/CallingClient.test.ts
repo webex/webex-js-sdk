@@ -1298,9 +1298,7 @@ describe('CallingClient Tests', () => {
       expect.assertions(1);
       callingClient.on(CALLING_CLIENT_EVENT_KEYS.USER_SESSION_INFO, (event: CallSessionEvent) => {
         const sessions = event.data.userSessions.userSessions;
-        expect(
-          sessions.every((s) => s.sessionType === SessionType.WEBEX_CALLING)
-        ).toBe(true);
+        expect(sessions.every((s) => s.sessionType === SessionType.WEBEX_CALLING)).toBe(true);
         done();
       });
 

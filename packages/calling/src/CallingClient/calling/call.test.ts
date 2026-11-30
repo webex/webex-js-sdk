@@ -736,7 +736,8 @@ describe('Call Tests', () => {
         on: jest.fn(),
         getEffectByKind: jest.fn().mockReturnValue(undefined),
       };
-      const localAudioStream = mockStream as unknown as InternalMediaCoreModule.LocalMicrophoneStream;
+      const localAudioStream =
+        mockStream as unknown as InternalMediaCoreModule.LocalMicrophoneStream;
       const call = createCall(
         activeUrl,
         webex,
@@ -751,6 +752,7 @@ describe('Call Tests', () => {
       const iceCandidateErrorHandler = (call['mediaConnection'].on as jest.Mock).mock.calls.find(
         ([name]) => name === InternalMediaCoreModule.MediaConnectionEventNames.ICE_CANDIDATE_ERROR
       )?.[1];
+
       return {call, iceCandidateErrorHandler};
     };
 
@@ -778,7 +780,7 @@ describe('Call Tests', () => {
       const warnSpy = jest.spyOn(log, 'warn');
       const {iceCandidateErrorHandler} = setupCallAndGetIceHandler();
 
-      const longUrl = 'stun:' + 'a'.repeat(500) + '.org:3478';
+      const longUrl = `stun:${'a'.repeat(500)}.org:3478`;
       const longErrorText = 'x'.repeat(500);
 
       iceCandidateErrorHandler({
@@ -806,7 +808,7 @@ describe('Call Tests', () => {
         errorCode: 701,
         errorText: 'STUN host lookup failed',
         url: 'stun:example.org:3478',
-        port: '34\n78\x00' + '9'.repeat(200),
+        port: `34\n78\x00${'9'.repeat(200)}`,
       });
 
       const warnMessage = warnSpy.mock.calls.find((args) =>
@@ -818,9 +820,8 @@ describe('Call Tests', () => {
       expect(warnMessage).not.toMatch(/\\n|\\r/);
       // Sanitized port is present and length-bounded to the sanitizeLogValue maximum (100).
       expect(warnMessage).toMatch(/"port":"3478/);
-      const portValue = JSON.parse(
-        warnMessage.replace('ICE candidate error occurred: ', '')
-      ).port as string;
+      const portValue = JSON.parse(warnMessage.replace('ICE candidate error occurred: ', ''))
+        .port as string;
       expect(portValue.length).toBeLessThanOrEqual(100);
     });
 

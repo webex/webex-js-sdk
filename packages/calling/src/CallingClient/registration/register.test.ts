@@ -1124,9 +1124,16 @@ describe('Registration Tests', () => {
       const now = Math.floor(Date.now() / 1000);
       localStorage.setItem(
         failoverKey,
-        JSON.stringify({attempt: 1, timeElapsed: 0, retryScheduledTime: now - 2, serverType: 'primary'})
+        JSON.stringify({
+          attempt: 1,
+          timeElapsed: 0,
+          retryScheduledTime: now - 2,
+          serverType: 'primary',
+        })
       );
-      const startFailoverSpy = jest.spyOn(reg as any, 'startFailoverTimer').mockResolvedValue(undefined);
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
       jest.spyOn(reg as any, 'isDeviceRegistered').mockReturnValue(false);
 
       const result = await (reg as any).resumeFailover();
@@ -1140,9 +1147,16 @@ describe('Registration Tests', () => {
       const now = Math.floor(Date.now() / 1000);
       localStorage.setItem(
         failoverKey,
-        JSON.stringify({attempt: 2, timeElapsed: 5, retryScheduledTime: now - 1, serverType: 'primary'})
+        JSON.stringify({
+          attempt: 2,
+          timeElapsed: 5,
+          retryScheduledTime: now - 1,
+          serverType: 'primary',
+        })
       );
-      const startFailoverSpy = jest.spyOn(reg as any, 'startFailoverTimer').mockResolvedValue(undefined);
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
       jest.spyOn(reg as any, 'isDeviceRegistered').mockReturnValue(false);
 
       const [first, second] = await Promise.all([
@@ -1156,7 +1170,9 @@ describe('Registration Tests', () => {
     });
 
     it('no cached state returns false', async () => {
-      const startFailoverSpy = jest.spyOn(reg as any, 'startFailoverTimer').mockResolvedValue(undefined);
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
 
       const result = await (reg as any).resumeFailover();
 
@@ -2607,6 +2623,8 @@ describe('Registration Tests', () => {
       let reconnectCalledInsideMutex = false;
       for (const [fn] of mutexCallArgs) {
         reconnectSpy.mockClear();
+        // Callbacks must run sequentially because the spy is reset between attempts.
+        // eslint-disable-next-line no-await-in-loop
         await fn();
         if (reconnectSpy.mock.calls.length > 0) {
           reconnectCalledInsideMutex = true;

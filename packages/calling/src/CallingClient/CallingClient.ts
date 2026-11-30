@@ -877,9 +877,7 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
             return;
           }
 
-          const filtered = sessionArr.filter(
-            (s) => s.sessionType === SessionType.WEBEX_CALLING
-          );
+          const filtered = sessionArr.filter((s) => s.sessionType === SessionType.WEBEX_CALLING);
 
           if (filtered.length === 0) {
             return;
