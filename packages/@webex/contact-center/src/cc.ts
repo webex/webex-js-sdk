@@ -1194,7 +1194,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
         if (!isValidDialNumber(data.dialNumber, dialPlanEntries)) {
           LoggerProxy.log(
-            `Dial number validation failed | dialNumber: ${data.dialNumber} | dialPlanEntryCount: ${dialPlanEntries.length}`,
+            `Dial number validation failed | dialPlanEntryCount: ${dialPlanEntries.length}`,
             loggerContext
           );
           const error = new Error('INVALID_DIAL_NUMBER');
@@ -2697,8 +2697,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.TASK_OUTDIAL_SUCCESS,
         {
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
-          destination,
-          origin,
+          hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
         },
         ['behavioral', 'business', 'operational']
@@ -2718,8 +2717,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.TASK_OUTDIAL_FAILED,
         {
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(failure),
-          destination,
-          origin,
+          hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
         },
         ['behavioral', 'business', 'operational']
