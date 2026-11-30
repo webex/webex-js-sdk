@@ -206,7 +206,7 @@ if (eventPayload) {
 
 ### Guards
 
-Guards are boolean conditions that determine if a state transition is allowed. These functions validate the current context before allowing transitions. Each guard in the `guards` object of `src/services/task/state-machine/guards.ts` takes `{context, event}` (`GuardParams`) and reads task data through `getTaskDataFromEvent(event)`; the self agent comes from `getSelfAgentId(context, taskData)`, which prefers `context.uiControlConfig.agentId`, then `context.taskData.agentId`, then the event's `taskData.agentId`.
+Guards are boolean conditions that determine if a state transition is allowed. These functions validate the current context before allowing transitions. Each guard in the `guards` object of `src/services/task/state-machine/guards.ts` takes `{context, event}` (`GuardParams`) and reads task data through `getTaskDataFromEvent(event)`; the self agent comes from `getSelfAgentId(context, _taskData?)`, which returns only `context.uiControlConfig?.agentId`, the trusted authenticated identity Task supplies at actor construction. It ignores its task-data argument and never falls back to the server-supplied `context.taskData.agentId` or the event's `taskData.agentId`, so wrap-up authority and self-ownership decisions cannot be driven by a server-asserted agent id; when `uiControlConfig.agentId` is absent `getSelfAgentId` returns `undefined` and ownership-dependent guards resolve to false.
 
 Principles:
 
