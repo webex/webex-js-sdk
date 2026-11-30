@@ -26,7 +26,10 @@ export type Req<TRes, TErr> = {
   url: string;
   host?: string;
   method?: HTTP_METHODS;
-  /** Suppress request URLs and routing payloads from AQM logs for sensitive operations. */
+  /**
+   * Retained for compatibility. Timeout and routing-failure logs are always redacted,
+   * regardless of this flag.
+   */
   redactSensitiveLogs?: boolean;
   err?:
     | ((errObj: WebexRequestPayload) => Err.Details<'Service.reqs.generic.failure'>)
