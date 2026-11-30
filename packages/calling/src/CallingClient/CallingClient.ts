@@ -883,8 +883,16 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
             return;
           }
 
-          event.data.userSessions.userSessions = filtered;
-          this.emit(CALLING_CLIENT_EVENT_KEYS.USER_SESSION_INFO, event as CallSessionEvent);
+          this.emit(CALLING_CLIENT_EVENT_KEYS.USER_SESSION_INFO, {
+            ...event,
+            data: {
+              ...event.data,
+              userSessions: {
+                ...event.data.userSessions,
+                userSessions: filtered,
+              },
+            },
+          } as CallSessionEvent);
         }
       }
     );

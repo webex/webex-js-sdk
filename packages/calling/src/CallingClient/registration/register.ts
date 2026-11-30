@@ -175,7 +175,6 @@ export class Registration implements IRegistration {
   }
 
   private async resumeFailover(): Promise<boolean> {
-    let resumed = false;
     try {
       const cachedState = localStorage.getItem(this.getFailoverCacheKey());
       const failoverState = cachedState
@@ -189,7 +188,7 @@ export class Registration implements IRegistration {
         this.clearFailoverState();
         await this.startFailoverTimer(failoverState.attempt, newElapsed);
 
-        resumed = true;
+        return true;
       }
     } catch (error) {
       log.warn(`No failover state found in cache`, {
@@ -198,7 +197,7 @@ export class Registration implements IRegistration {
       });
     }
 
-    return resumed;
+    return false;
   }
 
   public getActiveMobiusUrl(): string {

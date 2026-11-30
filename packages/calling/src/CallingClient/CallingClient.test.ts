@@ -1346,6 +1346,31 @@ describe('CallingClient Tests', () => {
         trackingId: 'tracking-id',
       });
     });
+
+    it('does not mutate the original Mercury event when filtering non-WEBEX_CALLING sessions', async () => {
+      const mixedEvent = {
+        id: 'id',
+        data: {
+          userSessions: {
+            userSessions: [
+              {sessionType: SessionType.SPARK},
+              {sessionType: SessionType.WEBEX_CALLING},
+            ],
+            statusCode: 0,
+          },
+          eventType: MOBIUS_EVENT_KEYS.CALL_SESSION_EVENT_INCLUSIVE,
+        },
+        timestamp: 12345,
+        trackingId: 'tracking-id',
+      };
+
+      const originalLength = mixedEvent.data.userSessions.userSessions.length;
+      const callSessionCallback = mockOn.mock.calls[0][1];
+
+      await callSessionCallback(mixedEvent);
+
+      expect(mixedEvent.data.userSessions.userSessions).toHaveLength(originalLength);
+    });
   });
 
   describe('Mobius async_event routing', () => {
