@@ -576,7 +576,9 @@ describe('webex.cc', () => {
   describe('apiAIAssistant provider', () => {
     it('constructs ApiAIAssistant with a provider that returns the authenticated agentConfig.agentId', () => {
       const ctor = ApiAIAssistantCtor as unknown as jest.Mock;
-      const provider = ctor.mock.calls[0][1] as () => {agentId?: string};
+      const aiAssistantInstance = (webex.cc as any).apiAIAssistant;
+      const ctorIndex = ctor.mock.instances.indexOf(aiAssistantInstance);
+      const provider = ctor.mock.calls[ctorIndex]?.[1] as () => {agentId?: string};
 
       (webex.cc as any).agentConfig = {agentId: 'auth-agent-id'};
 
