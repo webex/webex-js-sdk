@@ -53,6 +53,7 @@ import {
 } from '../../../src/services/task/types';
 import {AI_SUMMARY_REQUEST_CANCELLED} from '../../../src/services/task/constants';
 import type {ApiAIAssistant} from '../../../src/services/ApiAiAssistant';
+import {ApiAIAssistant as ApiAIAssistantCtor} from '../../../src/services/ApiAiAssistant';
 import type {AIFeatureFlags} from '../../../src/types';
 import MetricsManager from '../../../src/metrics/MetricsManager';
 import {METRIC_EVENT_NAMES} from '../../../src/metrics/constants';
@@ -163,18 +164,18 @@ jest.mock('../../../src/services/core/WebexRequest', () => ({
 }));
 
 jest.mock('../../../src/services/ApiAiAssistant', () => {
-  class MockApiAIAssistant {
-    public sendEvent = jest.fn();
-    public requestAndWaitForRtd = jest.fn();
-    public resolveFromRtdEvent = jest.fn();
-    public clearAllRtdRequests = jest.fn();
-    public getSuggestedResponse = jest.fn();
-    public fetchHistoricTranscripts = jest.fn();
-    public requestWellnessBreak = jest.fn();
-    public respondToWellnessBreak = jest.fn();
-    public setAIFeatureFlags = jest.fn();
-    public setAgentId = jest.fn();
-  }
+  const MockApiAIAssistant = jest.fn(function (this: any) {
+    this.sendEvent = jest.fn();
+    this.requestAndWaitForRtd = jest.fn();
+    this.resolveFromRtdEvent = jest.fn();
+    this.clearAllRtdRequests = jest.fn();
+    this.getSuggestedResponse = jest.fn();
+    this.fetchHistoricTranscripts = jest.fn();
+    this.requestWellnessBreak = jest.fn();
+    this.respondToWellnessBreak = jest.fn();
+    this.setAIFeatureFlags = jest.fn();
+    this.setAgentId = jest.fn();
+  });
 
   return {
     __esModule: true,
@@ -570,6 +571,18 @@ describe('webex.cc', () => {
     expect(() => new ContactCenter({parent: invalidWebex})).toThrow(
       'Invalid Contact Center configuration: disableWebRTCRegistration cannot be true when allowMultiLogin is false. Enable allowMultiLogin or allow WebRTC registration so an SDK instance can receive Mobius/WebRTC task events.'
     );
+  });
+
+  describe('apiAIAssistant provider', () => {
+    it('constructs ApiAIAssistant with a provider that returns the authenticated agentConfig.agentId', () => {
+      const ctor = ApiAIAssistantCtor as unknown as jest.Mock;
+      const provider = ctor.mock.calls[0][1] as () => {agentId?: string};
+
+      (webex.cc as any).agentConfig = {agentId: 'auth-agent-id'};
+
+      const context = provider();
+      expect(context.agentId).toBe('auth-agent-id');
+    });
   });
 
   describe('cc.getDeviceId', () => {
