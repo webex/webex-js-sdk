@@ -264,7 +264,7 @@ export const endPointMap = {
    * @ignore
    */
   userPreference: (orgId: string, userId: string) =>
-    `organization/${orgId}/user-preference/${userId}`,
+    `organization/${encodeURIComponent(orgId)}/user-preference/${encodeURIComponent(userId)}`,
 
   /**
    * Gets the endpoint for creating user preference.
@@ -275,5 +275,6 @@ export const endPointMap = {
    * const url = endPointMap.userPreferenceCreate('org123');
    * @ignore
    */
-  userPreferenceCreate: (orgId: string) => `organization/${orgId}/user-preference`,
+  userPreferenceCreate: (orgId: string) =>
+    `organization/${encodeURIComponent(orgId)}/user-preference`,
 };

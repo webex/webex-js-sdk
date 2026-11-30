@@ -1269,7 +1269,7 @@ export type UserPreference = {
  * @public
  */
 export type CreateUserPreferenceRequest = {
-  /** User ID (CI user ID) */
+  /** User ID (CI user ID). Must equal the authenticated user's CI user ID; a mismatch is rejected. */
   userId: string;
   /** Desktop preference data as a JSON string (required) */
   desktopPreference: string;
@@ -1289,10 +1289,13 @@ export type UpdateUserPreferenceRequest = {
  * @public
  */
 export type GetUserPreferenceParams = {
-  /** User ID to fetch preferences for. Defaults to current user's CI user ID. */
+  /**
+   * User ID to fetch preferences for. Defaults to, and must equal, the authenticated user's
+   * CI user ID; a mismatch is rejected.
+   */
   userId?: string;
-  /** Page number (0-indexed). Default: 0 */
+  /** Page number (0-indexed, non-negative integer). Default: 0 */
   page?: number;
-  /** Number of items per page. Default: 100 */
+  /** Number of items per page (non-negative integer). Default: 100 */
   pageSize?: number;
 };
