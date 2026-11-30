@@ -22,7 +22,6 @@ import {
 
 const normalReconnectReasons = ['idle', 'done (forced)', 'pong not received', 'pong mismatch'];
 const MERCURY_CLOSE_4000_METRIC = 'JS_SDK_MERCURY_CLOSE_4000';
-const pendingDisconnects = new WeakMap();
 
 const Mercury = WebexPlugin.extend({
   namespace: 'Mercury',
@@ -249,38 +248,12 @@ const Mercury = WebexPlugin.extend({
       }
 
       if (this.socket) {
-        const {socket} = this;
-        if (!pendingDisconnects.has(this)) {
-          pendingDisconnects.set(this, new WeakMap());
-        }
-        const disconnects = pendingDisconnects.get(this);
-
-        // A second close() can resolve immediately while the native socket is
-        // still CLOSING. Keep its listeners until the original disconnect ends.
-        if (disconnects.has(socket)) {
-          resolve(disconnects.get(socket));
-
-          return;
-        }
-
-        socket.removeAllListeners('message');
-        const disconnect = socket
-          .close(options)
-          .then(() => {
-            // Unopened and already-closed sockets can finish closing without
-            // emitting close/offline. Only clean up the socket we disconnected.
-            if (this.socket === socket) {
-              socket.removeAllListeners();
-              this.unset('socket');
-              this.connected = false;
-              this.webex.internal.newMetrics.callDiagnosticMetrics.setMercuryConnectedStatus(false);
-            }
-            this._emit('disconnected');
-          })
-          .finally(() => disconnects.delete(socket));
-
-        disconnects.set(socket, disconnect);
-        resolve(disconnect);
+        this.socket.removeAllListeners('message');
+        this.once('offline', () => {
+          this._emit('disconnected');
+          resolve();
+        });
+        this.socket.close(options);
 
         return;
       }

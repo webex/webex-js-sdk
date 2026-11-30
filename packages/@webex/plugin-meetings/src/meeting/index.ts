@@ -3609,13 +3609,10 @@ export default class Meeting extends StatelessWebexPlugin {
             };
 
             try {
-              // Locus may release our floor before granting it to the remote participant,
-              // so shareStatus can already be NO_SHARE while our granted stream is still sent.
-              // A new local share with a pending floor request must remain untouched.
+              // if a remote participant is stealing the presentation from us
               if (
                 this.mediaProperties.mediaDirection?.sendShare &&
-                (oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE ||
-                  this.screenShareFloorState === ScreenShareFloorStatus.GRANTED)
+                oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE
               ) {
                 await this.unpublishStreams([
                   this.mediaProperties.shareVideoStream,
