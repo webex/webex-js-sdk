@@ -1,4 +1,3 @@
-import {WebexRequestPayload} from '../../types';
 import {Failure} from './GlobalTypes';
 
 /**
