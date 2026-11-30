@@ -177,22 +177,20 @@ export class Registration implements IRegistration {
   private async resumeFailover(): Promise<boolean> {
     let resumed = false;
     try {
-      await this.mutex.runExclusive(async () => {
-        const cachedState = localStorage.getItem(this.getFailoverCacheKey());
-        const failoverState = cachedState
-          ? (JSON.parse(cachedState) as FailoverCacheState)
-          : undefined;
-        if (failoverState && !this.isDeviceRegistered()) {
-          const currentTime = Math.floor(Date.now() / 1000);
-          const newElapsed =
-            failoverState.timeElapsed + (currentTime - failoverState.retryScheduledTime);
+      const cachedState = localStorage.getItem(this.getFailoverCacheKey());
+      const failoverState = cachedState
+        ? (JSON.parse(cachedState) as FailoverCacheState)
+        : undefined;
+      if (failoverState && !this.isDeviceRegistered()) {
+        const currentTime = Math.floor(Date.now() / 1000);
+        const newElapsed =
+          failoverState.timeElapsed + (currentTime - failoverState.retryScheduledTime);
 
-          this.clearFailoverState();
-          await this.startFailoverTimer(failoverState.attempt, newElapsed);
+        this.clearFailoverState();
+        await this.startFailoverTimer(failoverState.attempt, newElapsed);
 
-          resumed = true;
-        }
-      });
+        resumed = true;
+      }
     } catch (error) {
       log.warn(`No failover state found in cache`, {
         file: REGISTRATION_FILE,
