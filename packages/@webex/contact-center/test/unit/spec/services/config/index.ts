@@ -37,6 +37,7 @@ describe('AgentConfigService', () => {
 
     mockWebexRequest = WebexRequest.getInstance({webex});
     mockWebexRequest.request = jest.fn();
+    mockWebexRequest.getOrgId = jest.fn().mockReturnValue(mockOrgId);
 
     agentConfigService = new AgentConfigService();
   });
@@ -786,6 +787,105 @@ describe('AgentConfigService', () => {
         'getAgentConfig call failed with Error: API call failed',
         {module: CONFIG_FILE_NAME, method: 'getAgentConfig'}
       );
+    });
+  });
+
+  describe('authenticated org validation', () => {
+    const authOrgId = 'auth-org-id';
+    const wrongOrgId = 'other-org-id';
+
+    const mockSiteInfoAV = {
+      id: 'site-id',
+      name: 'Site-AV',
+      multimediaProfileId: 'mm-av',
+    };
+    const mockOrgConfigAV = {
+      organization: {tenantId: 'tenant-av', timezone: 'GMT'},
+      organizationSetting: {webRtcEnabled: true, maskSensitiveData: false},
+      tenantConfiguration: {forceDefaultDn: false},
+      urlMappings: {},
+      aiFeature: {realtimeTranscripts: {enable: false}},
+    };
+    const mockUserAV = {
+      ciUserId: 'agent-av',
+      firstName: 'Jane',
+      lastName: 'Doe',
+      email: 'jane@example.com',
+      agentProfileId: 'profile-av',
+      skillProfileId: 'skill-av',
+      siteId: 'site-av',
+      dbId: 'db-av',
+      id: 'user-av',
+    };
+    const mockAgentProfileAV = {
+      accessWrapUpCode: 'ALL',
+      accessIdleCode: 'ALL',
+      autoWrapUp: false,
+      dialPlanEnabled: false,
+    };
+
+    beforeEach(() => {
+      mockWebexRequest.getOrgId = jest.fn().mockReturnValue(authOrgId);
+    });
+
+    it('getAgentConfig rejects mismatched orgId', async () => {
+      // Stub sub-methods so there are no unhandled rejections; validation must still throw first
+      agentConfigService.getOrgDesktopLoginConfig = jest.fn().mockResolvedValue(mockOrgConfigAV);
+      agentConfigService.getUserDesktopLoginConfig = jest
+        .fn()
+        .mockResolvedValue({user: mockUserAV, agentProfile: mockAgentProfileAV});
+      agentConfigService.getAllAuxCodes = jest.fn().mockResolvedValue([]);
+      agentConfigService.getSiteInfo = jest.fn().mockResolvedValue(mockSiteInfoAV);
+      agentConfigService.getAllTeams = jest.fn().mockResolvedValue([]);
+      agentConfigService.getDialPlanData = jest.fn().mockResolvedValue([]);
+
+      await expect(agentConfigService.getAgentConfig(wrongOrgId, mockAgentId)).rejects.toThrow(
+        'ORG_ID_MISMATCH'
+      );
+      expect(mockWebexRequest.request).not.toHaveBeenCalled();
+    });
+
+    it('getAgentConfig succeeds for authenticated org', async () => {
+      agentConfigService.getOrgDesktopLoginConfig = jest.fn().mockResolvedValue(mockOrgConfigAV);
+      agentConfigService.getUserDesktopLoginConfig = jest
+        .fn()
+        .mockResolvedValue({user: mockUserAV, agentProfile: mockAgentProfileAV});
+      agentConfigService.getAllAuxCodes = jest.fn().mockResolvedValue([]);
+      agentConfigService.getSiteInfo = jest.fn().mockResolvedValue(mockSiteInfoAV);
+      agentConfigService.getAllTeams = jest.fn().mockResolvedValue([]);
+      agentConfigService.getDialPlanData = jest.fn().mockResolvedValue([]);
+
+      await expect(
+        agentConfigService.getAgentConfig(authOrgId, mockAgentId)
+      ).resolves.toBeDefined();
+    });
+
+    it('getUserDesktopLoginConfig rejects mismatched orgId', async () => {
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue({
+        statusCode: 200,
+        body: {user: mockUserAV, agentProfile: mockAgentProfileAV},
+      });
+
+      await expect(
+        agentConfigService.getUserDesktopLoginConfig(wrongOrgId, mockAgentId)
+      ).rejects.toThrow('ORG_ID_MISMATCH');
+      expect(mockWebexRequest.request).not.toHaveBeenCalled();
+    });
+
+    it('getUserDesktopLoginConfig succeeds for authenticated org', async () => {
+      const mockResponse = {
+        statusCode: 200,
+        body: {
+          user: {ciUserId: mockAgentId, dbId: 'db123', siteId: 'site123'},
+          agentProfile: {accessIdleCode: 'ALL', dialPlanEnabled: false},
+        },
+      };
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      const result = await agentConfigService.getUserDesktopLoginConfig(authOrgId, mockAgentId);
+
+      expect(result).toEqual(mockResponse.body);
+      expect(mockWebexRequest.request).toHaveBeenCalledTimes(1);
     });
   });
 
