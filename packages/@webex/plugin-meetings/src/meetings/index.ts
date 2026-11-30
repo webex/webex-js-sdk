@@ -1804,6 +1804,70 @@ export default class Meetings extends WebexPlugin {
   }
 
   /**
+   * Finds a meeting that was created from a Locus event for the same meeting as `newMeeting` and has not been joined.
+   *
+   * A Locus event (for example, a scheduled meeting that was started) can create a meeting before the client
+   * calls create() for its meeting link. Until meeting info is fetched, the link does not identify that meeting,
+   * so both objects end up in the collection, and Locus events keep going to the first one.
+   *
+   * @param {Meeting} newMeeting meeting created by create() whose meeting info has just been fetched
+   * @returns {Meeting|undefined} the Locus-created meeting for the same Locus URL or meeting number
+   * @private
+   * @memberof Meetings
+   */
+  private getUnjoinedLocusMeetingForSameMeeting(newMeeting: Meeting): Meeting | undefined {
+    const {locusUrl, meetingNumber} = newMeeting;
+
+    if (!locusUrl && !meetingNumber) {
+      return undefined;
+    }
+
+    return Object.values(this.meetingCollection.getAll()).find(
+      (meeting: Meeting) =>
+        meeting !== newMeeting &&
+        meeting.destinationType === DESTINATION_TYPE.LOCUS_ID &&
+        !!meeting.locusUrl &&
+        meeting.joinedWith?.state !== _JOINED_ &&
+        (locusUrl ? meeting.locusUrl === locusUrl : meeting.meetingNumber === meetingNumber)
+    ) as Meeting | undefined;
+  }
+
+  /**
+   * Replaces a meeting created by create() with the Locus-created meeting for the same meeting.
+   *
+   * The new meeting has not been announced with MEETING_ADDED, so it is only removed from the collection.
+   * The Locus meeting takes over the caller's metrics state and the fetched meeting info.
+   *
+   * @param {Meeting} newMeeting meeting created by create(), which is discarded
+   * @param {Meeting} locusMeeting meeting created from the Locus event, which create() returns instead
+   * @param {Object} meetingInfoOptions options used to fetch the meeting info of `newMeeting`
+   * @param {CallStateForMetrics} callStateForMetrics call state passed to create()
+   * @returns {Promise<void>}
+   * @private
+   * @memberof Meetings
+   */
+  private async replaceWithLocusMeeting(
+    newMeeting: Meeting,
+    locusMeeting: Meeting,
+    meetingInfoOptions: object,
+    callStateForMetrics: CallStateForMetrics | undefined
+  ) {
+    LoggerProxy.logger.info(
+      `Meetings:index#replaceWithLocusMeeting --> reusing meeting ${locusMeeting.id} created from Locus ${locusMeeting.locusUrl} instead of ${newMeeting.id}`
+    );
+
+    this.meetingCollection.delete(newMeeting.id);
+
+    if (callStateForMetrics) {
+      locusMeeting.updateCallStateForMetrics(callStateForMetrics);
+    }
+
+    const {meetingLookupUrl, ...meetingInfo} = newMeeting.meetingInfo || {};
+
+    await locusMeeting.injectMeetingInfo(meetingInfo, meetingInfoOptions, meetingLookupUrl);
+  }
+
+  /**
    * Create meeting
    *
    * When meeting info passed it should be complete, e.g.: fetched after password or captcha provided
@@ -1856,6 +1920,8 @@ export default class Meetings extends WebexPlugin {
       }
     );
 
+    let meetingForSameLocus: Meeting | undefined;
+
     try {
       // if no participant has joined the scheduled meeting (meaning meeting is not active) and we get a locusEvent,
       // it means the meeting will start in 5-6 min. In that case, we want to fetchMeetingInfo
@@ -1900,6 +1966,19 @@ export default class Meetings extends WebexPlugin {
           meeting.parseMeetingInfo(undefined, destination);
         } else if (!shouldDeferMeetingInfoFetch) {
           await meeting.fetchMeetingInfo(meetingInfoOptions);
+
+          if (type !== DESTINATION_TYPE.LOCUS_ID) {
+            meetingForSameLocus = this.getUnjoinedLocusMeetingForSameMeeting(meeting);
+
+            if (meetingForSameLocus) {
+              await this.replaceWithLocusMeeting(
+                meeting,
+                meetingForSameLocus,
+                meetingInfoOptions,
+                callStateForMetrics
+              );
+            }
+          }
         } else {
           LoggerProxy.logger.info(
             'Meetings:index#createMeeting --> defer fetchMeetingInfo for incomplete locus, will do it after locus initialSetup'
@@ -1966,7 +2045,7 @@ export default class Meetings extends WebexPlugin {
       }
     }
 
-    return meeting;
+    return meetingForSameLocus ?? meeting;
 
     // Create the meeting calling the necessary service endpoints.
 

@@ -3242,6 +3242,124 @@ describe('plugin-meetings', () => {
               true
             );
           });
+
+          describe('when a meeting was already created from a Locus event for the same meeting', () => {
+            const LOCUS_URL = 'https://locus.example.com/locus/api/v1/loci/1';
+            const MEETING_NUMBER = '123456789';
+            const callStateForMetrics = {correlationId: 'app-correlation-id', joinTrigger: 'calendar'};
+
+            let locusMeeting;
+
+            const addLocusMeeting = (overrides = {}) => {
+              locusMeeting = {
+                id: 'locus-meeting-id',
+                destinationType: DESTINATION_TYPE.LOCUS_ID,
+                locusUrl: LOCUS_URL,
+                meetingNumber: MEETING_NUMBER,
+                joinedWith: undefined,
+                updateCallStateForMetrics: sinon.stub(),
+                injectMeetingInfo: sinon.stub().resolves(),
+                ...overrides,
+              };
+              webex.meetings.meetingCollection.set(locusMeeting);
+            };
+
+            const mockMeetingInfo = (body) => {
+              webex.meetings.meetingInfo.fetchMeetingInfo = sinon
+                .stub()
+                .resolves({body, url: 'meetingLookupUrl'});
+            };
+
+            const createWithMeetingLink = () =>
+              webex.meetings.createMeeting(
+                'https://example.webex.com/example/j.php?MTID=m1',
+                DESTINATION_TYPE.MEETING_LINK,
+                false,
+                {},
+                callStateForMetrics
+              );
+
+            const assertMeetingAddedNotTriggered = () =>
+              assert.neverCalledWith(
+                TriggerProxy.trigger,
+                sinon.match.instanceOf(Meetings),
+                sinon.match.any,
+                EVENT_TRIGGERS.MEETING_ADDED,
+                sinon.match.any
+              );
+
+            [
+              {
+                description: 'the same Locus URL',
+                meetingInfo: {locusUrl: LOCUS_URL, meetingNumber: MEETING_NUMBER},
+              },
+              {
+                description: 'the same meeting number when meeting info has no Locus URL',
+                meetingInfo: {meetingNumber: MEETING_NUMBER},
+              },
+            ].forEach(({description, meetingInfo}) => {
+              it(`returns the Locus meeting with ${description} and discards the new meeting`, async () => {
+                addLocusMeeting();
+                mockMeetingInfo(meetingInfo);
+
+                const meeting = await createWithMeetingLink();
+
+                assert.equal(meeting, locusMeeting);
+                assert.calledOnceWithExactly(
+                  locusMeeting.updateCallStateForMetrics,
+                  callStateForMetrics
+                );
+                assert.calledOnceWithExactly(
+                  locusMeeting.injectMeetingInfo,
+                  meetingInfo,
+                  {classificationId: undefined, extraParams: {}, sendCAevents: true},
+                  'meetingLookupUrl'
+                );
+                assert.deepEqual(Object.keys(webex.meetings.meetingCollection.getAll()), [
+                  'locus-meeting-id',
+                ]);
+                assertMeetingAddedNotTriggered();
+              });
+            });
+
+            [
+              {
+                description: 'has a different Locus URL with the same meeting number',
+                locusMeetingOverrides: {},
+                meetingInfo: {
+                  locusUrl: 'https://locus.example.com/locus/api/v1/loci/2',
+                  meetingNumber: MEETING_NUMBER,
+                },
+              },
+              {
+                description: 'is already joined',
+                locusMeetingOverrides: {joinedWith: {state: 'JOINED'}},
+                meetingInfo: {locusUrl: LOCUS_URL},
+              },
+              {
+                description: 'was not created from a Locus event',
+                locusMeetingOverrides: {destinationType: DESTINATION_TYPE.SIP_URI},
+                meetingInfo: {locusUrl: LOCUS_URL},
+              },
+              {
+                description: 'has no Locus URL',
+                locusMeetingOverrides: {locusUrl: undefined},
+                meetingInfo: {meetingNumber: MEETING_NUMBER},
+              },
+            ].forEach(({description, locusMeetingOverrides, meetingInfo}) => {
+              it(`keeps the new meeting when the other meeting ${description}`, async () => {
+                addLocusMeeting(locusMeetingOverrides);
+                mockMeetingInfo(meetingInfo);
+
+                const meeting = await createWithMeetingLink();
+
+                assert.instanceOf(meeting, Meeting);
+                assert.notEqual(meeting, locusMeeting);
+                assert.notCalled(locusMeeting.injectMeetingInfo);
+                assert.equal(webex.meetings.meetingCollection.get(meeting.id), meeting);
+              });
+            });
+          });
         });
 
         describe('rejected MeetingInfo.#fetchMeetingInfo', () => {
