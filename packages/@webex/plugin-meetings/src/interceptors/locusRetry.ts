@@ -4,7 +4,6 @@
 
 import {Interceptor} from '@webex/http-core';
 
-const rateLimitExpiryTime = new WeakMap();
 /**
  * @class
  */
@@ -46,7 +45,7 @@ export default class LocusRetryStatusInterceptor extends Interceptor {
     }
 
     if ((reason.statusCode === 503 || reason.statusCode === 429) && options.uri.includes('locus')) {
-      const hasRetriedLocusRequest = rateLimitExpiryTime.get(this);
+      const {hasRetriedLocusRequest} = options;
       const retryAfterSeconds = Number(reason.headers?.['retry-after']);
       const retryAfterTime =
         Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
@@ -54,11 +53,8 @@ export default class LocusRetryStatusInterceptor extends Interceptor {
           : 2000;
 
       if (hasRetriedLocusRequest) {
-        rateLimitExpiryTime.set(this, false);
-
         return Promise.reject(reason);
       }
-      rateLimitExpiryTime.set(this, true);
 
       return this.handleRetryRequestLocusServiceError(options, retryAfterTime);
     }
@@ -67,7 +63,7 @@ export default class LocusRetryStatusInterceptor extends Interceptor {
   }
 
   /**
-   * Handle retries for locus service unavailable errors
+   * Retry a Locus request once, carrying its retry allowance through the request pipeline.
    * @param {Object} options associated with the request
    * @param {number} retryAfterTime response Retry-After converted to milliseconds, or default delay
    * @returns {Promise}
@@ -83,6 +79,7 @@ export default class LocusRetryStatusInterceptor extends Interceptor {
             method: options.method,
             uri: options.uri,
             body: options.body,
+            hasRetriedLocusRequest: true,
           })
           .then(resolve)
           .catch(reject);
