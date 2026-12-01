@@ -385,12 +385,15 @@ export default class WebCallingService extends EventEmitter {
     }
   }
 
-  /** Keep the existing Calling line during regional recovery and start a missing browser line. */
+  /** Keep active Calling lines and restart missing, failed or unregistered browser lines. */
   public ensureWebCallingLine(): void {
+    const {lineStatus} = this.voiceConnectionState;
     if (
       !this.browserVoiceRequired ||
-      this.line ||
-      this.voiceConnectionState.lineStatus === VoiceLineStatus.CONNECTING
+      lineStatus === VoiceLineStatus.CONNECTING ||
+      (this.line &&
+        lineStatus !== VoiceLineStatus.ERROR &&
+        lineStatus !== VoiceLineStatus.UNREGISTERED)
     ) {
       return;
     }

@@ -140,15 +140,41 @@ describe('WebCallingService', () => {
   });
 
   describe('ensureWebCallingLine', () => {
-    it('keeps the existing line during regional recovery', async () => {
+    it.each([
+      LINE_EVENTS.REGISTERED,
+      LINE_EVENTS.CONNECTING,
+      LINE_EVENTS.RECONNECTING,
+      LINE_EVENTS.RECONNECTED,
+    ])('keeps the existing %s line during regional recovery', async (event) => {
       setBrowserVoiceRequired();
       registerLineImmediately();
       await webRTCCalling.registerWebCallingLine();
+      getHandler(line, event)(line);
 
       webRTCCalling.ensureWebCallingLine();
 
       expect(createClient).toHaveBeenCalledTimes(1);
       expect(line.deregister).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [LINE_EVENTS.ERROR, 'error'],
+      [LINE_EVENTS.UNREGISTERED, 'unregistered'],
+    ])('re-registers an existing %s line during regional recovery', async (event, status) => {
+      setBrowserVoiceRequired();
+      registerLineImmediately();
+      await webRTCCalling.registerWebCallingLine();
+      getHandler(line, event)({status: 'inactive', message: 'Registration failed'});
+      expect(webRTCCalling.getVoiceConnectionState().lineStatus).toBe(status);
+      const register = jest.spyOn(webRTCCalling, 'registerWebCallingLine');
+
+      webRTCCalling.ensureWebCallingLine();
+
+      expect(register).toHaveBeenCalledTimes(1);
+      await register.mock.results[0].value;
+      expect(line.deregister).toHaveBeenCalledTimes(1);
+      expect(createClient).toHaveBeenCalledTimes(2);
+      expect(webRTCCalling.getVoiceConnectionState().status).toBe(VOICE_CONNECTION_STATUS.READY);
     });
 
     it('starts a missing browser line without waiting for registration', () => {
