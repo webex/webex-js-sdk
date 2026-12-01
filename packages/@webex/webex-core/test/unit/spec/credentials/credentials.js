@@ -7,7 +7,7 @@ import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import MockWebex from '@webex/test-helper-mock-webex';
 import {Credentials, Token, grantErrors} from '@webex/webex-core';
-import {inBrowser} from '@webex/common';
+import {inBrowser, base64} from '@webex/common';
 import FakeTimers from '@sinonjs/fake-timers';
 import {skipInBrowser} from '@webex/test-helper-mocha';
 import Logger from '@webex/plugin-logger';
@@ -506,6 +506,88 @@ describe('webex-core', () => {
         expect(() => credentials.extractOrgIdFromUserToken()).toThrow());
     });
 
+    describe('#extractUserIdFromToken()', () => {
+      let credentials;
+      let webex;
+
+      beforeEach(() => {
+        webex = new MockWebex();
+        credentials = new Credentials(undefined, {parent: webex});
+      });
+
+      const buildToken = (payload) =>
+        `header.${base64.toBase64Url(JSON.stringify(payload))}.signature`;
+
+      it('should return the cis_uuid from the provided token', () => {
+        const token = buildToken({cis_uuid: 'my-user-id'});
+
+        assert.equal(credentials.extractUserIdFromToken(token), 'my-user-id');
+      });
+
+      it('should throw if the token does not contain a cis_uuid', () => {
+        const token = buildToken({foo: 'bar'});
+
+        expect(() => credentials.extractUserIdFromToken(token)).toThrow(
+          'the provided token does not contain a user ID'
+        );
+      });
+
+      it('should throw when provided an unparseable token', () =>
+        expect(() => credentials.extractUserIdFromToken('not-a-valid-token')).toThrow());
+
+      it('should throw when no token is provided', () =>
+        expect(() => credentials.extractUserIdFromToken()).toThrow());
+    });
+
+    describe('#getUserId()', () => {
+      let credentials;
+      let webex;
+
+      const buildToken = (userId) =>
+        `header.${base64.toBase64Url(JSON.stringify({cis_uuid: userId}))}.signature`;
+
+      beforeEach(() => {
+        webex = new MockWebex();
+        credentials = new Credentials(undefined, {parent: webex});
+      });
+
+      it('should return the userId from the supertoken', () => {
+        credentials.supertoken = makeToken(webex, {
+          access_token: buildToken('supertoken-user-id'),
+        });
+
+        assert.equal(credentials.getUserId(), 'supertoken-user-id');
+      });
+
+      it('should fall back to a user token when the supertoken has no userId', () => {
+        credentials.supertoken = makeToken(webex, {access_token: 'AT'});
+        credentials.userTokens.add(
+          makeToken(webex, {access_token: buildToken('user-token-user-id'), scope: 'scope1'})
+        );
+
+        assert.equal(credentials.getUserId(), 'user-token-user-id');
+      });
+
+      it('should prefer the supertoken over the user tokens', () => {
+        credentials.supertoken = makeToken(webex, {
+          access_token: buildToken('supertoken-user-id'),
+        });
+        credentials.userTokens.add(
+          makeToken(webex, {access_token: buildToken('user-token-user-id'), scope: 'scope1'})
+        );
+
+        assert.equal(credentials.getUserId(), 'supertoken-user-id');
+      });
+
+      it('should throw if no available token contains a userId', () => {
+        credentials.supertoken = makeToken(webex, {access_token: 'AT'});
+
+        expect(() => credentials.getUserId()).toThrow(
+          'could not extract the user ID from any available token'
+        );
+      });
+    });
+
     describe('#initialize()', () => {
       it('turns a portal auth string into a configuration object', () => {
         const webex = new MockWebex();
@@ -627,6 +709,37 @@ describe('webex-core', () => {
         webex.trigger('change:config');
 
         assert.isUndefined(credentials.refreshTimer);
+      });
+    });
+
+    describe('#getClientToken()', () => {
+      it('requests a client token without bypassing catalog URL validation', async () => {
+        const webex = new MockWebex();
+        const credentials = new Credentials(undefined, {parent: webex});
+        const uri = 'https://idbroker.webex.com/idb/oauth2/v1/access_token';
+        const scope = 'spark:all';
+
+        webex.request.resolves({body: {access_token: 'AT', token_type: 'Bearer'}});
+
+        const token = await credentials.getClientToken({uri, scope});
+
+        assert.calledOnceWithExactly(webex.request, {
+          method: 'POST',
+          uri,
+          form: {
+            grant_type: 'client_credentials',
+            scope,
+            self_contained_token: true,
+          },
+          auth: {
+            user: 'fake',
+            pass: 'fake',
+            sendImmediately: true,
+          },
+          shouldRefreshAccessToken: false,
+        });
+        assert.instanceOf(token, Token);
+        assert.equal(token.access_token, 'AT');
       });
     });
 
@@ -965,6 +1078,85 @@ describe('webex-core', () => {
     });
 
     describe('#refresh()', () => {
+      [
+        {
+          description: 'requests configured scopes missing from the supertoken',
+          canUpgradeScope: true,
+          configuredScope: 'scope1 scope2',
+          tokenScope: 'scope1',
+          expectedOptions: {scope: undefined, upgradeScope: 'scope1 scope2'},
+        },
+        {
+          description: 'narrows a broader supertoken to the configured scope',
+          canUpgradeScope: true,
+          configuredScope: 'scope1',
+          tokenScope: 'scope1 scope2',
+          expectedOptions: {scope: 'scope1', upgradeScope: undefined},
+        },
+        {
+          description:
+            'sends scope when the configured and granted scopes match in a different order',
+          canUpgradeScope: true,
+          configuredScope: 'scope2 scope1',
+          tokenScope: 'scope1 scope2',
+          expectedOptions: {scope: 'scope2 scope1', upgradeScope: undefined},
+        },
+        {
+          description: 'omits scope and upgrade scope when scope upgrading is disabled',
+          canUpgradeScope: false,
+          configuredScope: 'scope1 scope2',
+          tokenScope: 'scope1',
+          expectedOptions: {scope: undefined, upgradeScope: undefined},
+        },
+        {
+          description: 'does not narrow scope when scope upgrading is disabled',
+          canUpgradeScope: false,
+          configuredScope: 'scope1',
+          tokenScope: 'scope1 scope2',
+          expectedOptions: {scope: undefined, upgradeScope: undefined},
+        },
+        {
+          description: 'omits scope and upgrade scope when no scope is configured',
+          canUpgradeScope: true,
+          configuredScope: undefined,
+          tokenScope: 'scope1 scope2',
+          expectedOptions: {scope: undefined, upgradeScope: undefined},
+        },
+      ].forEach(({description, canUpgradeScope, configuredScope, tokenScope, expectedOptions}) => {
+        it(description, () => {
+          const webex = new MockWebex({
+            children: {
+              metrics: Metrics,
+            },
+          });
+          const credentials = new Credentials(undefined, {parent: webex});
+
+          webex.trigger('change:config');
+          credentials.config.canUpgradeScope = canUpgradeScope;
+          credentials.config.scope = configuredScope;
+
+          const st = makeToken(webex, {
+            access_token: 'ST',
+            refresh_token: 'RT',
+            scope: tokenScope,
+          });
+          const st2 = makeToken(webex, {
+            access_token: 'ST2',
+            refresh_token: 'RT2',
+            scope: configuredScope || tokenScope,
+          });
+
+          sinon.stub(st, 'refresh').resolves(st2);
+          sinon.stub(credentials, 'scheduleRefresh');
+          sinon.stub(webex.internal.metrics, 'submitClientMetrics');
+          credentials.supertoken = st;
+
+          return credentials.refresh().then(() => {
+            assert.calledOnceWithExactly(st.refresh, expectedOptions);
+          });
+        });
+      });
+
       it('refreshes and downscopes the supertoken, and revokes previous tokens', () => {
         const webex = new MockWebex({
           children: {

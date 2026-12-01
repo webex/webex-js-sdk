@@ -201,7 +201,8 @@ export const ICE_FAIL_TIMEOUT = 3000;
 
 export const RETRY_TIMEOUT = 3000;
 
-export const ICE_AND_DTLS_CONNECTION_TIMEOUT = 20000;
+export const ICE_CONNECTION_TIMEOUT = 20000;
+export const DTLS_CONNECTION_TIMEOUT = 15000;
 export const ROAP_OFFER_ANSWER_EXCHANGE_TIMEOUT = 35000;
 export const WEBINAR_ERROR_WEBCAST = [403026];
 export const WEBINAR_ERROR_REGISTRATION_ID = [403037, 403137];
@@ -384,6 +385,12 @@ export const EVENT_TRIGGERS = {
   MEETING_LOCUS_URL_UPDATE: 'meeting:locus:locusUrl:update',
   MEETING_STREAM_PUBLISH_STATE_CHANGED: 'meeting:streamPublishStateChanged',
 
+  MEETING_E2EE_SECURITY_CODE_UPDATED: 'meeting:e2ee:securityCodeUpdated' as const,
+  MEETING_E2EE_STATE_CHANGED: 'meeting:e2ee:stateChanged' as const,
+  MEETING_E2EE_MEDIA_SERVICES_CHANGED: 'meeting:e2ee:mediaServicesChanged' as const,
+  MEETING_E2EE_FAILURE: 'meeting:e2ee:failure' as const,
+
+  MEETING_TRUST_STATE_CHANGED: 'meeting:trustStateChanged',
   MEETING_TRANSCRIPTION_CONNECTED: 'meeting:transcription:connected',
   MEETING_STARTED_RECEIVING_TRANSCRIPTION: 'meeting:receiveTranscription:started',
   MEETING_STOPPED_RECEIVING_TRANSCRIPTION: 'meeting:receiveTranscription:stopped',

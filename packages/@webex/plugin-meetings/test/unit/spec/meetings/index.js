@@ -20,6 +20,7 @@ import {Services} from '@webex/webex-core';
 import MeetingUtil from '@webex/plugin-meetings/src/meeting/util';
 import Meetings from '@webex/plugin-meetings/src/meetings';
 import MeetingCollection from '@webex/plugin-meetings/src/meetings/collection';
+import E2eeManager from '@webex/plugin-meetings/src/e2ee/E2eeManager';
 import MeetingsUtil from '@webex/plugin-meetings/src/meetings/util';
 import {SitePreferenceSelectOption} from '@webex/plugin-meetings/src/meetings/meetings.types';
 import PersonalMeetingRoom from '@webex/plugin-meetings/src/personal-meeting-room';
@@ -95,6 +96,7 @@ describe('plugin-meetings', () => {
         parse: sinon.stub().returns(true),
         updateMainSessionLocusCache: sinon.stub(),
         syncAllHashTreeDatasets: sinon.stub(),
+        sync: sinon.stub().resolves(),
       };
       webex = new MockWebex({
         children: {
@@ -127,6 +129,7 @@ describe('plugin-meetings', () => {
           enable: true,
           verboseEvents: true,
         },
+        assetsBaseUrl: '/assets/plugin-meetings/',
       });
 
       Object.assign(webex, {
@@ -142,6 +145,7 @@ describe('plugin-meetings', () => {
 
       Object.assign(webex.internal, {
         llm: {on: sinon.stub()},
+        voicea: {createChannel: sinon.stub().returns({})},
         device: {
           deviceType: 'FAKE_DEVICE',
           register: sinon.stub().returns(Promise.resolve()),
@@ -214,6 +218,26 @@ describe('plugin-meetings', () => {
       assert.calledOnce(MeetingsUtil.checkH264Support);
     });
 
+    describe('constructor', () => {
+      it('does not try to access webex.config', () => {
+        // WebexCore assigns webex.config only after its plugin children are constructed.
+        Object.defineProperty(webex, 'config', {
+          configurable: true,
+          get: () => {
+            throw new Error('webex.config accessed during Meetings construction');
+          },
+        });
+
+        try {
+          const meetings = new Meetings({}, {parent: webex});
+
+          assert.instanceOf(meetings, Meetings);
+        } finally {
+          delete webex.config;
+        }
+      });
+    });
+
     describe('#getBasicMeetingInformation', () => {
       beforeEach(() => {
         sinon.stub(MeetingUtil, 'cleanUp');
@@ -238,6 +262,10 @@ describe('plugin-meetings', () => {
         );
 
         webex.meetings.destroy(meeting, test1);
+
+        assert.calledOnceWithExactly(MeetingUtil.cleanUp, meeting, {
+          preserveVoiceaChannel: false,
+        });
 
         // and it should still return the information after the meeting is destroyed
         assert.equal(
@@ -444,6 +472,17 @@ describe('plugin-meetings', () => {
       });
     });
 
+    describe('E2EE WASM URL', () => {
+      it('resolves the E2EE WASM URL on ready from config set after construction', () => {
+        const meetings = new Meetings({}, {parent: webex});
+
+        meetings.config.assetsBaseUrl = 'https://cdn.example.com/plugin-meetings/';
+        webex.emit('ready');
+
+        assert.equal(meetings.e2eeManager.wasmUrl, 'https://cdn.example.com/plugin-meetings/e2ee-0.0.1.wasm');
+      });
+    });
+
     describe('Public API Contracts', () => {
       describe('#register', () => {
         it('emits an event and resolves when register succeeds', async () => {
@@ -455,6 +494,24 @@ describe('plugin-meetings', () => {
             {file: 'meetings', function: 'register'},
             'meetings:registered'
           );
+          assert.isTrue(webex.meetings.registered);
+        });
+
+        it('preloads E2EE resources after successful registration', async () => {
+          webex.canAuthorize = true;
+          const preloadStub = sinon.stub(E2eeManager.prototype, 'preload').resolves();
+
+          await webex.meetings.register();
+
+          assert.calledOnce(preloadStub);
+        });
+
+        it('does not fail registration when E2EE preloading rejects', async () => {
+          webex.canAuthorize = true;
+          sinon.stub(E2eeManager.prototype, 'preload').rejects(new Error('asset load failed'));
+
+          await webex.meetings.register();
+
           assert.isTrue(webex.meetings.registered);
         });
 
@@ -1479,7 +1536,7 @@ describe('plugin-meetings', () => {
         it('should have #syncMeetings', () => {
           assert.exists(webex.meetings.syncMeetings);
         });
-        it('should skip getActiveMeetings but still call syncAllHashTreeDatasets if unverified guest', async () => {
+        it('should skip getActiveMeetings but still sync each meeting with canSyncClassicLocus enabled if unverified guest', async () => {
           webex.meetings.request.getActiveMeetings = sinon.stub().returns(
             Promise.resolve({
               loci: [
@@ -1493,10 +1550,11 @@ describe('plugin-meetings', () => {
           LoggerProxy.logger.info = sinon.stub();
 
           const mockLocusInfo = {
-            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            sync: sinon.stub().resolves(),
           };
+          const meeting1 = {locusInfo: mockLocusInfo};
           webex.meetings.meetingCollection.getAll = sinon.stub().returns({
-            meeting1: {locusInfo: mockLocusInfo},
+            meeting1,
             meeting2: {locusInfo: undefined},
             meeting3: {},
           });
@@ -1508,7 +1566,10 @@ describe('plugin-meetings', () => {
             LoggerProxy.logger.info,
             'Meetings:index#syncMeetings --> user is unverified guest, skipping calling Locus for meeting sync'
           );
-          assert.calledOnce(mockLocusInfo.syncAllHashTreeDatasets);
+          assert.calledOnceWithExactly(mockLocusInfo.sync, meeting1, {
+            canSyncClassicLocus: true,
+            canSyncHashTree: true,
+          });
         });
         describe('succesful requests', () => {
           beforeEach(() => {
@@ -1537,7 +1598,11 @@ describe('plugin-meetings', () => {
               assert.calledOnce(webex.meetings.meetingCollection.getByKey);
               assert.calledOnce(locusInfo.parse);
               assert.calledWith(webex.meetings.meetingCollection.getByKey, 'locusUrl', url1);
-              assert.calledOnce(locusInfo.syncAllHashTreeDatasets);
+              assert.calledOnceWithExactly(
+                locusInfo.sync,
+                {locusInfo, locusUrl: url1},
+                {canSyncClassicLocus: false, canSyncHashTree: true}
+              );
             });
           });
           describe('when meeting is not returned', () => {
@@ -1674,7 +1739,7 @@ describe('plugin-meetings', () => {
                 locusUrl: 'breakout-url',
                 locusInfo: {
                   info: {globalMeetingId: 'gmid-123'},
-                  syncAllHashTreeDatasets: sinon.stub().resolves(),
+                  sync: sinon.stub().resolves(),
                 },
                 sendCallAnalyzerMetrics: sinon.stub(),
               },
@@ -1698,7 +1763,8 @@ describe('plugin-meetings', () => {
                 locusUrl: 'breakout-url',
                 locusInfo: {
                   info: {globalMeetingId: 'gmid-other'},
-                  syncAllHashTreeDatasets: sinon.stub().resolves(),
+                  sync: sinon.stub().resolves(),
+                  cleanUp: sinon.stub(),
                 },
                 sendCallAnalyzerMetrics: sinon.stub(),
               },
@@ -1719,46 +1785,54 @@ describe('plugin-meetings', () => {
         });
 
         describe('skipHashTreeSync parameter', () => {
-          it('should skip syncAllHashTreeDatasets when skipHashTreeSync is true', async () => {
+          it('should pass canSyncHashTree:false to locusInfo.sync when skipHashTreeSync is true', async () => {
             const mockLocusInfo = {
-              syncAllHashTreeDatasets: sinon.stub().resolves(),
+              sync: sinon.stub().resolves(),
             };
+            const meeting1 = {locusInfo: mockLocusInfo};
 
             webex.meetings.request.getActiveMeetings = sinon.stub().resolves({loci: []});
             webex.meetings.meetingCollection.getAll = sinon.stub().returns({
-              meeting1: {locusInfo: mockLocusInfo},
+              meeting1,
             });
 
             await webex.meetings.syncMeetings({keepOnlyLocusMeetings: false, skipHashTreeSync: true});
 
             assert.calledOnce(webex.meetings.request.getActiveMeetings);
-            assert.notCalled(mockLocusInfo.syncAllHashTreeDatasets);
+            assert.calledOnceWithExactly(mockLocusInfo.sync, meeting1, {
+              canSyncClassicLocus: false,
+              canSyncHashTree: false,
+            });
           });
 
-          it('should call syncAllHashTreeDatasets when skipHashTreeSync is false (default)', async () => {
+          it('should pass canSyncHashTree:true to locusInfo.sync when skipHashTreeSync is false (default)', async () => {
             const mockLocusInfo = {
-              syncAllHashTreeDatasets: sinon.stub().resolves(),
+              sync: sinon.stub().resolves(),
             };
+            const meeting1 = {locusInfo: mockLocusInfo};
 
             webex.meetings.request.getActiveMeetings = sinon.stub().resolves({loci: []});
             webex.meetings.meetingCollection.getAll = sinon.stub().returns({
-              meeting1: {locusInfo: mockLocusInfo},
+              meeting1,
             });
 
             await webex.meetings.syncMeetings({keepOnlyLocusMeetings: false, skipHashTreeSync: false});
 
             assert.calledOnce(webex.meetings.request.getActiveMeetings);
-            assert.calledOnce(mockLocusInfo.syncAllHashTreeDatasets);
+            assert.calledOnceWithExactly(mockLocusInfo.sync, meeting1, {
+              canSyncClassicLocus: false,
+              canSyncHashTree: true,
+            });
           });
         });
 
-        describe('syncAllHashTreeDatasets in syncMeetings', () => {
-          it('should call syncAllHashTreeDatasets for multiple meetings, skipping those without locusInfo', async () => {
+        describe('per-meeting sync in syncMeetings', () => {
+          it('should call locusInfo.sync for multiple meetings, skipping those without locusInfo', async () => {
             const mockLocusInfo1 = {
-              syncAllHashTreeDatasets: sinon.stub().resolves(),
+              sync: sinon.stub().resolves(),
             };
             const mockLocusInfo2 = {
-              syncAllHashTreeDatasets: sinon.stub().resolves(),
+              sync: sinon.stub().resolves(),
             };
 
             webex.meetings.request.getActiveMeetings = sinon.stub().resolves({loci: []});
@@ -1771,13 +1845,21 @@ describe('plugin-meetings', () => {
 
             await webex.meetings.syncMeetings({keepOnlyLocusMeetings: false});
 
-            assert.calledOnce(mockLocusInfo1.syncAllHashTreeDatasets);
-            assert.calledOnce(mockLocusInfo2.syncAllHashTreeDatasets);
+            assert.calledOnceWithExactly(
+              mockLocusInfo1.sync,
+              {locusInfo: mockLocusInfo1},
+              {canSyncClassicLocus: false, canSyncHashTree: true}
+            );
+            assert.calledOnceWithExactly(
+              mockLocusInfo2.sync,
+              {locusInfo: mockLocusInfo2},
+              {canSyncClassicLocus: false, canSyncHashTree: true}
+            );
           });
 
-          it('should not call syncAllHashTreeDatasets when getActiveMeetings throws an error', async () => {
+          it('should not call locusInfo.sync when getActiveMeetings throws an error', async () => {
             const mockLocusInfo = {
-              syncAllHashTreeDatasets: sinon.stub().resolves(),
+              sync: sinon.stub().resolves(),
             };
 
             webex.meetings.request.getActiveMeetings = sinon.stub().rejects(new Error('network error'));
@@ -1792,7 +1874,7 @@ describe('plugin-meetings', () => {
               assert.equal(err.message, 'network error');
             }
 
-            assert.notCalled(mockLocusInfo.syncAllHashTreeDatasets);
+            assert.notCalled(mockLocusInfo.sync);
           });
         });
       });
@@ -1879,12 +1961,27 @@ describe('plugin-meetings', () => {
         });
 
         describe('wasm runtime performance telemetry', () => {
+          const correlationId = 'wasm-corr-id';
+          const benchmarkMeasurements = {
+            divRatio: 1.888,
+            sqrtRatio: 3.474,
+            addNsPerOp: 2.006,
+            addMedianMs: 32.1,
+            divMedianMs: 60.6,
+            sqrtMedianMs: 111.5,
+          };
           const probeResult = {
             status: 'slow',
             capability: 'not capable',
-            ratio: 0.25,
-            wasmMs: 25,
-            jsMs: 100,
+            reason: null,
+            measurements: benchmarkMeasurements,
+          };
+          const expectedMetricFields = {
+            status: probeResult.status,
+            capability: probeResult.capability,
+            reason: probeResult.reason,
+            ...benchmarkMeasurements,
+            correlation_id: correlationId,
           };
           let metricsSpy;
           let probeCheckStub;
@@ -1893,7 +1990,7 @@ describe('plugin-meetings', () => {
             webex.meetings.meetingInfo.fetchInfoOptions = sinon.stub().resolves({});
             webex.meetings.createMeeting = sinon
               .stub()
-              .returns(Promise.resolve({on: () => true, correlationId: 'wasm-corr-id'}));
+              .returns(Promise.resolve({on: () => true, correlationId}));
             probeCheckStub = sinon.stub(WasmRuntimeProbe, 'check').resolves(probeResult);
             metricsSpy = sinon.stub(Metrics, 'sendBehavioralMetric');
           });
@@ -1908,13 +2005,11 @@ describe('plugin-meetings', () => {
             await testUtils.flushPromises();
 
             assert.calledOnceWithExactly(probeCheckStub);
-            assert.calledOnceWithExactly(metricsSpy, 'js_sdk_wasm_runtime_performance', {
-              status: 'slow',
-              ratio: 0.25,
-              wasmMs: 25,
-              jsMs: 100,
-              correlation_id: 'wasm-corr-id',
-            });
+            assert.calledOnceWithExactly(
+              metricsSpy,
+              'js_sdk_wasm_runtime_performance',
+              expectedMetricFields
+            );
           });
 
           it('logs the WASM runtime status after a meeting is created', async () => {
@@ -1939,12 +2034,35 @@ describe('plugin-meetings', () => {
             await testUtils.flushPromises();
 
             assert.calledOnceWithExactly(probeCheckStub);
+            assert.calledOnceWithExactly(
+              metricsSpy,
+              'js_sdk_wasm_runtime_performance',
+              expectedMetricFields
+            );
+          });
+
+          it('emits the reason with null measurement fields when no measurements are available', async () => {
+            probeCheckStub.resolves({
+              status: 'unknown',
+              capability: 'unknown',
+              reason: 'worker_timeout',
+              measurements: null,
+            });
+
+            await webex.meetings.create(test1, test2);
+            await testUtils.flushPromises();
+
             assert.calledOnceWithExactly(metricsSpy, 'js_sdk_wasm_runtime_performance', {
-              status: 'slow',
-              ratio: 0.25,
-              wasmMs: 25,
-              jsMs: 100,
-              correlation_id: 'wasm-corr-id',
+              status: 'unknown',
+              capability: 'unknown',
+              reason: 'worker_timeout',
+              divRatio: null,
+              sqrtRatio: null,
+              addNsPerOp: null,
+              addMedianMs: null,
+              divMedianMs: null,
+              sqrtMedianMs: null,
+              correlation_id: correlationId,
             });
           });
 
@@ -1955,8 +2073,7 @@ describe('plugin-meetings', () => {
             const created = await webex.meetings.create(test1, test2);
             await testUtils.flushPromises();
 
-            // create() resolved normally with the meeting, i.e. the failed probe did not break it.
-            assert.equal(created.correlationId, 'wasm-corr-id');
+            assert.equal(created.correlationId, correlationId);
             assert.notCalled(metricsSpy);
             assert.calledOnceWithExactly(
               loggerErrorStub,
@@ -2220,6 +2337,28 @@ describe('plugin-meetings', () => {
           assert.calledWith(webex.internal.mercury.on, ROAP.ROAP_MERCURY);
           assert.calledWith(webex.internal.mercury.on, OFFLINE);
           assert.callCount(webex.internal.mercury.on, 4);
+        });
+
+        it('handles a rejected syncMeetings when the ONLINE event fires so it does not become an unhandled rejection', async () => {
+          const syncError = new Error('sync failed');
+          sinon.stub(webex.meetings, 'syncMeetings').rejects(syncError);
+          const loggerWarnStub = sinon.stub(LoggerProxy.logger, 'warn');
+
+          webex.meetings.listenForEvents();
+
+          const onlineCallback = webex.internal.mercury.on
+            .getCalls()
+            .find((call) => call.args[0] === ONLINE).args[1];
+
+          // invoking the listener must not throw synchronously nor leave a rejection unhandled
+          onlineCallback();
+
+          assert.calledOnceWithExactly(webex.meetings.syncMeetings, {keepOnlyLocusMeetings: false});
+
+          await testUtils.flushPromises();
+
+          assert.calledOnce(loggerWarnStub);
+          assert.include(loggerWarnStub.firstCall.args[0], 'syncMeetings after ONLINE event failed');
         });
       });
       describe('#handleLocusMercury', () => {
@@ -2680,7 +2819,11 @@ describe('plugin-meetings', () => {
                 undefined,
                 undefined,
                 extraParams,
-                {meetingId: meeting.id, sendCAevents}
+                {
+                  meetingId: meeting.id,
+                  sendCAevents,
+                  correlationId: meeting.correlationId,
+                }
               );
             }
 
@@ -3304,7 +3447,11 @@ describe('plugin-meetings', () => {
                     'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
                   );
                 } else {
-                  assert.notCalled(LoggerProxy.logger.info);
+                  assert.notCalled(
+                    LoggerProxy.logger.info.withArgs(
+                      'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
+                    )
+                  );
                 }
               });
             }
@@ -3376,6 +3523,16 @@ describe('plugin-meetings', () => {
             assert.equal(deletedMeetingInfo.correlationId, meetingIds.correlationId);
             assert.equal(deletedMeetingInfo.roles, meetingIds.roles);
             assert.equal(deletedMeetingInfo.callStateForMetrics, meetingIds.callStateForMetrics);
+          });
+
+          it('cleans up locusInfo (tearing down hash tree parsers) when destroying the meeting', async () => {
+            const meeting = await webex.meetings.createMeeting('test', 'test');
+            const locusInfoCleanUpSpy = sinon.spy(meeting.locusInfo, 'cleanUp');
+
+            webex.meetings.destroy(meeting, test1);
+
+            // hash tree parser teardown is deferred from MeetingUtil.cleanUp to Meetings#destroy
+            assert.calledOnce(locusInfoCleanUpSpy);
           });
         });
 

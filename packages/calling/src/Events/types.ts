@@ -17,6 +17,7 @@ export enum COMMON_EVENT_KEYS {
   CALL_RECORDING_CREATED = 'callRecording:created',
   CALL_RECORDING_UPDATED = 'callRecording:updated',
   CALL_RECORDING_DELETED = 'callRecording:deleted',
+  CALL_QUEUE_UPDATED = 'callQueue:updated',
 }
 
 export enum LINE_EVENT_KEYS {
@@ -212,7 +213,15 @@ export type LineEventTypes = {
   [LINE_EVENTS.RECONNECTED]: () => void;
   [LINE_EVENTS.RECONNECTING]: () => void;
   [LINE_EVENTS.REGISTERED]: (lineInfo: ILine) => void;
-  [LINE_EVENTS.UNREGISTERED]: () => void;
+  /**
+   * Emitted whenever the line is no longer registered.
+   *
+   * `error` is present only when the SDK knows why the registration ended and will not
+   * re-establish it. Today that is a session superseded by another registration for the
+   * same user, for example calling opened in a second browser tab, reported as
+   * `ERROR_TYPE.SESSION_SUPERSEDED`.
+   */
+  [LINE_EVENTS.UNREGISTERED]: (error?: LineError) => void;
   [LINE_EVENTS.INCOMING_CALL]: (callObj: ICall) => void;
 };
 
