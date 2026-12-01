@@ -22,7 +22,7 @@ every claim in package evidence and link to the [package architecture](../../doc
 instead of repeating broader facts. No service specification exists because this package is a
 library.
 
-With the default services v2 plugin, `fedramp: true` applies FedRAMP Hydra and region discovery defaults but preserves any existing truthy `services.discovery.u2c` seed, including one merged from SDK defaults. Applications must explicitly configure the intended FedRAMP U2C URL. The bundle unit tests cover preservation of both the merged seed and explicitly supplied legacy and DNSSEC FedRAMP URLs; the owning implementation and fallback rules are documented in [services v2](../../../@webex/webex-core/src/lib/services-v2/docs/README.md).
+With the default services v2 plugin, `fedramp: true` selects government discovery defaults, including U2C, without requiring an application URL. Core configuration assembly applies these defaults before merging application options, so explicitly configured U2C URLs (including legacy and DNSSEC government URLs) remain supported. The bundle unit tests verify both flag-only selection and explicit URLs; the owning implementation and fallback rules are documented in [services v2](../../../@webex/webex-core/src/lib/services-v2/docs/README.md).
 
 Related context: [documentation index](../../docs/index.md) ·
 [package agent instructions](../../AGENTS.md)
@@ -349,7 +349,7 @@ No TypeScript declaration or API report exists for this package.
 | `MOD-003` | Unit | `test/unit/spec/webex-node.test.js` "should create an instance of WebexNode with default configuration" | none found | version not asserted |
 | `MOD-004`, `INV-001` | Unit | "should merge user provided config with the default configuration", "should override default config with user provided configuration" | sdkType override | No assertion of any `src/config.js` value |
 | `MOD-005` | Unit | "is set false by default" constructs directly with no arguments | none found | sdkType absence and caller-config retention not asserted |
-| webex-core FedRAMP discovery | Unit | "preserves the merged U2C seed when fedramp is true" and explicit legacy/DNSSEC FedRAMP U2C cases | none found | Asserts webex-core behavior, not this package |
+| webex-core FedRAMP discovery | Unit | "selects the government U2C endpoint when fedramp is true" and explicit legacy/DNSSEC FedRAMP U2C cases | none found | Asserts webex-core behavior, not this package |
 | `MOD-001` | none | `src/index.js` | none found | No polyfill guard or export test |
 | `MOD-002`, `INV-003` | none | `src/webex-node.js` | none found | No plugin registration test |
 | `MOD-006`, `MOD-007`, `MOD-008` | none | `src/config.js`, `src/config-storage.js` | none found | No test of the effective configuration |

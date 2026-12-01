@@ -45,9 +45,7 @@ describe('WebexNode', () => {
             expect(webex.config.fedramp).toBe(false);
         });
 
-        it('preserves the merged U2C seed when fedramp is true', () => {
-            const u2c = WebexNode.init().config.services.discovery.u2c;
-
+        it('selects the government U2C endpoint when fedramp is true', () => {
             webex = WebexNode.init({
                 config: {
                     fedramp: true,
@@ -61,8 +59,8 @@ describe('WebexNode', () => {
             expect(webex.config.fedramp).toBe(true);
             expect(webex.config.services).toHaveProperty('discovery');
             expect(webex.config.services.discovery.hydra).toBe(fedramp.hydra);
-            expect(webex.config.services.discovery.u2c).toBe(u2c);
-            expect(webex.internal.services.get('u2c', 'discovery')).toBe(u2c);
+            expect(webex.config.services.discovery.u2c).toBe(fedramp.u2c);
+            expect(webex.internal.services.get('u2c', 'discovery')).toBe(fedramp.u2c);
         });
 
         it.each([
