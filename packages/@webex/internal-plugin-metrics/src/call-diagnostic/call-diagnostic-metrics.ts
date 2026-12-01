@@ -1352,7 +1352,8 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
       );
     }
 
-    if (options.diagnosticType === 'auth') {
+    const isAuthDiagnostic = options.diagnosticType === 'auth';
+    if (isAuthDiagnostic) {
       clientEventObject = this.createClientEventObjectAuthAnalysis({name, options, errors});
     } else if (meetingId) {
       clientEventObject = this.createClientEventObjectInMeeting({name, options, errors});
@@ -1365,6 +1366,11 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
 
     // merge any new properties, or override existing ones
     clientEventObject = merge(clientEventObject, payload);
+
+    if (isAuthDiagnostic) {
+      // Sign-In Analyzer filters out events with a meeting phase.
+      delete clientEventObject.meetingJoinPhase;
+    }
 
     // append client event data to the call diagnostic event
     const diagnosticEvent = this.prepareDiagnosticEvent(clientEventObject, options);

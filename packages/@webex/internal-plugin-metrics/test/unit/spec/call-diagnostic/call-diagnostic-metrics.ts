@@ -4719,19 +4719,25 @@ describe('internal-plugin-metrics', () => {
             const authenticated = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
             const preLogin = sinon.stub(cd, 'submitToCallDiagnosticsPreLogin').resolves();
 
-            await cd.submitClientEvent(getAuthArgs(name, preLoginId));
+            const args = getAuthArgs(name, preLoginId);
+            await cd.submitClientEvent({
+              ...args,
+              payload: {...args.payload, meetingJoinPhase: 'pre-join'},
+            });
             if (preLoginId) {
               assert.calledOnceWithExactly(
                 preLogin,
                 sinon.match({event: expectedAuthEvent(name)}),
                 preLoginId
               );
+              assert.notProperty(preLogin.firstCall.args[0].event, 'meetingJoinPhase');
               assert.notCalled(authenticated);
             } else {
               assert.calledOnceWithExactly(
                 authenticated,
                 sinon.match({event: expectedAuthEvent(name)})
               );
+              assert.notProperty(authenticated.firstCall.args[0].event, 'meetingJoinPhase');
               assert.notCalled(preLogin);
             }
           });
@@ -4857,18 +4863,17 @@ describe('internal-plugin-metrics', () => {
         });
       });
 
-      it('keeps the existing caller payload merge for auth events', () => {
+      it('omits the caller meeting phase from the auth request', async () => {
         const args = getAuthArgs();
-        const event = cd.prepareClientEvent({
-          ...args,
-          payload: {...args.payload, canProceed: false, meetingJoinPhase: 'pre-join'},
-        });
+        const payload = {...args.payload, canProceed: false, meetingJoinPhase: 'pre-join' as const};
+        const request = await cd.buildClientEventFetchRequestOptions({...args, payload});
+        const body = JSON.parse(JSON.stringify(request.body));
 
-        assert.deepEqual(event.event, {
+        assert.deepEqual(body.metrics[0].eventPayload.event, {
           ...expectedAuthEvent(args.name),
           canProceed: false,
-          meetingJoinPhase: 'pre-join',
         });
+        assert.propertyVal(payload, 'meetingJoinPhase', 'pre-join');
       });
 
       it('selects the auth builder before the meeting builder', () => {
@@ -4967,7 +4972,11 @@ describe('internal-plugin-metrics', () => {
       it('keeps auth mode and trigger time through delayed submission', async () => {
         const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
         const args = getAuthArgs();
-        await cd.submitClientEvent({...args, delaySubmitEvent: true});
+        await cd.submitClientEvent({
+          ...args,
+          payload: {...args.payload, meetingJoinPhase: 'pre-join'},
+          delaySubmitEvent: true,
+        });
         assert.notCalled(submit);
         await cd.submitDelayedClientEvents();
         assert.calledOnceWithExactly(
@@ -4977,6 +4986,7 @@ describe('internal-plugin-metrics', () => {
             originTime: {triggered: now.toISOString(), sent: 'not_defined_yet'},
           })
         );
+        assert.notProperty(submit.firstCall.args[0].event, 'meetingJoinPhase');
         assert.deepEqual(cd.delayedClientEvents, []);
       });
     });
@@ -4995,6 +5005,16 @@ describe('internal-plugin-metrics', () => {
           });
         }
       );
+
+      it('keeps a caller-supplied meeting phase in a legacy request', async () => {
+        const request = await cd.buildClientEventFetchRequestOptions({
+          name: 'client.sign-in.start',
+          options: {correlationId: 'meeting-correlation-id'},
+          payload: {meetingJoinPhase: 'join'},
+        });
+
+        assert.equal(request.body.metrics[0].eventPayload.event.meetingJoinPhase, 'join');
+      });
 
       it('preserves an explicit meeting phase for a pre-meeting caller', () => {
         const event = cd.prepareClientEvent({
