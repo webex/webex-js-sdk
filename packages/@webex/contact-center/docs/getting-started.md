@@ -186,16 +186,22 @@ reconnect. Attach essential listeners before registration and remove them at tea
 
 ## Automatic service discovery recovery
 
-When the primary subscribe request returns a recognized region-mismatch `409`, the SDK calls the
-existing Webex service-discovery API with `updateServices({forceRefresh: true})` and retries subscribe
-once. The refreshed catalog supplies the gateway for the new request, and the subscribe response
-supplies the WebSocket URL. The existing Welcome, session reload and station-login fallback then
-complete recovery. The original `register()` promise stays pending during this retry.
+When primary subscribe returns `409` with `REGION_MISMATCH_REGION_FAILOVER`, the SDK retries
+without refreshing U2C. Initial registration gets four retries at 1/2/4/8-second base delays,
+with up to 50% added jitter, then `register()` rejects and recovery reports `unavailable`.
+Established-session recovery continues on the regional retry schedule. The routing reasons
+`REGION_MISMATCH_ORG_OVERRIDE`,
+`REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED`, and `REGION_MISMATCH_NO_OVERRIDE` refresh discovery with
+`updateServices({forceRefresh: true})` and retry subscribe immediately once. If a routing mismatch
+persists, the SDK waits on the regional retry schedule before refreshing discovery and trying again.
+Recognized mismatches can outlast the ordinary reconnect deadline and keep the original `register()`
+promise pending during initial registration. The consumer page is not reloaded.
 
-Your app keeps displaying recovery until `ready` or an action-required state arrives. A second
-recognized mismatch after discovery refresh ends in `unavailable` with reason `region-mismatch`.
-Authentication failures use `authentication-failed`. An unrelated `409` keeps its ordinary retry
-behavior.
+The refreshed catalog supplies the gateway, and subscribe supplies the WebSocket URL. Welcome,
+session reload and station-login fallback then complete recovery. Keep displaying recovery until
+`ready` or an action-required state arrives. Authentication failures use `authentication-failed`;
+other failures follow the existing registration or reconnection policy. An unrelated `409` keeps
+its ordinary retry behavior.
 
 The [Contact Center sample](../../../../docs/samples/contact-center/app.js) displays recovery in a
 loading dialog and enables its existing Register button after `unavailable`.

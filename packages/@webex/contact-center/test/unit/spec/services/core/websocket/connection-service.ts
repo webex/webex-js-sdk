@@ -43,6 +43,7 @@ describe('ConnectionService', () => {
   let connectionService: ConnectionService;
   let mockWebSocketManager: SocketManagerDouble;
   let events: jest.Mock;
+  let updateServices: jest.Mock;
   const mockSubscribeRequest: SubscribeRequest = {
     force: true,
     isKeepAliveEnabled: false,
@@ -63,10 +64,11 @@ describe('ConnectionService', () => {
     LoggerProxy.initialize({log: jest.fn(), info: jest.fn(), error: jest.fn()} as any);
     Object.defineProperty(global, 'navigator', {value: {onLine: true}, configurable: true});
     mockWebSocketManager = new SocketManagerDouble();
+    updateServices = jest.fn().mockResolvedValue(undefined);
     connectionService = new ConnectionService({
       webex: {
         credentials: {getOrgId: () => 'org'},
-        internal: {services: {updateServices: jest.fn()}},
+        internal: {services: {updateServices}},
       } as unknown as WebexSDK,
       webSocketManager: mockWebSocketManager as unknown as WebSocketManager,
       subscribeRequest: mockSubscribeRequest,
@@ -95,6 +97,111 @@ describe('ConnectionService', () => {
     });
   };
 
+  it.each([
+    'REGION_MISMATCH_REGION_FAILOVER',
+    'REGION_MISMATCH_ORG_OVERRIDE',
+    'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED',
+    'REGION_MISMATCH_NO_OVERRIDE',
+  ])('keeps initial connect pending across repeated %s responses', async (reason) => {
+    connectionService.stop();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    const conflict = {statusCode: 409, body: {reason}};
+    mockWebSocketManager.initWebSocket
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(conflict);
+    const connected = connectionService.connect();
+    await flush();
+
+    if (reason === 'REGION_MISMATCH_REGION_FAILOVER') {
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(1);
+      await tick(1000);
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(2);
+      expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(2000);
+      await tick(2000);
+      expect(updateServices).not.toHaveBeenCalled();
+    } else {
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(2);
+      expect(updateServices).toHaveBeenCalledTimes(1);
+      expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(100000);
+      await tick(100000);
+      expect(updateServices).toHaveBeenCalledTimes(2);
+      expect(updateServices).toHaveBeenLastCalledWith({forceRefresh: true});
+    }
+    await expect(connected).resolves.toEqual({});
+    expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(3);
+  });
+
+  it('continues the REGION retry schedule for subscribe failover conflicts without refreshing U2C', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      mockWebSocketManager.initWebSocket.mockRejectedValueOnce({
+        statusCode: 409, body: {reason: 'REGION_MISMATCH_REGION_FAILOVER'},
+      });
+    }
+    const restoreSession = jest.fn();
+    connectionService.on('sessionRestoreRequired', restoreSession);
+    connectionService.setRecoverySettings({multiRegionEnabled: true});
+    connectionService.handleRegionSwitch({
+      orgId: 'org', trackingId: 'switch', data: {operation: 'FAILOVER', scope: 'REGION'},
+    });
+
+    for (const delay of [100000, 60000, 50000, 50000, 50000]) {
+      expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(delay);
+      await tick(delay);
+      expect(restoreSession).not.toHaveBeenCalled();
+    }
+    await tick(50000);
+    expect(restoreSession).toHaveBeenCalledTimes(1);
+    expect(updateServices).not.toHaveBeenCalled();
+  });
+
+  it('rejects initial REGION failover conflicts after four short retries', async () => {
+    connectionService.stop();
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const conflict = {statusCode: 409, body: {reason: 'REGION_MISMATCH_REGION_FAILOVER'}};
+    mockWebSocketManager.initWebSocket.mockRejectedValue(conflict);
+    const rejected = expect(connectionService.connect()).rejects.toBe(conflict);
+    await flush();
+
+    for (const [index, delay] of [1250, 2500, 5000, 10000].entries()) {
+      expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(delay);
+      await tick(delay - 1);
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(index + 1);
+      await tick(1);
+    }
+    await rejected;
+    await tick(600000);
+    expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(5);
+    expect(updateServices).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    {scope: 'ORG', operation: 'FAILOVER', delays: [50000, 50000, 50000, 50000]},
+    {scope: 'ORG', operation: 'FAILBACK', delays: [50000, 50000, 50000, 50000]},
+    {scope: 'REGION', operation: 'FAILOVER', delays: [100000, 60000, 50000, 50000]},
+    {scope: 'REGION', operation: 'FAILBACK', delays: [100000, 60000, 50000, 50000]},
+    {scope: undefined, operation: 'FAILOVER', delays: [100000, 60000, 50000, 50000]},
+    {scope: 'unknown', operation: 'FAILOVER', delays: [100000, 60000, 50000, 50000]},
+  ])('uses Desktop retry delays for $scope $operation', async ({scope, operation, delays}) => {
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    mockWebSocketManager.initWebSocket.mockRejectedValue(new Error('Connection failed'));
+    connectionService.setRecoverySettings({multiRegionEnabled: true});
+    connectionService.handleRegionSwitch({
+      type: 'SYSTEM_REGION_SWITCH', orgId: 'org', trackingId: 'switch',
+      data: {operation, scope},
+    });
+
+    for (const [index, base] of delays.entries()) {
+      const delay = base * 1.25;
+      expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(delay);
+      await tick(delay - 1);
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(index);
+      await tick(1);
+      expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledTimes(index + 1);
+    }
+  });
+
   it('waits for station-restoration acknowledgement before publishing ready', async () => {
     const restoreSession = jest.fn();
     const started = jest.fn();
@@ -102,7 +209,7 @@ describe('ConnectionService', () => {
     connectionService.on('recoveryStarted', started);
     startRegionRecovery();
     expect(started).toHaveBeenCalledTimes(1);
-    await tick(99999);
+    await tick(49999);
     expect(mockWebSocketManager.initWebSocket).not.toHaveBeenCalled();
     await tick(1);
     expect(restoreSession).toHaveBeenCalledTimes(1);
@@ -124,13 +231,13 @@ describe('ConnectionService', () => {
     const restoreSession = jest.fn();
     connectionService.on('sessionRestoreRequired', restoreSession);
     startRegionRecovery();
-    await tick(100000);
+    await tick(50000);
     const first = restoreSession.mock.calls[0][0];
     mockWebSocketManager.usable = false;
     expect(connectionService.sessionRestored(first, {status: 'ready', reason: 'region-switch'}))
       .toBe(false);
-    expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(60000);
-    await tick(60000);
+    expect(connectionService.getRecoveryState()?.retryAfterMs).toBe(50000);
+    await tick(50000);
     expect(restoreSession).toHaveBeenCalledTimes(2);
     expect(restoreSession.mock.calls[1][0].attempt).toBe(2);
     expect(connectionService.sessionRestored(restoreSession.mock.calls[1][0], {
@@ -143,7 +250,7 @@ describe('ConnectionService', () => {
     const restoreSession = jest.fn();
     connectionService.on('sessionRestoreRequired', restoreSession);
     startRegionRecovery();
-    await tick(100000);
+    await tick(50000);
     const request = restoreSession.mock.calls[0][0];
     connectionService.stop();
     expect(connectionService.sessionRestored(request, {status: 'ready', reason: 'region-switch'}))
@@ -158,7 +265,7 @@ describe('ConnectionService', () => {
     const restoreSession = jest.fn();
     connectionService.on('sessionRestoreRequired', restoreSession);
     startRegionRecovery();
-    await tick(100000);
+    await tick(50000);
     connectionService.sessionRestoreFailed(restoreSession.mock.calls[0][0], {statusCode: 401});
     expect(connectionService.getRecoveryState()).toEqual({
       status: 'unavailable', reason: 'authentication-failed', autoAvailable: undefined,
@@ -175,7 +282,7 @@ describe('ConnectionService', () => {
     const restoreSession = jest.fn();
     connectionService.on('sessionRestoreRequired', restoreSession);
     startRegionRecovery();
-    await tick(100000);
+    await tick(50000);
 
     connectionService.stop();
     welcome.resolve({agentId: 'agent'});

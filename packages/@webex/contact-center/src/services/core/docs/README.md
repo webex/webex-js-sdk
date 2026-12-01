@@ -206,7 +206,7 @@ Do not remove or reinterpret exported symbols/events without a documented consum
 | CORE-R-014 | `uploadLogs(metaData)` submits diff logs with a fresh `feedbackId`, tracks `UPLOAD_LOGS_SUCCESS` or `UPLOAD_LOGS_FAILED`, resolves `{trackingid, feedbackId}` plus any returned `url`, `userId`, `correlationId`, and rethrows a failure. | The JSDoc: logs are uploaded to the backend for diagnostics; the `feedbackId` and `correlationId` let support find them. | `src/services/core/WebexRequest.ts` | `test/unit/spec/services/core/WebexRequest.ts` | None. | PRESENT |
 | CORE-R-015 | `getErrorDetails` and `generateTaskErrorObject` keep the error shapes and the logging and log-upload side effects specified under Caller-visible failure modes. | Callers rely on one error shape per flow for metrics, UI messages, and station-login field hints. | `src/services/core/Utils.ts` | `test/unit/spec/services/core/Utils.ts` | `generateTaskErrorObject` has no unit case in this module's tests. | PRESENT |
 | CORE-R-016 | Socket initialization owns the subscription, socket, 30-second Welcome deadline after subscription, and keepalive resources. Supersession, timeout, or explicit close disposes that attempt; a late subscription response cannot open its socket. | An obsolete socket or unresolved Welcome cannot claim the current transport. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | ConnectionService owns recovery policy. | PRESENT |
-| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. A stopped or expired attempt cannot open a late socket. ConnectionService refreshes U2C and retries once for a recognized primary subscribe mismatch, and owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
+| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. A stopped or expired attempt cannot open a late socket. Recognized primary subscribe mismatches leave the ordinary watchdog and stay pending on the regional retry schedule. REGION_MISMATCH_REGION_FAILOVER retries without U2C refresh, with four short retries during initial registration; the other recognized reasons refresh U2C, retry immediately once, then repeat discovery after scheduled waits if the mismatch persists. ConnectionService owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
 | CORE-R-018 | ContactCenter's regional station retries use the same AQM notification bindings, duplicate-request handling, and timeout as ordinary station requests, after ConnectionService requests station restoration on an admitted socket. | The region switch changes the notification connection. | `src/services/core/aqm-reqs.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/cc.ts` | Live station recovery remains release verification. | PRESENT |
 
 ## Design overview
@@ -389,8 +389,10 @@ sequenceDiagram
 ```
 
 Callers use `SUBSCRIBE_API` for the primary notification subscription and `RTD_SUBSCRIBE_API`
-for RTD. ConnectionService's `connect()` owns U2C refresh and one retry for a recognized primary
-subscribe mismatch; WebSocketManager remains responsible for subscription and socket admission.
+for RTD. ConnectionService's `connect()` keeps recognized primary subscribe mismatches pending and
+retries with regional delays, except initial REGION_MISMATCH_REGION_FAILOVER gets four short retries
+before rejecting. REGION_MISMATCH_REGION_FAILOVER does not refresh U2C; routing mismatches
+refresh discovery before retrying. WebSocketManager owns subscription and socket admission.
 
 ### Correlated request
 
@@ -437,7 +439,7 @@ sequenceDiagram
   CS-->>CC: Welcome
   CC->>CC: Fetch Profile, connect Mercury, optionally restore station
   CC->>CS: reset()
-  Note over CS,WS: connect() refreshes U2C and retries once for a recognized primary 409
+  Note over CS,WS: connect() retries recognized primary 409s; only routing mismatches refresh U2C
   alt Ordinary socket loss
     WS-->>CS: socketClose
     CS->>CS: connect()
@@ -513,7 +515,7 @@ actions using `region:stateChange`.
 ### ConnectionService members
 
 - The constructor accepts `{webex, webSocketManager, subscribeRequest}` options.
-- `connect()` returns primary Welcome and refreshes U2C for one retry after a recognized mismatch.
+- `connect(attempt = 0)` returns primary Welcome and keeps recognized mismatches pending until subscribe succeeds, initial REGION retry slots are exhausted, or another failure occurs. Regional recovery passes its current attempt to continue the same delay schedule.
   It emits `recoveryStarted` and publishes recovering before discovery refresh so ContactCenter can prepare application state.
 - `reset(socketReconnected = false)` resumes liveness monitoring or ordinary subscription retries;
   `reset(true)` reports an already reconnected socket through `connectionLost`.
@@ -575,7 +577,8 @@ ContactCenter awaits transport, applies accepted station responses, and publishe
 
 The ordinary driver uses the existing five-second retry interval with one in-flight attempt.
 Interval ticks skip a pending attempt; offline and retryable failures wait for the next tick.
-A catalogue refresh that finishes after the ordinary restore timeout does not start another subscribe.
+Recognized region mismatches clear the ordinary restore timeout and continue with regional retry delays.
+A stopped ordinary reconnect cannot start another subscribe after discovery finishes.
 A keepalive resets ordinary liveness timers and emits only when no connection attempt is pending.
 Slots are anchored to the loss time by the interval, without timestamp calculations or catch-up.
 ConnectionService stops ordinary monitoring while its regional timer reconnects transport. It emits
@@ -595,8 +598,13 @@ Stop clears pending work and listeners.
 | `TIMEOUT_REQ`                      | 20 000 ms | Default AQM timeout and subscribe deadline   |
 | `WELCOME_TIMEOUT`                  | 30 000 ms | Deadline after subscribe returns through socket Welcome |
 
-Regional attempts wait 100, 60, 30, then 15 seconds, with up to 50% added jitter; later attempts
-retain the 15-second base. ContactCenter's station reload retries use plain waits of 2, 4, and 8 seconds
+Initial registration retries REGION_MISMATCH_REGION_FAILOVER at 1/2/4/8-second bases with up to
+50% added jitter, then rejects after the fourth retry. Established-session REGION conflicts
+continue with the regional schedule below. Routing-mismatch discovery retries are not capped.
+
+ORG recovery attempts use a 50-second base delay every time. REGION recovery attempts use 100, 60,
+then 50 seconds, repeating the 50-second base; missing or unknown scope uses the REGION schedule.
+All recovery delays include up to 50% added jitter. ContactCenter's station reload retries use plain waits of 2, 4, and 8 seconds
 and check socket readiness before continuing. Each station-recovery call starts a fresh budget,
 permits one station-login fallback, and allows one further reload after a session-already-exists response.
 Registration teardown calls ConnectionService.endRegistration() to stop ordinary/regional timers,
@@ -670,7 +678,7 @@ Source: [`keepalive.worker.js`](../websocket/keepalive.worker.js) — a Web Work
 
 | Condition | Signal or result | Caller behavior | Retry or recovery | Evidence |
 | --------- | ---------------- | --------------- | ----------------- | -------- |
-| HTTP subscribe rejects through the host HTTP interceptor | `initWebSocket` rejects with the host error | ContactCenter handles registration failure; ConnectionService owns primary retry policy | A recognized primary 409 refreshes U2C and retries once; other failures follow ordinary or regional recovery policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
+| HTTP subscribe rejects through the host HTTP interceptor | `initWebSocket` rejects with the host error | ContactCenter handles registration failure; ConnectionService owns primary retry policy | Recognized primary 409s remain pending and retry; only routing mismatches refresh U2C. Other failures follow ordinary or regional recovery policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
 | Subscribe exceeds the 20-second HTTP request timeout | The host request rejects socket initialization | Registration or resubscription fails | ConnectionService applies ordinary and regional connection retry policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts` |
 | No Welcome within 30 seconds after subscription completes | `Error('Welcome deadline exceeded')` | `register()` fails; the attempt's socket and timers are disposed, and the worker's keepalive loop is stopped | Caller retries `register()`; recovery driver applies its own retry policy | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` (“starts the Welcome deadline after subscription completes”) |
 | Socket initialization is explicitly closed or superseded, including during subscription | `Error` named `AbortError` | Pending `initWebSocket` rejects and releases the socket | The caller owns subsequent attempts | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |

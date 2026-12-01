@@ -4,7 +4,7 @@ export const REGION_RECOVERY_ERROR_CODES = {
   STALE_TASK: 'STALE_TASK',
 } as const;
 
-/** Subscribe conflicts that require a service-catalog refresh. */
+/** Retryable subscribe conflicts; REGION_FAILOVER does not require a catalog refresh. */
 export const SUBSCRIPTION_MISMATCH_REASONS = [
   'REGION_MISMATCH_REGION_FAILOVER',
   'REGION_MISMATCH_ORG_OVERRIDE',

@@ -32,7 +32,8 @@ import {
   sanitizeForObservability,
 } from '../Utils';
 
-const REGION_RETRY_DELAYS_MS = [100000, 60000, 30000, 15000];
+const REGION_SETTLE_DELAY_MS = 50000;
+const REGION_RETRY_DELAYS_MS = [100000, 60000, REGION_SETTLE_DELAY_MS];
 
 export class ConnectionService extends EventEmitter {
   private connectionProp: ConnectionProp = {
@@ -70,22 +71,53 @@ export class ConnectionService extends EventEmitter {
     this.setupEventListeners();
   }
 
-  public async connect(): Promise<WelcomeResponse> {
+  public async connect(attempt = 0): Promise<WelcomeResponse> {
     const options = {body: this.subscribeRequest, resource: SUBSCRIBE_API};
-    try {
-      return await this.webSocketManager.initWebSocket(options);
-    } catch (error) {
-      if (!getSubscriptionMismatchReason(error)) throw error;
-      const ordinaryReconnect = this.pending;
-      this.emit(RECOVERY_EVENTS.STARTED);
-      this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
-      await this.webex.internal.services.updateServices({forceRefresh: true});
-      // The ordinary restore timeout may have stopped retries while discovery was pending.
+    const ordinaryReconnect = this.pending;
+    const initialRetryDelays =
+      !ordinaryReconnect && attempt === 0 ? [1000, 2000, 4000, 8000] : undefined;
+    let refreshed = false;
+    /* eslint-disable no-await-in-loop -- Subscribe conflicts must be retried serially. */
+    for (;;) {
       if (ordinaryReconnect && !this.pending)
         throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
 
-      return this.webSocketManager.initWebSocket(options);
+      try {
+        return await this.webSocketManager.initWebSocket(options);
+      } catch (error) {
+        const reason = getSubscriptionMismatchReason(error);
+        if (!reason) throw error;
+        // A region mismatch can outlast the ordinary reconnect deadline.
+        clearTimeout(this.restoreTimer);
+        this.restoreTimer = undefined;
+        this.emit(RECOVERY_EVENTS.STARTED);
+        this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
+        if (reason === 'REGION_MISMATCH_REGION_FAILOVER' || refreshed) {
+          let delay: number;
+          if (initialRetryDelays && reason === 'REGION_MISMATCH_REGION_FAILOVER') {
+            const base = initialRetryDelays.shift();
+            if (base === undefined) throw error;
+            delay = Math.floor(base * (1 + 0.5 * Math.random()));
+          } else {
+            attempt += 1;
+            delay = this.getRegionRetryDelay(attempt);
+          }
+          this.publishRegionState({
+            status: 'recovering',
+            reason: 'region-mismatch',
+            retryAfterMs: delay,
+          });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, delay);
+          });
+        }
+        if (reason !== 'REGION_MISMATCH_REGION_FAILOVER') {
+          await this.webex.internal.services.updateServices({forceRefresh: true});
+          refreshed = true;
+        }
+      }
     }
+    /* eslint-enable no-await-in-loop */
   }
 
   public setRecoverySettings(settings?: MultiRegionSettings): void {
@@ -116,8 +148,7 @@ export class ConnectionService extends EventEmitter {
     const failure = normalizeRecoveryFailure(error);
     if (failure.reason === 'RECOVERY_INTERRUPTED') return;
     let reason: RegionRecoveryState['reason'];
-    if (getSubscriptionMismatchReason(error)) reason = 'region-mismatch';
-    else if (failure.status === 401 || failure.status === 403) reason = 'authentication-failed';
+    if (failure.status === 401 || failure.status === 403) reason = 'authentication-failed';
     else if (this.regionState?.status === 'recovering') reason = 'recovery-failed';
     else return;
     this.stop();
@@ -216,16 +247,24 @@ export class ConnectionService extends EventEmitter {
     this.recoverRegion();
   }
 
+  private getRegionRetryDelay(attempt: number): number {
+    const base =
+      this.regionState?.scope === 'ORG'
+        ? REGION_SETTLE_DELAY_MS
+        : REGION_RETRY_DELAYS_MS[Math.min(attempt, REGION_RETRY_DELAYS_MS.length) - 1];
+
+    return Math.floor(base * (1 + 0.5 * Math.random()));
+  }
+
   private recoverRegion(attempt = 1): void {
-    const base = REGION_RETRY_DELAYS_MS[Math.min(attempt, REGION_RETRY_DELAYS_MS.length) - 1];
-    const delay = base * (1 + 0.5 * Math.random());
+    const delay = this.getRegionRetryDelay(attempt);
     const startedAt = Date.now();
     this.regionRecoveryTimer = setTimeout(async () => {
       const welcomeStartedAt = Date.now();
       const request = {attempt, startedAt};
       this.sessionRestoreRequest = request;
       try {
-        await this.connect();
+        await this.connect(attempt);
         if (this.sessionRestoreRequest !== request) return;
         this.recordRecoveryDiagnostic('welcome', 'succeeded', attempt, welcomeStartedAt);
         this.emit(RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED, request);
@@ -256,10 +295,7 @@ export class ConnectionService extends EventEmitter {
     this.sessionRestoreRequest = undefined;
     const failure = normalizeRecoveryFailure(error);
     const terminal =
-      failure.status === 401 ||
-      failure.status === 403 ||
-      Boolean(getSubscriptionMismatchReason(error)) ||
-      this.webSocketManager.hasUsableSocket();
+      failure.status === 401 || failure.status === 403 || this.webSocketManager.hasUsableSocket();
     this.recordRecoveryDiagnostic(
       'admission',
       terminal ? 'terminal' : 'retrying',

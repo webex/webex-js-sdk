@@ -518,7 +518,7 @@ the login payload from its team, device type, and dial number and tries it once.
 A session-already-exists response permits one further reload. Failed fallback
 requests manual station login unless authentication failed.
 
-After a recognized subscribe mismatch refreshes discovery, ordinary reconnect uses the same bounded
+After a recognized subscribe mismatch, ordinary reconnect uses the same bounded
 station reload retries and fallback as regional recovery. It publishes an action-required or failure
 outcome when restoration cannot complete, including when automatic relogin is disabled.
 
