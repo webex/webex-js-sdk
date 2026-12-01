@@ -10,7 +10,7 @@ import type {CertSigningRequest, IdentityCredentials} from './types';
 
 export const CERTIFICATE_RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-const PKCS8_P256_RAW_KEY_OFFSET = 36;
+const P256_CURVE_OID = '1.2.840.10045.3.1.7';
 const RAW_EC_P256_KEY_LENGTH = 32;
 const CERTIFICATE_PEM_BLOCK_REGEX = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
@@ -211,6 +211,31 @@ export async function verifyIdentityCertificateChain(
 }
 
 /**
+ * Extracts the raw private scalar from a PKCS#8-encoded EC P-256 private key.
+ * @param {Uint8Array} privateKeyPkcs8Der
+ * @returns {Uint8Array | undefined} the 32-byte key, or undefined if the input is not a P-256 key
+ */
+function extractRawP256PrivateKey(privateKeyPkcs8Der: Uint8Array): Uint8Array | undefined {
+  try {
+    // Malformed input makes pkijs throw, which is handled below.
+    const {result} = asn1js.fromBER(privateKeyPkcs8Der);
+    // pkijs parses the inner ECPrivateKey only for id-ecPublicKey with a named curve in the
+    // algorithm parameters (as RFC 5915 requires), and copies that curve to namedCurve.
+    const {parsedKey} = new pkijs.PrivateKeyInfo({schema: result});
+
+    if (!(parsedKey instanceof pkijs.ECPrivateKey) || parsedKey.namedCurve !== P256_CURVE_OID) {
+      return undefined;
+    }
+
+    const privateKey = new Uint8Array(parsedKey.privateKey.valueBlock.valueHexView);
+
+    return privateKey.length === RAW_EC_P256_KEY_LENGTH ? privateKey : undefined;
+  } catch (_error) {
+    return undefined;
+  }
+}
+
+/**
  * Builds meeting credentials from a PKCS#8 P-256 key and a leaf-first certificate chain.
  * @param {Uint8Array} privateKeyPkcs8Der
  * @param {Uint8Array[]} certChain
@@ -228,12 +253,9 @@ export function parseIdentityCredentials(
     throw new Error(`${responseSource} response did not contain a certificate chain (${debug})`);
   }
 
-  const privateKey = privateKeyPkcs8Der.slice(
-    PKCS8_P256_RAW_KEY_OFFSET,
-    PKCS8_P256_RAW_KEY_OFFSET + RAW_EC_P256_KEY_LENGTH
-  );
+  const privateKey = extractRawP256PrivateKey(privateKeyPkcs8Der);
 
-  if (privateKey.length !== RAW_EC_P256_KEY_LENGTH) {
+  if (!privateKey) {
     throw new Error(`Private key must be an EC P-256 key (${debug})`);
   }
 

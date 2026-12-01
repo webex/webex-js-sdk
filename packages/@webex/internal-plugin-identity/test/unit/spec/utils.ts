@@ -181,6 +181,38 @@ async function makePrivateKeyDer(keyPair: CryptoKeyPair): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey));
 }
 
+const P256_CURVE_OID = '1.2.840.10045.3.1.7';
+
+/**
+ * Builds a PKCS#8 EC private key by hand, for key encodings WebCrypto never exports.
+ * The curve can be placed in the algorithm parameters, the inner ECPrivateKey, or both.
+ */
+function makeEcPkcs8({
+  curveInAlgorithm,
+  curveInKey,
+  keyLength = 32,
+}: {
+  curveInAlgorithm?: string;
+  curveInKey?: string;
+  keyLength?: number;
+}): Uint8Array {
+  const ecPrivateKey = new pkijs.ECPrivateKey({
+    privateKey: new asn1js.OctetString({valueHex: new Uint8Array(keyLength).fill(7)}),
+    ...(curveInKey ? {namedCurve: curveInKey} : {}),
+  });
+  const privateKeyInfo = new pkijs.PrivateKeyInfo({
+    privateKeyAlgorithm: new pkijs.AlgorithmIdentifier({
+      algorithmId: '1.2.840.10045.2.1',
+      ...(curveInAlgorithm
+        ? {algorithmParams: new asn1js.ObjectIdentifier({value: curveInAlgorithm})}
+        : {}),
+    }),
+    privateKey: new asn1js.OctetString({valueHex: ecPrivateKey.toSchema().toBER(false)}),
+  });
+
+  return new Uint8Array(privateKeyInfo.toSchema().toBER(false));
+}
+
 function base64UrlToBytes(value: string): Uint8Array {
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
 
@@ -459,9 +491,13 @@ describe('identity utils', () => {
       assert.deepEqual(Array.from(credentials.privateKey), Array.from(base64UrlToBytes(d!)));
     });
 
-    it('returns the certificate chain unchanged', () => {
+    it('returns the certificate chain unchanged', async () => {
       const certChain = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6])];
-      const credentials = parseIdentityCredentials(new Uint8Array(100), certChain, 'webex');
+      const credentials = parseIdentityCredentials(
+        await makePrivateKeyDer(await generateKeyPair()),
+        certChain,
+        'webex'
+      );
 
       assert.deepEqual(credentials.certChain, [
         new Uint8Array([1, 2, 3]),
@@ -494,11 +530,47 @@ describe('identity utils', () => {
       });
     });
 
-    it('rejects a private key too short to contain a P-256 key', () => {
-      assert.throws(
-        () => parseIdentityCredentials(new Uint8Array(67), [new Uint8Array([1])], 'custom'),
-        /^Private key must be an EC P-256 key \(custom\)$/
-      );
+    [
+      {key: 'bytes that are not BER', makeKeyDer: async () => new Uint8Array([1, 2, 3])},
+      {
+        key: 'valid BER that is not a PKCS#8 key',
+        makeKeyDer: async () => new Uint8Array([0x02, 0x01, 0x05]),
+      },
+      {
+        key: 'a P-384 key',
+        makeKeyDer: async () =>
+          makePrivateKeyDer(
+            await crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-384'}, true, ['sign'])
+          ),
+      },
+      {
+        key: 'an Ed25519 key',
+        makeKeyDer: async () =>
+          makePrivateKeyDer(
+            (await crypto.subtle.generateKey({name: 'Ed25519'}, true, ['sign'])) as CryptoKeyPair
+          ),
+      },
+      {
+        key: 'a 32-byte key on the secp256k1 curve',
+        makeKeyDer: async () => makeEcPkcs8({curveInAlgorithm: '1.3.132.0.10'}),
+      },
+      {
+        key: 'a P-256 key whose curve is only in the inner EC key',
+        makeKeyDer: async () => makeEcPkcs8({curveInKey: P256_CURVE_OID}),
+      },
+      {
+        key: 'a P-256 key with a 31-byte private value',
+        makeKeyDer: async () => makeEcPkcs8({curveInAlgorithm: P256_CURVE_OID, keyLength: 31}),
+      },
+    ].forEach(({key, makeKeyDer}) => {
+      it(`rejects ${key} as the private key`, async () => {
+        const keyDer = await makeKeyDer();
+
+        assert.throws(
+          () => parseIdentityCredentials(keyDer, [new Uint8Array([1])], 'custom'),
+          /^Private key must be an EC P-256 key \(custom\)$/
+        );
+      });
     });
   });
 

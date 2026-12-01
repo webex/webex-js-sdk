@@ -46,9 +46,19 @@ describe('plugin-identity', () => {
     let generateCsrStub;
     let identity;
     let privKeyDer;
+    let rawPrivateKey;
+
+    beforeAll(async () => {
+      const keyPair = await crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, [
+        'sign',
+      ]);
+      const {d} = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+
+      privKeyDer = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey));
+      rawPrivateKey = Buffer.from(d, 'base64url');
+    });
 
     beforeEach(() => {
-      privKeyDer = new Uint8Array(100).map((_value, index) => index);
       generateCsrStub = sinon
         .stub(identityUtils, 'generateCsr')
         .resolves({privKeyDer, csr: 'BASE64CSR', csrPem: 'PEMCSR'});
@@ -240,11 +250,7 @@ describe('plugin-identity', () => {
             [68, 69, 70],
           ]
         );
-        // The raw EC P-256 key is bytes 36..67 of the PKCS#8 DER returned with the CSR.
-        assert.deepEqual(
-          Array.from(credentials[0].privateKey),
-          Array.from(privKeyDer.slice(36, 68))
-        );
+        assert.deepEqual(Array.from(credentials[0].privateKey), Array.from(rawPrivateKey));
       });
 
       it('caches credentials separately for each contact', async () => {
