@@ -325,7 +325,8 @@ export type LegacyClientEventArgs = Omit<SubmitClientEventArgs, 'options'> & {
 
 export type SubmitClientEvent = {
   (args: SubmitClientEventArgs): Promise<any>;
-  // Keep the legacy signature last so Parameters<SubmitClientEvent> retains legacy options.
+  // Parameters<SubmitClientEvent> reads the last signature.
+  // Keep the legacy arguments so Call Analyzer callers can supply a correlation ID later.
   (args: LegacyClientEventArgs): Promise<any>;
 };
 

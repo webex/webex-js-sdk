@@ -1445,7 +1445,9 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
       return Promise.resolve();
     }
 
+    // Use the diagnostic type saved with each event. Shared overrides apply to both types.
     const sharedOverrides = omit({...overrides}, 'diagnosticType');
+    // Keep the auth attempt ID. A meeting ID override can also change the event's origin.
     const authOverrides = omit(sharedOverrides, ['correlationId', 'meetingId']);
 
     const promises = this.delayedClientEvents.map((delayedSubmitClientEventParams) => {

@@ -376,6 +376,7 @@ class Metrics extends WebexPlugin {
    * @param args
    */
   public submitClientEvent(args: SubmitClientEventArgs): Promise<any>;
+  // Keep the legacy signature last for callers that use Parameters to get the argument type.
   public submitClientEvent(args: LegacyClientEventArgs): Promise<any>;
 
   /** Enrich client events with permission data after the SDK is ready. */
@@ -488,6 +489,7 @@ class Metrics extends WebexPlugin {
    * @returns {Promise} promise that resolves to options to be used with fetch
    */
   public buildClientEventFetchRequestOptions(args: SubmitClientEventArgs): Promise<any>;
+  // Follow the same signature order as submitClientEvent.
   public buildClientEventFetchRequestOptions(args: LegacyClientEventArgs): Promise<any>;
 
   /** Forward the event options to the diagnostic request builder. */
