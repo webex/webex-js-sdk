@@ -3,7 +3,7 @@
 /* eslint-disable valid-jsdoc */
 import {BrowserDetection, getBrowserSerial} from '@webex/common';
 import uuid from 'uuid';
-import {merge, pick} from 'lodash';
+import {merge, omit, pick} from 'lodash';
 import {StatelessWebexPlugin} from '@webex/webex-core';
 import {getOSNameInternal} from '../metrics';
 import * as AutomatedUserUtils from '../automated-user';
@@ -31,6 +31,7 @@ import {
   NewEnvironmentType,
   ClientEvent,
   SubmitClientEventArgs,
+  LegacyClientEventArgs,
   SubmitClientEventOptions,
   MediaQualityEvent,
   SubmitMQEOptions,
@@ -1380,6 +1381,15 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
    * @param arg.delaySubmitEvent - a boolean value indicating whether to delay the submission of client events.
    * @throws
    */
+  public submitClientEvent(
+    args: SubmitClientEventArgs & {delaySubmitEvent?: boolean}
+  ): Promise<any>;
+
+  public submitClientEvent(
+    args: LegacyClientEventArgs & {delaySubmitEvent?: boolean}
+  ): Promise<any>;
+
+  /** Preserve the trigger time when queueing a client event. */
   public submitClientEvent({
     name,
     payload,
@@ -1435,9 +1445,16 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
       return Promise.resolve();
     }
 
+    const sharedOverrides = omit({...overrides}, 'diagnosticType');
+    const authOverrides = omit(sharedOverrides, ['correlationId', 'meetingId']);
+
     const promises = this.delayedClientEvents.map((delayedSubmitClientEventParams) => {
       const {name, payload, options} = delayedSubmitClientEventParams;
-      const optionsWithOverrides: SubmitClientEventArgs['options'] = {...options, ...overrides};
+      const eventOverrides = options?.diagnosticType === 'auth' ? authOverrides : sharedOverrides;
+      const optionsWithOverrides: SubmitClientEventArgs['options'] = {
+        ...options,
+        ...eventOverrides,
+      };
 
       return this.submitClientEvent({name, payload, options: optionsWithOverrides});
     });
@@ -1514,6 +1531,10 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
    * @returns {Promise<any>}
    * @throws
    */
+  public buildClientEventFetchRequestOptions(args: SubmitClientEventArgs): Promise<any>;
+  public buildClientEventFetchRequestOptions(args: LegacyClientEventArgs): Promise<any>;
+
+  /** Prepare the event with the endpoint and headers selected by its options. */
   public async buildClientEventFetchRequestOptions({
     name,
     payload,

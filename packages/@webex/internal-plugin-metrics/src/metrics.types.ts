@@ -319,7 +319,15 @@ export type SubmitClientEventArgs = {
   options?: (SubmitClientEventOptions & {diagnosticType?: undefined}) | AuthClientEventOptions;
 };
 
-export type SubmitClientEvent = (args: SubmitClientEventArgs) => Promise<any>;
+export type LegacyClientEventArgs = Omit<SubmitClientEventArgs, 'options'> & {
+  options?: SubmitClientEventOptions & {diagnosticType?: undefined};
+};
+
+export type SubmitClientEvent = {
+  (args: SubmitClientEventArgs): Promise<any>;
+  // Keep the legacy signature last so Parameters<SubmitClientEvent> retains legacy options.
+  (args: LegacyClientEventArgs): Promise<any>;
+};
 
 export type SubmitOperationalEvent = (args: {
   name: OperationalEvent['metricName'];
@@ -339,7 +347,7 @@ export type SubmitMQE = (args: {
   options: any;
 }) => void;
 
-export type BuildClientEventFetchRequestOptions = (args: SubmitClientEventArgs) => Promise<any>;
+export type BuildClientEventFetchRequestOptions = SubmitClientEvent;
 
 export type PreComputedLatencies =
   | 'internal.client.pageJMT'
