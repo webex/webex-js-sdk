@@ -14,7 +14,7 @@ import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
-import {COMMERCIAL_ALLOWED_DOMAINS} from '../constants';
+import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
 
@@ -1030,6 +1030,7 @@ const Services = WebexPlugin.extend({
    * return an object containing both the name and url of a found service.
    * @param {object} params
    * @param {string} params.clusterId - clusterId of found service
+   * @param {string} [params.serviceName] - require this service name when cluster ids are shared
    * @param {boolean} [params.priorityHost] - returns priority host url if true
    * @param {string} [params.serviceGroup] - specify service group
    * @returns {object} service
@@ -1151,7 +1152,7 @@ const Services = WebexPlugin.extend({
     const qs = {...query, format: 'hostmap'};
 
     if (forceRefresh) {
-      qs.timestamp = new Date().getTime();
+      qs[U2C_CACHE_BUSTER_PARAM] = new Date().getTime();
     }
 
     const requestObject = {

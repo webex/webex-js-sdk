@@ -2,6 +2,9 @@
  * Copyright (c) 2015-2020 Cisco Systems, Inc. See LICENSE file.
  */
 
+import {EventEmitter} from 'events';
+import {Defer} from '@webex/common';
+
 import {assert} from '@webex/test-helper-chai';
 import Mercury, {
   BadRequest,
@@ -670,6 +673,111 @@ describe('plugin-mercury', () => {
 
     describe('#disconnect()', () => {
       describe('overlapping disconnects', () => {
+        [true, false].forEach((publicFirst) => {
+          it(`waits for synchronous offline-listener shutdown when the initial shutdown is ${publicFirst ? 'public' : 'transport-only'}`, async () => {
+            await mercury.connect();
+            const {socket} = mercury;
+            const options = {code: 3050, reason: 'Test complete'};
+            const closed = new Defer();
+            const disconnected = sinon.spy();
+            const settled = sinon.spy();
+            let nested;
+            mercury.on('disconnected', disconnected);
+            mercury.once('offline', () => {
+              nested = mercury.disconnect(options).then(settled);
+            });
+            const close = sinon.stub(socket, 'close').callsFake(() => {
+              socket.emit('close', options);
+
+              return closed.promise;
+            });
+
+            try {
+              const first = publicFirst
+                ? mercury.disconnect(options)
+                : mercury._disconnect(options);
+              await clock.tickAsync(0);
+
+              assert.calledOnceWithExactly(close, options);
+              assert.isDefined(nested);
+              assert.notCalled(disconnected);
+              assert.notCalled(settled);
+
+              closed.resolve();
+              await Promise.all([first, nested]);
+
+              assert.calledOnce(disconnected);
+              assert.calledOnce(settled);
+            } finally {
+              close.restore();
+            }
+          });
+        });
+
+        [true, false].forEach((publicFirst) => {
+          it(`shares transport closure and waits for candidate cleanup when public shutdown is ${publicFirst ? 'first' : 'second'}`, async () => {
+            await mercury.connect();
+            const {socket} = mercury;
+            const options = {code: 3050, reason: 'Test complete'};
+            let finishClose;
+            let finishCandidateClose;
+            const close = sinon.stub(socket, 'close').returns(
+              new Promise((resolve) => {
+                finishClose = resolve;
+              })
+            );
+            mercury._shutdownSwitchoverClosePromise = new Promise((resolve) => {
+              finishCandidateClose = resolve;
+            });
+            const disconnected = sinon.spy();
+            const settled = sinon.spy();
+            mercury.on('disconnected', disconnected);
+
+            try {
+              const first = publicFirst
+                ? mercury.disconnect(options)
+                : mercury._disconnect(options);
+              const second = publicFirst
+                ? mercury._disconnect(options)
+                : mercury.disconnect(options);
+
+              socket.emit('close', options);
+              finishClose();
+              await clock.tickAsync(0);
+              const repeated = mercury.disconnect(options).then(settled);
+
+              assert.calledOnceWithExactly(close, options);
+              assert.isUndefined(mercury.socket);
+              assert.notCalled(disconnected);
+              assert.notCalled(settled);
+
+              finishCandidateClose();
+              await Promise.all([first, second, repeated]);
+
+              assert.calledOnce(disconnected);
+              assert.calledOnce(settled);
+              assert.isNull(mercury._disconnectingSocket);
+            } finally {
+              close.restore();
+            }
+          });
+        });
+
+        it('does not release ownership during transport-only shutdown', async () => {
+          await mercury.connect();
+          const options = {code: 3050, reason: 'Test complete'};
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+
+          const shutdown = mercury._disconnect(options);
+          mockWebSocket.emit('close', options);
+          await shutdown;
+
+          assert.notCalled(disconnected);
+          assert.isUndefined(mercury.socket);
+          assert.isFalse(mercury.connected);
+        });
+
         it('waits for the real close and preserves close events for every caller', async () => {
           await mercury.connect();
           const {socket} = mercury;
@@ -2031,7 +2139,9 @@ describe('plugin-mercury', () => {
             .stub(mercury, '_prepareAndOpenSocket')
             .returns(Promise.resolve('ws://new-socket.com'));
           callback = sinon.stub();
-          mercury._shutdownSwitchoverBackoffCall = {abort: sinon.stub()};
+          mercury._shutdownSwitchoverBackoffCall = Object.assign(new EventEmitter(), {
+            abort: sinon.stub(),
+          });
           mercury.socket = {url: 'ws://test.com'};
           mercury.connected = true;
           sinon.stub(mercury, '_emit');
