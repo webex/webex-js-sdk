@@ -5649,6 +5649,7 @@ export default class Meeting extends StatelessWebexPlugin {
       // cleanly instead of racing the connection close below.
       this.sendSlotManager.reset();
 
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.webrtcMediaConnection.close();
       this.mediaProperties.unsetPeerConnection();
       this.setNetworkStatus(undefined);
@@ -8443,10 +8444,12 @@ export default class Meeting extends StatelessWebexPlugin {
         stopIceGatheringAfterFirstRelayCandidate:
           // @ts-ignore - config coming from registerPlugin
           this.config.stopIceGatheringAfterFirstRelayCandidate,
+        enableSFrame: this.isMultistream && !!this.e2ee?.requiresMediaEncryption,
       }
     );
 
     this.mediaProperties.setMediaPeerConnection(mc);
+    this.e2ee?.setMediaConnection(this.isMultistream ? mc : undefined);
     this.setupMediaConnectionListeners();
 
     if (this.isMultistream) {
