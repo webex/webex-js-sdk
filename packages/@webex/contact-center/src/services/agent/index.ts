@@ -15,20 +15,31 @@ import {CC_EVENTS} from '../config/types';
 export default function routingAgent(routing: AqmReqs) {
   return {
     /**
-     * Reloads the agent session
+     * Reloads the agent session.
+     * @param p.useV2 - When true, uses the V2 endpoint and accepts both V1 and V2 relogin
+     *   success notifications; otherwise uses the V1 endpoint.
      * @public
      */
-    reload: routing.reqEmpty(() => ({
+    reload: routing.req((p: {useV2?: boolean}) => ({
       host: WCC_API_GATEWAY,
-      url: '/v1/agents/reload',
+      url: p.useV2 ? '/v2/agents/reload' : '/v1/agents/reload',
       data: {},
       err,
       notifSuccess: {
         bind: {
-          type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-          data: {type: CC_EVENTS.AGENT_RELOGIN_SUCCESS},
+          type: p.useV2
+            ? [CC_EVENTS.AGENT_RELOGIN_SUCCESS, AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS]
+            : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          data: {
+            type: p.useV2
+              ? [
+                  CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+                  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+                ]
+              : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          },
         },
-        msg: {} as Agent.ReloginSuccess,
+        msg: {} as Agent.ReloginSuccess | Agent.ChannelReloginSuccess,
       },
       notifFail: {
         bind: {
@@ -39,12 +50,13 @@ export default function routingAgent(routing: AqmReqs) {
       },
     })),
     /**
-     * Logs out the agent
+     * Logs out the agent.
      * @param p.data - Logout parameters
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses V1.
      * @public
      */
-    logout: routing.req((p: {data: Agent.Logout}) => ({
-      url: '/v1/agents/logout',
+    logout: routing.req((p: {data: Agent.Logout; useV2?: boolean}) => ({
+      url: p.useV2 ? '/v2/agents/logout' : '/v1/agents/logout',
       host: WCC_API_GATEWAY,
       data: p.data,
       err,
@@ -64,12 +76,13 @@ export default function routingAgent(routing: AqmReqs) {
       },
     })),
     /**
-     * Logs in the agent to a station
+     * Logs in the agent to a station.
      * @param p.data - Station login parameters
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses V1.
      * @public
      */
-    stationLogin: routing.req((p: {data: Agent.UserStationLogin}) => ({
-      url: '/v1/agents/login',
+    stationLogin: routing.req((p: {data: Agent.UserStationLogin; useV2?: boolean}) => ({
+      url: p.useV2 ? '/v2/agents/login' : '/v1/agents/login',
       host: WCC_API_GATEWAY,
       data: p.data,
       err: /* istanbul ignore next */ (e: any) => {
@@ -144,95 +157,6 @@ export default function routingAgent(routing: AqmReqs) {
           data: {type: CC_EVENTS.AGENT_BUDDY_AGENTS_RETRIEVE_FAILED},
         },
         errId: 'Service.aqm.agent.BuddyAgentsRetrieveFailed',
-      },
-    })),
-    /**
-     * V2: reloads the agent session. Settles on either relogin type; the response
-     * `type` tells whether the server session is V1 or V2.
-     * @public
-     */
-    reloadV2: routing.reqEmpty(() => ({
-      host: WCC_API_GATEWAY,
-      url: '/v2/agents/reload',
-      data: {},
-      err,
-      notifSuccess: {
-        bind: {
-          type: [
-            CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-            AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
-          ],
-          data: {
-            type: [
-              CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-              AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
-            ],
-          },
-        },
-        msg: {} as Agent.ReloginSuccess | Agent.ChannelReloginSuccess,
-      },
-      notifFail: {
-        bind: {
-          type: CC_EVENTS.AGENT_RELOGIN_FAILED,
-          data: {type: CC_EVENTS.AGENT_RELOGIN_FAILED},
-        },
-        errId: 'Service.aqm.agent.reload',
-      },
-    })),
-    /**
-     * V2: logs out the agent
-     * @param p.data - Logout parameters
-     * @public
-     */
-    logoutV2: routing.req((p: {data: Agent.Logout}) => ({
-      url: '/v2/agents/logout',
-      host: WCC_API_GATEWAY,
-      data: p.data,
-      err,
-      notifSuccess: {
-        bind: {
-          type: CC_EVENTS.AGENT_LOGOUT,
-          data: {type: CC_EVENTS.AGENT_LOGOUT_SUCCESS},
-        },
-        msg: {} as Agent.LogoutSuccess,
-      },
-      notifFail: {
-        bind: {
-          type: CC_EVENTS.AGENT_LOGOUT,
-          data: {type: CC_EVENTS.AGENT_LOGOUT_FAILED},
-        },
-        errId: 'Service.aqm.agent.logout',
-      },
-    })),
-    /**
-     * V2: logs in the agent to a station
-     * @param p.data - Station login parameters
-     * @public
-     */
-    stationLoginV2: routing.req((p: {data: Agent.UserStationLogin}) => ({
-      url: '/v2/agents/login',
-      host: WCC_API_GATEWAY,
-      data: p.data,
-      err: /* istanbul ignore next */ (e: any) => {
-        return new Err.Details('Service.aqm.agent.stationLogin', {
-          status: e.response?.status ?? 0,
-          type: e.response?.data?.errorType,
-          trackingId: e.response?.headers?.trackingid?.split('_')[1],
-        });
-      },
-      notifSuccess: {
-        bind: {
-          type: CC_EVENTS.AGENT_STATION_LOGIN,
-          data: {type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS},
-        },
-        msg: {} as Agent.StationLoginSuccess,
-      },
-      notifFail: {
-        bind: {
-          type: CC_EVENTS.AGENT_STATION_LOGIN,
-          data: {type: CC_EVENTS.AGENT_STATION_LOGIN_FAILED},
-        },
-        errId: 'Service.aqm.agent.stationLoginFailed',
       },
     })),
     /**

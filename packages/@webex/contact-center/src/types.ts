@@ -5,6 +5,7 @@ import {
   SubmitBusinessEvent,
 } from '@webex/internal-plugin-metrics/src/metrics.types';
 import * as Agent from './services/agent/types';
+import type {ChannelStates} from './services/agent/types';
 import * as Contact from './services/task/types';
 import {
   AIFeatureFlags,
@@ -476,6 +477,22 @@ export interface IContactCenter {
    * @public
    */
   getVoiceConnectionState(): VoiceConnectionState;
+
+  /**
+   * Returns a snapshot of the current per-channel agent state map.
+   * In V1 sessions (or before login), this returns an empty object.
+   * In V2 sessions, it contains the state of every channel with capacity.
+   * @returns Current channel states, keyed by channel type
+   * @public
+   * @example
+   * ```typescript
+   * const states = cc.getChannelStates();
+   * if (states.telephony) {
+   *   console.log(`Telephony: ${states.telephony.agentState}`);
+   * }
+   * ```
+   */
+  getChannelStates(): ChannelStates;
 }
 
 /**

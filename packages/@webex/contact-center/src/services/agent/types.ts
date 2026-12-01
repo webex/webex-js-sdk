@@ -169,8 +169,16 @@ export type StateChangeSuccess = Msg<{
   changedByName: string | null;
   /** Reason for the state change */
   lastStateChangeReason: string;
-  /** V2 sessions only: the channel this change applies to */
+  /**
+   * V2 sessions only: the primary channel of this change (the first of telephony, chat, email,
+   * social among `changedChannels`); the V1 fields above describe this channel
+   */
   channelType?: ChannelType;
+  /**
+   * V2 sessions only: every channel that reported in this change, in arrival order. One request
+   * that changes several channels produces a single event listing all of them.
+   */
+  changedChannels?: ChannelType[];
   /** V2 sessions only: state of every channel after this change */
   channelStates?: ChannelStates;
   /** V2 sessions only: false when the change came from the system or a supervisor */
@@ -519,6 +527,7 @@ export type ChannelStateChangeSuccess = Msg<
     | 'lastIdleCodeChangeTimestamp'
     | 'lastStateChangeReason'
     | 'channelStates'
+    | 'changedChannels'
   > & {
     type: 'AgentChannelStateChanged';
     channelType: ChannelType;
@@ -545,3 +554,33 @@ export type ChannelReloginSuccess = Msg<
       agentChannelStateDetailMap: ChannelStates;
     }
 >;
+
+/**
+ * V2: a `setAgentState` request waiting for its channel notifications.
+ * @ignore
+ */
+export type PendingChannelStateChange = {
+  /** Locked by the first client-initiated notification for a targeted channel. */
+  trackingId?: string;
+  /** Targeted channels that have not reported yet. */
+  remaining: Set<ChannelType>;
+  resolve: (response: StateChangeSuccess) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+/**
+ * V2: channel notifications that share one `data.trackingId`, waiting to be emitted as a
+ * single `agent:stateChange`.
+ * @ignore
+ */
+export type ChannelBatch = {
+  /** Notifications in arrival order. */
+  events: ChannelStateChangeSuccess[];
+  channels: Set<ChannelType>;
+  /** Dedupe keys of the notifications in this batch. */
+  keys: Set<string>;
+  firstAt: number;
+  lastAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
