@@ -54,7 +54,7 @@ or from plain SRTP. In an adaptive meeting a non-E2EE client may join and have a
 | D5 | A device is **verified** when its selected X.509 identity result is `E2eeValidationResult.Success` with a verified identity type. `Member` exposes per-device data and an aggregated state. |
 | D6 | The WASM module is **preloaded** in `Meetings.register()`; credentials are fetched lazily on the first E2EE meeting and cached. |
 | D7 | MLS failures are **fatal for the E2EE session**, not the meeting: the session is torn down, a failure event and a behavioral metric are emitted, and the state becomes `failed` / `evicted`. The SDK does not leave the meeting; the app decides whether to retry (`meeting.e2ee.start()`) or leave. |
-| D8 | Media-key injection uses a **new `internal-media-core` API** defined by this package (`IE2eeMediaConnection`); its implementation is out of scope here. |
+| D8 | Media keys use the SFrame API on `MultistreamConnection`; `MultistreamRoapMediaConnection` exposes that API as a passthrough. |
 
 ## Architecture
 
@@ -330,32 +330,30 @@ same-named files cannot collide. `samples:serve` serves each plugin's `assets` a
 `/assets/<plugin-name>`. Self-hosting apps set `assetsBaseUrl` to a version-matched location; the
 host must allow cross-origin requests and serve the `.js` file with a JavaScript MIME type.
 
-## Planned / not yet implemented
+## Media-key integration
 
-- **Media-key injection.** `internal-media-core` will implement a new method (working name
-  `setEncryptionKeys`; exact shape to be agreed with the media team) on both media connection types:
+When `Media.createMediaConnection()` creates a multistream connection for a meeting that requires
+E2EE, it enables SFrame in `sframeOptions` with cipher suite `AES_GCM_256_SHA512` (currently
+hardcoded). `Meeting.mediaProperties.webrtcMediaConnection` is the `MultistreamRoapMediaConnection`
+used for key operations and passes through the `MultistreamConnection` SFrame methods.
 
-  ```ts
-  interface IE2eeMediaConnection {
-    setEncryptionKeys(config: {
-      cipherSuite: number;
-      epochBits: number;
-      keys: Array<{epoch: number; baseKey: Uint8Array; index: number; indexBits: number}>;
-      activeEncryptionEpoch?: number; // undefined => decrypt-only
-    }): void;
-  }
-  ```
+A per-meeting `MediaKeyController` consumes MLS `joinSuccess`, `newKey`, `useKey` and `purgeKeys`
+events. It imports each `baseKey` as the `CryptoKey` expected by the SFrame API, retains keys until a
+media connection is available, and replays retained keys when a multistream connection is created
+after reconnect. The numeric `keyId` follows `MLSContext::form_key_id()`: low epoch bits, sender ID
+(`index`) shifted by `epochBits`, then context ID shifted by `epochBits + indexBits`. The default
+context ID is zero. Matching this encoding is required for interoperability with UCF senders and
+receivers.
 
-  A `MediaKeyController` will buffer the SFrame params (from `joinSuccess`) and keys (`newKey`,
-  `useKey`, `purgeKeys`), and pass the **full key set** on every change. The call is idempotent, so
-  keys that arrive before media and media recreated on reconnect are both handled by replaying the
-  set. `Meeting` will attach it after `createMediaConnection()` and detach it in
-  `closePeerConnections()`. The MLS session and LLM persist across media reconnects, so the group is
-  not rejoined.
-- **Media while E2EE has failed.** Because the SDK no longer leaves on failure (D7), the
-  `MediaKeyController` must ensure media is never sent unencrypted while E2EE is `failed` /
-  `evicted`. `trustState` currently stays `calculating` in that case; a dedicated failed value may
-  be added for app UIs.
+Each key is installed with `addDecryptionKey({key, keyId})`. `useKey(epoch)` activates that epoch's
+key with `setEncryptionKey({key, keyId})`, while keeping its decryption key installed.
+`purgeKeys(epoch)` removes keys older than the supplied epoch with `removeDecryptionKey(keyId)`.
+These API calls apply across all media types. MLS and LLM remain active across media reconnects, so
+the group is not rejoined.
+
+The controller attaches after `createMediaConnection()` succeeds and detaches during
+`closePeerConnections()`. SFrame remains enabled when E2EE enters `failed` or `evicted`, so media is
+not sent unencrypted.
 
 ## Testing
 

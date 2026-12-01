@@ -17,6 +17,7 @@ import {MEDIA_SERVICE_DEVICE_TYPE} from './constants';
 import MeetingsUtil from '../meetings/util';
 import type WasmLoader from '../common/wasm-loader';
 import {E2eeState} from './types';
+import MediaKeyController from './MediaKeyController';
 import type {
   E2eeControllerEvent,
   E2eeControllerEventMap,
@@ -59,6 +60,8 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   private securityCode?: string;
 
   private readonly mediaServiceUrls = new Set<string>(); // todo: remove this as part of SPARK-876976 work
+
+  private readonly mediaKeyController = new MediaKeyController();
 
   // Incremented by every start() and cleanupSession(); an in-flight start() whose attempt is no
   // longer the latest was cancelled during teardown and must not continue.
@@ -127,6 +130,22 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    */
   getSecurityCode(): string | undefined {
     return this.securityCode;
+  }
+
+  /**
+   * @returns {boolean} whether this meeting requires E2EE media encryption.
+   */
+  get requiresMediaEncryption(): boolean {
+    return this.required();
+  }
+
+  /**
+   * Attaches the current multistream media connection to the key controller.
+   * @param {any} connection
+   * @returns {void}
+   */
+  setMediaConnection(connection?: any): void {
+    this.mediaKeyController.setConnection(connection);
   }
 
   /**
@@ -291,6 +310,14 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode});
     });
 
+    subscribe('joinSuccess', ({sframe, key}) => {
+      this.mediaKeyController.handleJoinSuccess(sframe, key);
+    });
+
+    subscribe('newKey', (key) => this.mediaKeyController.handleNewKey(key));
+    subscribe('useKey', ({epoch}) => this.mediaKeyController.handleUseKey(epoch));
+    subscribe('purgeKeys', ({epoch}) => this.mediaKeyController.handlePurgeBefore(epoch));
+
     subscribe('securityCodeChanged', ({code}) => {
       this.securityCode = code;
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode: code});
@@ -409,6 +436,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    */
   private cleanupSession(): void {
     this.startAttempt += 1;
+    this.mediaKeyController.clear();
 
     try {
       this.signaling?.stop();
