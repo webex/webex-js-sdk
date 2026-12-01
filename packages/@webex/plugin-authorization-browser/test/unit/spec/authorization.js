@@ -5,6 +5,8 @@
 /* eslint camelcase: [0] */
 
 import url from 'url';
+import {readFileSync} from 'fs';
+import path from 'path';
 
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
@@ -16,6 +18,50 @@ import {merge} from 'lodash';
 import {expect} from '@jest/globals';
 
 describe('plugin-authorization-browser', () => {
+  describe('#requestAccessTokenFromJwt bootstrap fallback', () => {
+    let originalHydraUrl;
+
+    beforeEach(() => {
+      originalHydraUrl = process.env.HYDRA_SERVICE_URL;
+      const defaults = readFileSync(
+        path.resolve(__dirname, '../../../../../../.env.default'),
+        'utf8'
+      );
+      const [, hydraUrl] = defaults.match(/^HYDRA_SERVICE_URL="([^"]+)"/m);
+      process.env.HYDRA_SERVICE_URL = hydraUrl;
+    });
+
+    afterEach(() => {
+      if (originalHydraUrl === undefined) {
+        delete process.env.HYDRA_SERVICE_URL;
+      } else {
+        process.env.HYDRA_SERVICE_URL = originalHydraUrl;
+      }
+    });
+
+    it('posts to jwt/login using the repository default when the catalog has no Hydra service', async () => {
+      const request = sinon.stub().resolves({body: {token: 'synthetic-token', expiresIn: 60}});
+      const services = {
+        get: sinon.stub().returns(undefined),
+        initServiceCatalogs: sinon.stub().resolves(),
+      };
+      const credentials = {set: sinon.spy()};
+
+      await Authorization.prototype.requestAccessTokenFromJwt.call(
+        {webex: {request, internal: {services}, credentials}},
+        {jwt: 'synthetic-jwt'}
+      );
+
+      assert.calledOnceWithExactly(request, {
+        method: 'POST',
+        uri: 'https://int-first-general.svc.webex.com/hydra/api/v1/jwt/login',
+        headers: {authorization: 'synthetic-jwt'},
+      });
+      assert.calledOnceWithExactly(services.get, 'hydra', true);
+      assert.calledOnce(services.initServiceCatalogs);
+    });
+  });
+
   describe('Authorization', () => {
     function makeWebexCore(href = 'https://example.com', csrfToken = undefined, config = {}) {
       const mockWindow = {
