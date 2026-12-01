@@ -4,31 +4,46 @@
 
 import * as pkijs from 'pkijs';
 import * as asn1js from 'asn1js';
+import {fromByteArray} from 'base64-js';
 
-import type {CertSigningRequest} from './types';
+import type {CertSigningRequest, IdentityCredentials} from './types';
 
 export const CERTIFICATE_RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+const PKCS8_P256_RAW_KEY_OFFSET = 36;
+const RAW_EC_P256_KEY_LENGTH = 32;
+const CERTIFICATE_PEM_BLOCK_REGEX = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
 /**
- * Returns whether an X.509 certificate expires within the renewal window.
- * An unreadable certificate is treated as expiring so malformed cached credentials are refreshed.
+ * Returns whether an X.509 certificate is valid now and remains valid beyond the given threshold.
  * @param {Uint8Array} certificateDer
+ * @param {number} [minimumRemainingValidityMs]
  * @param {number} [now]
  * @returns {boolean}
  */
-export function isCertificateExpiringSoon(certificateDer: Uint8Array, now = Date.now()): boolean {
+export function isCertificateValid(
+  certificateDer: Uint8Array,
+  minimumRemainingValidityMs = 0,
+  now = Date.now()
+): boolean {
   try {
     const {offset, result} = asn1js.fromBER(certificateDer);
 
     if (offset === -1) {
-      return true;
+      return false;
     }
 
     const certificate = new pkijs.Certificate({schema: result});
 
-    return certificate.notAfter.value.getTime() - now < CERTIFICATE_RENEWAL_WINDOW_MS;
+    const notAfter = certificate.notAfter.value.getTime();
+
+    return (
+      certificate.notBefore.value.getTime() <= now &&
+      notAfter > now &&
+      notAfter - now >= minimumRemainingValidityMs
+    );
   } catch (_error) {
-    return true;
+    return false;
   }
 }
 
@@ -56,10 +71,13 @@ export async function generateCsr(contactId: string): Promise<CertSigningRequest
   await pkcs10.subjectPublicKeyInfo.importKey(keyPair.publicKey);
   await pkcs10.sign(keyPair.privateKey, 'SHA-256');
 
-  const csrDer = pkcs10.toSchema().toBER(false);
-  const csr = Buffer.from(csrDer).toString('base64');
+  const csrDer = new Uint8Array(pkcs10.toSchema().toBER(false));
+  const csrBase64 = fromByteArray(csrDer);
+  const csrPem = `-----BEGIN CERTIFICATE REQUEST-----\n${csrBase64
+    .match(/.{1,64}/g)
+    ?.join('\n')}\n-----END CERTIFICATE REQUEST-----`;
 
-  return {privKeyDer: new Uint8Array(privKeyDer), csr};
+  return {privKeyDer: new Uint8Array(privKeyDer), csr: csrBase64, csrPem};
 }
 
 /**
@@ -88,8 +106,187 @@ export function pemToUint8Array(pem: string): Uint8Array {
  * @returns {Uint8Array[]}
  */
 export function pemToUint8Arrays(pemString: string): Uint8Array[] {
-  const matches =
-    pemString.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  const matches = pemString.match(CERTIFICATE_PEM_BLOCK_REGEX) ?? [];
 
   return matches.map(pemToUint8Array);
+}
+
+/**
+ * Validates concatenated PEM CA certificates and returns their DER encodings.
+ * @param {string} pemString
+ * @returns {Uint8Array[]}
+ */
+export function validatePemCertificateRoots(pemString: string): Uint8Array[] {
+  if (pemString === '') {
+    return [];
+  }
+
+  const pemBlocks = pemString.match(CERTIFICATE_PEM_BLOCK_REGEX) ?? [];
+  const remainder = pemString.replace(CERTIFICATE_PEM_BLOCK_REGEX, '');
+
+  if (pemBlocks.length === 0 || remainder.trim() !== '') {
+    throw new Error('Customer trust roots must contain one or more PEM-encoded CA certificates');
+  }
+
+  return pemBlocks.map((pemBlock) => {
+    const [certificateDer] = pemToUint8Arrays(pemBlock);
+    const {offset, result} = asn1js.fromBER(certificateDer);
+
+    if (offset === -1) {
+      throw new Error('Customer trust root is not a valid X.509 certificate');
+    }
+
+    const certificate = new pkijs.Certificate({schema: result});
+    const basicConstraints = certificate.extensions?.find(
+      (extension) => extension.extnID === '2.5.29.19'
+    )?.parsedValue as pkijs.BasicConstraints | undefined;
+
+    if (!basicConstraints?.cA) {
+      throw new Error('Customer trust root must be a CA certificate');
+    }
+
+    return certificateDer;
+  });
+}
+
+/**
+ * Verifies the customer certificate chain and that the leaf represents the requested user.
+ * @param {Uint8Array[]} certificateChainDer
+ * @param {string} rootsPem
+ * @param {string} email
+ * @returns {Promise<void>}
+ */
+export async function verifyIdentityCertificateChain(
+  certificateChainDer: Uint8Array[],
+  rootsPem: string,
+  email: string
+): Promise<void> {
+  const certificates = certificateChainDer.map((certificateDer) => {
+    const {offset, result} = asn1js.fromBER(certificateDer);
+
+    if (offset === -1) {
+      throw new Error('Customer certificate chain contains invalid DER');
+    }
+
+    return new pkijs.Certificate({schema: result});
+  });
+  const [leafCertificate] = certificates;
+  const normalizedEmail = email.toLowerCase();
+  const hasEmailAddress = leafCertificate.subject.typesAndValues.some(
+    ({type, value}) =>
+      type === '1.2.840.113549.1.9.1' &&
+      typeof value.valueBlock.value === 'string' &&
+      value.valueBlock.value.toLowerCase() === normalizedEmail
+  );
+  const subjectAlternativeName = leafCertificate.extensions?.find(
+    (extension) => extension.extnID === '2.5.29.17'
+  )?.parsedValue as pkijs.AltName | undefined;
+  const hasEmailSan = subjectAlternativeName?.altNames.some(
+    (name) => name.type === 1 && name.value.toLowerCase() === normalizedEmail
+  );
+
+  if (!hasEmailAddress && !hasEmailSan) {
+    throw new Error('Customer certificate identity does not match the current user email');
+  }
+
+  const trustedCerts = validatePemCertificateRoots(rootsPem).map((certificateDer) => {
+    const {result} = asn1js.fromBER(certificateDer);
+
+    return new pkijs.Certificate({schema: result});
+  });
+
+  if (trustedCerts.length === 0) {
+    throw new Error('Customer trust roots must be configured to validate customer certificates');
+  }
+
+  const validation = await new pkijs.CertificateChainValidationEngine({
+    certs: certificates.slice().reverse(),
+    trustedCerts,
+    checkDate: new Date(),
+  }).verify();
+
+  if (!validation.result) {
+    throw new Error(`Customer certificate chain validation failed: ${validation.resultMessage}`);
+  }
+}
+
+/**
+ * Builds meeting credentials from a PKCS#8 P-256 key and a leaf-first certificate chain.
+ * @param {Uint8Array} privateKeyPkcs8Der
+ * @param {Uint8Array[]} certChain
+ * @returns {IdentityCredentials}
+ */
+export function parseIdentityCredentials(
+  privateKeyPkcs8Der: Uint8Array,
+  certChain: Uint8Array[],
+  debug: 'webex' | 'custom'
+): IdentityCredentials {
+  if (certChain.length === 0 || certChain.some((certificate) => certificate.length === 0)) {
+    const responseSource =
+      debug === 'webex' ? 'Certificate authority' : 'Customer certificate provider';
+
+    throw new Error(`${responseSource} response did not contain a certificate chain (${debug})`);
+  }
+
+  const privateKey = privateKeyPkcs8Der.slice(
+    PKCS8_P256_RAW_KEY_OFFSET,
+    PKCS8_P256_RAW_KEY_OFFSET + RAW_EC_P256_KEY_LENGTH
+  );
+
+  if (privateKey.length !== RAW_EC_P256_KEY_LENGTH) {
+    throw new Error(`Private key must be an EC P-256 key (${debug})`);
+  }
+
+  return {privateKey, certChain};
+}
+
+/**
+ * Checks that an SDK-generated P-256 private key matches the leaf certificate.
+ * @param {Uint8Array} privateKeyPkcs8Der
+ * @param {Uint8Array} leafCertificateDer
+ * @returns {Promise<void>}
+ */
+export async function verifyIdentityCredentials(
+  privateKeyPkcs8Der: Uint8Array,
+  leafCertificateDer: Uint8Array
+): Promise<void> {
+  const privateKey = await crypto.subtle.importKey(
+    'pkcs8',
+    privateKeyPkcs8Der.slice().buffer as ArrayBuffer,
+    {name: 'ECDSA', namedCurve: 'P-256'},
+    false,
+    ['sign']
+  );
+
+  const {offset, result} = asn1js.fromBER(leafCertificateDer);
+
+  if (offset === -1) {
+    throw new Error('Leaf certificate is not valid DER');
+  }
+
+  const leafCertificate = new pkijs.Certificate({schema: result});
+  const publicKeyDer = leafCertificate.subjectPublicKeyInfo.toSchema().toBER(false);
+  const publicKey = await crypto.subtle.importKey(
+    'spki',
+    publicKeyDer,
+    {name: 'ECDSA', namedCurve: 'P-256'},
+    false,
+    ['verify']
+  );
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const signature = await crypto.subtle.sign(
+    {name: 'ECDSA', hash: 'SHA-256'},
+    privateKey,
+    challenge
+  );
+  const keyMatchesCertificate = await crypto.subtle.verify(
+    {name: 'ECDSA', hash: 'SHA-256'},
+    publicKey,
+    signature,
+    challenge
+  );
+
+  if (!keyMatchesCertificate) {
+    throw new Error('Private key does not match the leaf certificate');
+  }
 }

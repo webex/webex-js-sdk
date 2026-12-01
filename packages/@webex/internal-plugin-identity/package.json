@@ -23,6 +23,7 @@
     "@webex/common": "workspace:*",
     "@webex/webex-core": "workspace:*",
     "asn1js": "3.0.10",
+    "base64-js": "^1.5.1",
     "pkijs": "3.3.3"
   },
   "devDependencies": {
