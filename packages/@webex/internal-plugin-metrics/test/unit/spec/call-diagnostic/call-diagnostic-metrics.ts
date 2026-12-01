@@ -4881,10 +4881,11 @@ describe('internal-plugin-metrics', () => {
         assert.deepEqual(event.event, expectedAuthEvent(args.name));
       });
 
-      it('flushes mixed delayed events with the existing meeting override', async () => {
+      it('applies a delayed meeting ID override only to the Call Analyzer event', async () => {
         const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
         const args = getAuthArgs();
-        const overrides = {meetingId: fakeMeeting.id};
+        const {origin: expectedAuthOrigin} = cd.prepareClientEvent(args);
+        const overrides = {meetingId: fakeMeeting.id, diagnosticType: undefined};
 
         await cd.submitClientEvent({
           name: 'client.alert.displayed',
@@ -4896,17 +4897,71 @@ describe('internal-plugin-metrics', () => {
 
         await cd.submitDelayedClientEvents(overrides);
         assert.calledTwice(submit);
-        assert.equal(submit.firstCall.args[0].event.name, 'client.alert.displayed');
-        assert.equal(
-          submit.firstCall.args[0].event.identifiers.correlationId,
-          fakeMeeting.correlationId
-        );
-        assert.equal(submit.firstCall.args[0].event.identifiers.locusUrl, fakeMeeting.locusUrl);
-        assert.deepEqual(submit.secondCall.args[0].event, expectedAuthEvent(args.name));
+
+        const [meetingEvent] = submit.firstCall.args;
+        const [authEvent] = submit.secondCall.args;
+
+        assert.equal(meetingEvent.event.name, 'client.alert.displayed');
+        assert.equal(meetingEvent.event.identifiers.correlationId, fakeMeeting.correlationId);
+        assert.equal(meetingEvent.event.identifiers.locusUrl, fakeMeeting.locusUrl);
+        assert.deepEqual(meetingEvent.origin, {
+          ...expectedAuthOrigin,
+          environment: fakeMeeting.environment,
+          clientInfo: {
+            ...expectedAuthOrigin.clientInfo,
+            localNetworkPrefix: '192.168.1.80',
+          },
+        });
+        assert.deepEqual(authEvent.event, expectedAuthEvent(args.name));
+        assert.deepEqual(authEvent.origin, expectedAuthOrigin);
         assert.deepEqual(cd.delayedClientEvents, []);
 
         await cd.submitDelayedClientEvents(overrides);
         assert.calledTwice(submit);
+      });
+
+      it('keeps the auth ID and applies shared overrides to both delayed events', async () => {
+        const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
+        const args = getAuthArgs();
+        const overrides = {
+          correlationId: 'preload-correlation-id',
+          diagnosticType: 'auth' as const,
+          vendorId: 'vendor-id',
+        };
+
+        await cd.submitClientEvent({
+          name: args.name,
+          options: {correlationId: ''},
+          delaySubmitEvent: true,
+        });
+        await cd.submitClientEvent({...args, delaySubmitEvent: true});
+        assert.notCalled(submit);
+
+        await cd.submitDelayedClientEvents(overrides);
+
+        assert.calledTwice(submit);
+        assert.deepEqual(
+          submit.args.map(([event]) => ({
+            name: event.event.name,
+            correlationId: event.event.identifiers.correlationId,
+            meetingJoinPhase: event.event.meetingJoinPhase,
+            vendorId: event.origin.clientInfo.vendorId,
+          })),
+          [
+            {
+              name: args.name,
+              correlationId: overrides.correlationId,
+              meetingJoinPhase: 'pre-join',
+              vendorId: overrides.vendorId,
+            },
+            {
+              name: args.name,
+              correlationId: args.options.correlationId,
+              meetingJoinPhase: undefined,
+              vendorId: overrides.vendorId,
+            },
+          ]
+        );
       });
 
       it('keeps auth mode and trigger time through delayed submission', async () => {

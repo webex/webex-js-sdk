@@ -87,10 +87,15 @@ conference identifiers, preload state or Mercury connection state. Existing call
 auth selector retain their meeting and pre-meeting behavior. Auth uses the existing payload merge,
 envelope, normal submission, prepared fetch and delayed submission paths.
 
+The flush uses the diagnostic type from the queued event. Auth events also keep their original
+correlation ID and meeting ID. The flush can set those IDs on meeting and pre-meeting events.
+Shared overrides, such as `vendorId`, still apply to both.
+
 TypeScript callers can use the exported `AuthClientEventOptions` type to declare auth options
 before submission. The type requires a correlation ID and checks any supplied client type,
-sub-client type and network type against the Event Dictionary. Run `build:src` before
-`test:unit` to check these types against the built declarations.
+sub-client type and network type against the Event Dictionary. `Parameters<SubmitClientEvent>[0]`
+continues to describe a legacy client event. Use `SubmitClientEventArgs` for an argument that
+can be an auth or legacy event. Run `build:src` before `test:unit` to check the built declarations.
 
 The auth builder includes `userId` only when the device or credentials provide the user UUID.
 Sent JSON omits an unknown user ID. The `preLoginId` option still selects the unauthenticated
@@ -285,7 +290,7 @@ sequenceDiagram
     CD-->>Facade: resolve
   else queued events
     loop for each queued event
-      CD->>CD: submitClientEvent with options merged with overrides
+      CD->>CD: submitClientEvent with applicable overrides
     end
     CD->>CD: empty the queue
     CD-->>Facade: resolve when all submissions settle
