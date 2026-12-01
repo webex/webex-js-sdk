@@ -32,6 +32,7 @@ export default class Socket extends EventEmitter {
   constructor() {
     super();
     this._domain = 'unknown-domain';
+    this._closing = false;
     this.onmessage = this.onmessage.bind(this);
     this.onclose = this.onclose.bind(this);
     // Increase max listeners to avoid memory leak warning in tests
@@ -98,6 +99,17 @@ export default class Socket extends EventEmitter {
   }
 
   /**
+   * Stop heartbeat work as soon as shutdown starts, including late pong callbacks.
+   * @private
+   * @returns {void}
+   */
+  _stopHeartbeat() {
+    this._closing = true;
+    clearTimeout(this.pongTimer);
+    clearTimeout(this.pingTimer);
+  }
+
+  /**
    * Closes the socket
    * @param {Object} options
    * @param {string} options.reason
@@ -122,6 +134,7 @@ export default class Socket extends EventEmitter {
         socket.readyState === SOCKET_READY_STATE.CLOSED
       ) {
         this.logger.info(`socket,${this._domain}: already closed`);
+        this._stopHeartbeat();
         resolve();
 
         return;
@@ -133,6 +146,8 @@ export default class Socket extends EventEmitter {
 
         return;
       }
+
+      this._stopHeartbeat();
 
       const originalCode = options.code;
       const originalReason = options.reason;
@@ -297,8 +312,7 @@ export default class Socket extends EventEmitter {
    */
   onclose(event) {
     this.logger.info(`socket,${this._domain}: closed`, event.code, event.reason);
-    clearTimeout(this.pongTimer);
-    clearTimeout(this.pingTimer);
+    this._stopHeartbeat();
 
     event = this._fixCloseCode(event);
     this.emit('close', event);
@@ -475,6 +489,11 @@ export default class Socket extends EventEmitter {
    * @returns {[type]}
    */
   _ping(id) {
+    const socket = sockets.get(this);
+    if (this._closing || !socket || socket.readyState !== SOCKET_READY_STATE.OPEN) {
+      return Promise.resolve();
+    }
+
     const confirmPongId = (event) => {
       try {
         this.logger.debug(`socket,${this._domain}: pong`, event.data.id);
@@ -520,6 +539,9 @@ export default class Socket extends EventEmitter {
 
     const scheduleNextPingAndCancelPongTimer = () => {
       try {
+        if (this._closing || socket.readyState !== SOCKET_READY_STATE.OPEN) {
+          return;
+        }
         clearTimeout(this.pongTimer);
         this.pingTimer = safeSetTimeout(() => this._ping(), this.pingInterval);
       } catch (error) {
@@ -553,6 +575,10 @@ export default class Socket extends EventEmitter {
     return this.send({
       id,
       type: 'ping',
+    }).catch((error) => {
+      // Heartbeats run from timers and authorization callbacks without an awaiter.
+      // Keep send() rejection visible in logs; the pong deadline still detects failure.
+      this.logger.warn(`socket,${this._domain}: failed to send ping`, error);
     });
   }
 }
