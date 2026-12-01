@@ -99,7 +99,7 @@ describe('plugin-meetings', () => {
       let isCapableOfReceivingVideoCodecStub;
 
       beforeEach(() => {
-        // Other suites can leave the shared logger's methods stubbed.
+        // Use a fresh logger so warning assertions do not inherit shared Sinon stubs.
         sinon.stub(LoggerProxy, 'logger').value({warn: sinon.stub()});
         isCapableOfReceivingVideoCodecStub = sinon.stub(
           WebCapabilities,

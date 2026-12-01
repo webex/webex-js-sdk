@@ -36,7 +36,7 @@ skipInNode(describe)('plugin-meetings', () => {
     let space = null;
 
     before(function setupUsers() {
-      this.timeout(180000);
+      this.timeout(integrationTestUtils.MEDIA_TEST_TIMEOUT);
 
       return webexTestUsers
         .generateTestUsers({

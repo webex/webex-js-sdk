@@ -41,7 +41,7 @@ skipInNode(describe)('plugin-meetings', () => {
       let mediaReadyListener = null;
 
       before('setup users', async function setupUsers() {
-        this.timeout(180000);
+        this.timeout(integrationTestUtils.MEDIA_TEST_TIMEOUT);
         const userSet = await webexTestUsers.generateTestUsers({
           count: 3,
           whistler: process.env.WHISTLER || process.env.JENKINS,
