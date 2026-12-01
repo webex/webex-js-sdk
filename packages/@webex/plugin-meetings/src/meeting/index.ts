@@ -80,6 +80,7 @@ import Roap, {type TurnDiscoveryResult, type TurnDiscoverySkipReason} from '../r
 import {type TurnServerInfo} from '../roap/types';
 import Media, {type BundlePolicy} from '../media';
 import MediaProperties from '../media/properties';
+import {addFrameMarkingExtension} from '../media/frame-marking';
 import {type FailureResult as MediaConnectionAwaiterFailureResult} from '../media/MediaConnectionAwaiter';
 import MeetingStateMachine from './state';
 import {createMuteState} from './muteState';
@@ -7799,7 +7800,7 @@ export default class Meeting extends StatelessWebexPlugin {
             logRequest(
               this.roap
                 .sendRoapMediaRequest({
-                  sdp: event.roapMessage.sdp,
+                  sdp: addFrameMarkingExtension(event.roapMessage.sdp),
                   seq: event.roapMessage.seq,
                   tieBreaker: event.roapMessage.tieBreaker,
                   meeting: this, // or can pass meeting ID
@@ -7845,7 +7846,7 @@ export default class Meeting extends StatelessWebexPlugin {
           case 'ANSWER':
             logRequest(
               this.roap.sendRoapAnswer({
-                sdp: event.roapMessage.sdp,
+                sdp: addFrameMarkingExtension(event.roapMessage.sdp),
                 seq: event.roapMessage.seq,
                 mediaId: this.mediaId,
                 correlationId: this.correlationId,
