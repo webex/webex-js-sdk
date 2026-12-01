@@ -99,8 +99,8 @@ can be an auth or legacy event. Run `build:src` before `test:unit` to check the 
 
 The auth builder includes `userId` only when the device or credentials provide the user UUID.
 Sent JSON omits an unknown user ID. The `preLoginId` option still selects the unauthenticated
-endpoint and request header. It is not an auth user ID. Caller payloads retain the existing ability
-to add fields or override builder values.
+endpoint and request header. It is not an auth user ID. Caller payloads can add fields and override
+builder values. The SDK removes `meetingJoinPhase` from auth events after it merges the payload.
 
 - Responsibility: building, enriching and submitting Call Analyzer events — client events, feature
   events and media quality events — and maintaining the latency ledger from which join-time metrics
@@ -191,9 +191,10 @@ a batcher.
 payload and options into a complete Call Analyzer event. Every event family goes through the same
 two stages: a family-specific object is built — auth, in-meeting, pre-meeting or media-quality — and is
 then wrapped by `prepareDiagnosticEvent`, which adds the event identifier, version, origin, trigger
-time and sender country, and sanitizes empty keys for every family except media quality. Caller
-payloads are deep-merged last, so a caller can override any computed field. Auth uses this same
-merge behavior. The auth builder selects common identifiers from the shared identifier result
+time and sender country, and sanitizes empty keys for every family except media quality. The SDK
+merges the caller payload into the event before it wraps the event. The SDK removes
+`meetingJoinPhase` from auth events after this merge. The auth builder selects common identifiers
+from the shared identifier result
 because that helper can also include registered-device locus data.
 
 Origin and identifiers are resolved from the host on every event rather than cached, because they
@@ -264,7 +265,11 @@ sequenceDiagram
     else no call identity
       CD-->>Facade: throw
     end
-    CD->>CD: merge caller payload, wrap envelope, remove empty keys
+    CD->>CD: merge caller payload
+    opt explicit auth diagnostic
+      CD->>CD: remove meetingJoinPhase
+    end
+    CD->>CD: wrap envelope and remove empty keys
     CD->>Limiter: should this event be sent
     alt limit reached
       CD-->>Facade: resolve without sending
@@ -470,9 +475,9 @@ missing a required milestone is never reported, it returns undefined and is clea
 The envelope is declared through `src/metrics.types.ts`; it is not restated here.
 
 `diagnosticType` selects SDK construction and is not a new wire field. Auth events use the existing
-`diagnostic-event` envelope and authenticated or pre-login endpoint. The auth builder adds no
-meeting phase or meeting identifiers. It does not create a pre-meeting event and remove fields
-afterward. Caller payloads use the existing shared merge without new field restrictions.
+`diagnostic-event` envelope and authenticated or pre-login endpoint. The auth builder omits
+meeting identifiers. The SDK removes a caller-supplied `meetingJoinPhase` after the merge because
+Sign-In Analyzer filters out events with a meeting phase.
 
 <!-- Include if: the module returns or raises errors callers must handle. [condition-id: module.returns_caller_errors] -->
 
