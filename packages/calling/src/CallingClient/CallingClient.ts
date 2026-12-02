@@ -892,7 +892,7 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
                 userSessions: filtered,
               },
             },
-          } as CallSessionEvent);
+          });
         }
       }
     );
