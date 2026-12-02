@@ -4,6 +4,17 @@ import {
   ENV_PATH,
   DEVELOPER_PORTAL_GETTING_STARTED_URL,
   DEVELOPER_PORTAL_INT_GETTING_STARTED_URL,
+  OAUTH_NAV_ATTEMPTS,
+  OAUTH_SETUP_TIMEOUT,
+  OAUTH_NAV_TIMEOUT,
+  OAUTH_NAV_RETRY_BACKOFF,
+  OAUTH_ELEMENT_TIMEOUT,
+  OAUTH_CLICK_TIMEOUT,
+  OAUTH_COOKIE_BANNER_TIMEOUT,
+  OAUTH_TOKEN_DIALOG_TIMEOUT,
+  OAUTH_TOKEN_DIALOG_POLL_TIMEOUT,
+  OAUTH_LOGIN_REDIRECT_TIMEOUT,
+  OAUTH_TOKEN_RESPONSE_TIMEOUT,
 } from '../constants';
 import {USER_SETS, REQUIRED_OAUTH_ROLES, AccountRole, tokenEnvVar} from '../test-data';
 
@@ -37,14 +48,6 @@ const upsertEnvVariables = (updates: EnvUpdateMap): void => {
   fs.writeFileSync(ENV_PATH, envContent, 'utf8');
 };
 
-const COOKIE_BANNER_TIMEOUT = 5000;
-const NAV_TIMEOUT = 60000;
-const ELEMENT_TIMEOUT = 90000;
-const CLICK_TIMEOUT = 15000;
-const TOKEN_DIALOG_TIMEOUT = 90000;
-const NAV_ATTEMPTS = 3;
-const OAUTH_SETUP_TIMEOUT = 600000;
-
 /**
  * Navigate to a portal URL, retrying transient failures.
  *
@@ -59,15 +62,15 @@ const gotoPortal = async (page: Page, url: string): Promise<void> => {
   /* eslint-disable no-await-in-loop */
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await page.goto(url, {waitUntil: 'commit', timeout: NAV_TIMEOUT});
+      await page.goto(url, {waitUntil: 'commit', timeout: OAUTH_NAV_TIMEOUT});
 
       return;
     } catch (error) {
-      if (attempt >= NAV_ATTEMPTS) {
+      if (attempt >= OAUTH_NAV_ATTEMPTS) {
         throw error;
       }
 
-      await page.waitForTimeout(2000 * attempt);
+      await page.waitForTimeout(OAUTH_NAV_RETRY_BACKOFF * attempt);
     }
   }
   /* eslint-enable no-await-in-loop */
@@ -91,8 +94,10 @@ const dismissCookieBanner = async (page: Page): Promise<void> => {
     return;
   }
 
-  await acceptButton.click({timeout: COOKIE_BANNER_TIMEOUT}).catch(() => {});
-  await acceptButton.waitFor({state: 'hidden', timeout: COOKIE_BANNER_TIMEOUT}).catch(() => {});
+  await acceptButton.click({timeout: OAUTH_COOKIE_BANNER_TIMEOUT}).catch(() => {});
+  await acceptButton
+    .waitFor({state: 'hidden', timeout: OAUTH_COOKIE_BANNER_TIMEOUT})
+    .catch(() => {});
 };
 
 /**
@@ -105,21 +110,21 @@ const dismissCookieBanner = async (page: Page): Promise<void> => {
  */
 const openCopyTokenDialog = async (page: Page): Promise<Locator> => {
   const copyButton = page.locator('#personal-access-tokens-id #copy-token-modal-button');
-  await copyButton.waitFor({state: 'visible', timeout: ELEMENT_TIMEOUT});
+  await copyButton.waitFor({state: 'visible', timeout: OAUTH_ELEMENT_TIMEOUT});
 
   // exact matching is required: by default getByRole does a case-insensitive substring
   // match, and "Manage cookie settings" on the consent banner contains "ok" (c-OK-ie).
   const okButton = page.getByRole('button', {name: 'OK', exact: true});
-  const deadline = Date.now() + TOKEN_DIALOG_TIMEOUT;
+  const deadline = Date.now() + OAUTH_TOKEN_DIALOG_TIMEOUT;
 
   // Retry loop intentionally serial — each click depends on the previous one's side effects.
   /* eslint-disable no-await-in-loop */
   while (Date.now() < deadline) {
     await dismissCookieBanner(page);
-    await copyButton.click({timeout: CLICK_TIMEOUT, noWaitAfter: true}).catch(() => {});
+    await copyButton.click({timeout: OAUTH_CLICK_TIMEOUT, noWaitAfter: true}).catch(() => {});
 
     try {
-      await okButton.waitFor({state: 'visible', timeout: 4000});
+      await okButton.waitFor({state: 'visible', timeout: OAUTH_TOKEN_DIALOG_POLL_TIMEOUT});
 
       return okButton;
     } catch {
@@ -174,7 +179,7 @@ const fetchAccessToken = async (
 
     // 2. Enter email on Webex sign-in page
     const emailInput = page.getByRole('textbox', {name: 'name@example.com'});
-    await emailInput.waitFor({state: 'visible', timeout: ELEMENT_TIMEOUT});
+    await emailInput.waitFor({state: 'visible', timeout: OAUTH_ELEMENT_TIMEOUT});
     await emailInput.fill(email);
     await emailInput.press('Enter');
 
@@ -182,12 +187,15 @@ const fetchAccessToken = async (
     const passwordInput = page
       .locator('input#IDToken2[name="IDToken2"][type="password"]')
       .or(page.getByPlaceholder('Password'));
-    await passwordInput.waitFor({state: 'visible', timeout: ELEMENT_TIMEOUT});
+    await passwordInput.waitFor({state: 'visible', timeout: OAUTH_ELEMENT_TIMEOUT});
     await passwordInput.fill(password);
     await page.getByRole('button', {name: 'Sign In'}).click({noWaitAfter: true});
 
     // 4. Wait for redirect back to the portal
-    await page.waitForURL(portalRedirectPattern, {timeout: 120000, waitUntil: 'commit'});
+    await page.waitForURL(portalRedirectPattern, {
+      timeout: OAUTH_LOGIN_REDIRECT_TIMEOUT,
+      waitUntil: 'commit',
+    });
 
     // 5. Login lands on the portal root, so open the getting-started page explicitly
     await gotoPortal(page, tokenPortalUrl);
@@ -201,7 +209,7 @@ const fetchAccessToken = async (
     // would risk handing one role another role's token.
     const [atknResponse] = await Promise.all([
       page.waitForResponse((resp) => resp.url().includes('/api/atkn') && resp.status() === 200, {
-        timeout: 30000,
+        timeout: OAUTH_TOKEN_RESPONSE_TIMEOUT,
       }),
       okButton.click({noWaitAfter: true}),
     ]);

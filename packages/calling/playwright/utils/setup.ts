@@ -63,7 +63,30 @@ export const initializeCallingSDK = async (
     timeout: SDK_INIT_TIMEOUT,
   });
 
-  await verifyMobiusTransport(page, mobiusWss);
+  // Confirm the override actually took: when the sample app defers to the backend flag it
+  // can pick WebSocket while a test intercepts HTTP (or vice versa), and the only symptom
+  // is every route counter staying at zero until some unrelated poll times out.
+  const expectedTransport = mobiusWss ? 'WebSocket' : 'HTTP';
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const {apiRequest} = (window as any).callingClient ?? {};
+
+          // null (not false) while the client is still coming up, so that waiting for
+          // HTTP does not match a page that has no CallingClient at all.
+          return apiRequest?.isSocketEnabled?.() ?? null;
+        }),
+      {
+        message:
+          `Expected the CallingClient to use the ${expectedTransport} Mobius transport. ` +
+          `${expectedTransport} route interceptors do not fire on the other transport.`,
+        timeout: SDK_INIT_TIMEOUT,
+        intervals: [1000],
+      }
+    )
+    .toBe(mobiusWss);
 };
 
 /**
@@ -134,7 +157,7 @@ export const setServiceIndicator = async (page: Page, service: ServiceIndicator)
  * Must be called before SDK initialization.
  */
 export const setMobiusWebSocket = async (page: Page, enabled: boolean): Promise<void> => {
-  const value = enabled ? 'true' : 'false';
+  const value = String(enabled);
 
   await page.locator(CALLING_SELECTORS.MOBIUS_WSS).selectOption(value, {timeout: AWAIT_TIMEOUT});
 
@@ -152,41 +175,6 @@ export const setMobiusWebSocket = async (page: Page, enabled: boolean): Promise<
       intervals: [500],
     })
     .toBe(value);
-};
-
-/**
- * Verify the initialized CallingClient is using the transport the test expects.
- *
- * Worth asserting in both directions: when the sample app defers to the backend flag it
- * can pick WebSocket while a test is intercepting HTTP (or vice versa), and the only
- * symptom is every route counter staying at zero until some unrelated poll times out.
- */
-export const verifyMobiusTransport = async (
-  page: Page,
-  expectWebSocket: boolean
-): Promise<void> => {
-  const expected = expectWebSocket ? 'WebSocket' : 'HTTP';
-  const actual = expectWebSocket ? 'HTTP' : 'WebSocket';
-
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const apiRequest = (window as any).callingClient?.apiRequest;
-
-          // null (not false) while the client is still coming up, so that waiting for HTTP
-          // does not match a page that has no CallingClient at all.
-          return apiRequest?.isSocketEnabled ? apiRequest.isSocketEnabled() === true : null;
-        }),
-      {
-        message:
-          `Expected Mobius transport to be ${expected} but CallingClient is using ${actual}. ` +
-          `${expected} route interceptors will not fire.`,
-        timeout: SDK_INIT_TIMEOUT,
-        intervals: [1000],
-      }
-    )
-    .toBe(expectWebSocket);
 };
 
 /**

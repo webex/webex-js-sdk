@@ -12,13 +12,7 @@ import {
 } from '../utils/registration';
 import {isMobiusWsMode} from '../test-data';
 import {CALLING_SELECTORS, AWAIT_TIMEOUT, REGISTRATION_TIMEOUT} from '../constants';
-import {
-  getDiscoveredMobiusWsUrls,
-  isKnownWsUrl,
-  isMobiusWsActive,
-  MOBIUS_WS_MESSAGE,
-  MobiusWsInterceptor,
-} from '../utils/mobius-ws';
+import {isMobiusWsActive, MOBIUS_WS_MESSAGE, MobiusWsInterceptor} from '../utils/mobius-ws';
 
 /**
  * Registration lifecycle tests: REG-001, REG-003, REG-008, REG-010.
@@ -119,18 +113,16 @@ export function registrationLifecycleTests() {
       expect(await isLineRegistered(page)).toBe(true);
 
       const activeMobiusUrl = await getActiveMobiusUrl(page);
+      const {primary, backup} = await getDiscoveredMobiusUrls(page);
+
+      expect(primary.length).toBeGreaterThan(0);
+
       if (mobiusWsMode) {
-        const discovered = await getDiscoveredMobiusWsUrls(page);
-
+        // A first registration may land on either group over WebSocket.
         expect(isMobiusWsActive(activeMobiusUrl)).toBe(true);
-        expect(isKnownWsUrl(activeMobiusUrl, [...discovered.primary, ...discovered.backup])).toBe(
-          true
-        );
+        expect(isKnownMobiusUrl(activeMobiusUrl, [...primary, ...backup])).toBe(true);
       } else {
-        const discovered = await getDiscoveredMobiusUrls(page);
-
-        expect(discovered.primary.length).toBeGreaterThan(0);
-        expect(isKnownMobiusUrl(activeMobiusUrl, discovered.primary)).toBe(true);
+        expect(isKnownMobiusUrl(activeMobiusUrl, primary)).toBe(true);
       }
 
       const deviceInfo = await getDeviceInfo(page);

@@ -65,12 +65,6 @@ yarn workspace @webex/calling run test:e2e --list
 `MOBIUS=http` (default) or `MOBIUS=ws` in `.env` selects the transport; a run covers
 one transport only.
 
-In CI the suite runs as the `Test - E2E Calling` jobs in `.github/workflows/pull-request.yml`:
-PROD with `MOBIUS=http` and INT with `MOBIUS=ws`. They are gated on the `run_e2e` label, which
-is removed again on every new push, so a label authorizes exactly one run against the commit
-that was reviewed. Credentials come from the `CALLING_E2E_ENV` repository secret, which holds
-the full contents of `.env`, minus the access tokens.
-
 ## Samples 
 ```bash
   yarn run samples:serve
