@@ -47,6 +47,8 @@ jobs:
       #   block      - not validated, fail now and start nothing
       #   check-team - a push onto an already-validated fork branch; only the
       #                membership lookup below can say whether the label survives
+      #   revoke     - the label cannot speak for the current head, so drop it
+      #                and start nothing
       - id: scope
         name: Classify Pull Request
         uses: actions/github-script@v8
@@ -90,6 +92,27 @@ jobs:
                 return validated ? 'check-team' : 'block';
               }
 
+              // A reopen is never a validation. The label in this payload was
+              // applied to some earlier state of the pull request, and whoever
+              // reopened it need not be whoever pushed the head commit, so
+              // nothing here vouches for the current head.
+              //
+              // Revoking is also what makes a cancelled synchronize run safe. A
+              // reopen shares this workflow's concurrency group, so it cancels
+              // the run that was about to revoke the label; by revoking here,
+              // the event that caused the loss performs the revocation itself.
+              // Pushing while the pull request is closed emits no synchronize at
+              // all, and that path lands here too.
+              if (context.payload.action === 'reopened') {
+                core.info(
+                  validated
+                    ? 'Reopened carrying a validated label that predates the reopen; revoking it.'
+                    : 'Reopened without a validated label.'
+                );
+
+                return validated ? 'revoke' : 'block';
+              }
+
               core.info(
                 validated
                   ? 'Pull request carries the validated label.'
@@ -101,8 +124,8 @@ jobs:
 
             core.setOutput('decision', decision);
 
-            // Both steps below are gated on check-team, so failing here skips
-            // them without relying on how a failed step propagates.
+            // Neither step below runs on 'block', so failing here skips them
+            // without relying on how a failed step propagates.
             if (decision === 'block') {
               core.setFailed('Pull request is not validated; add the validated label to run the tests.');
             }
@@ -172,13 +195,19 @@ jobs:
 
             core.setOutput('keep_label', actorState === 'active');
 
+      # Reached by both label-clearing decisions. On 'revoke' the membership step
+      # is skipped, so KEEP_LABEL arrives unset and the uncertain-case default
+      # below already does what revoking wants.
       - name: Apply Label Decision
-        if: steps.scope.outputs.decision == 'check-team'
+        if: steps.scope.outputs.decision == 'check-team' || steps.scope.outputs.decision == 'revoke'
         env:
+          DECISION: ${{ steps.scope.outputs.decision }}
           KEEP_LABEL: ${{ steps.team.outputs.keep_label }}
         uses: actions/github-script@v8
         with:
           script: |
+            const revoking = process.env.DECISION === 'revoke';
+
             // Unset whenever the lookup above reached no verdict, so every
             // uncertain case lands on removal.
             if (process.env.KEEP_LABEL === 'true') {
@@ -197,7 +226,11 @@ jobs:
                 name: 'validated',
               });
 
-              core.info('Removed the validated label after an untrusted push.');
+              core.info(
+                revoking
+                  ? 'Removed the validated label because the reopen invalidated it.'
+                  : 'Removed the validated label after an untrusted push.'
+              );
             } catch (error) {
               // Already gone is the state this step wanted. Anything else left
               // the label in place, so it must not reach the message below,
@@ -211,7 +244,11 @@ jobs:
               core.info('The validated label was already removed.');
             }
 
-            core.setFailed('Push is not from an active member of @webex/web-sdk; re-add the validated label to run the tests.');
+            core.setFailed(
+              revoking
+                ? 'Reopening invalidates the previous review; add the validated label again to run the tests.'
+                : 'Push is not from an active member of @webex/web-sdk; re-add the validated label to run the tests.'
+            );
 
   generate-package-matrix:
     name: Determine Changed Packages
