@@ -90,7 +90,7 @@ export class ConnectionService extends EventEmitter {
         // A region mismatch can outlast the ordinary reconnect deadline.
         clearTimeout(this.restoreTimer);
         this.restoreTimer = undefined;
-        this.emit(RECOVERY_EVENTS.STARTED);
+        if (reason !== 'REGION_MISMATCH_REGION_FAILOVER') this.emit(RECOVERY_EVENTS.STARTED);
         this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
         if (reason === 'REGION_MISMATCH_REGION_FAILOVER' || refreshed) {
           let delay: number;
@@ -457,6 +457,9 @@ export class ConnectionService extends EventEmitter {
 
         return;
       }
+      // Keep transient failures on the existing ordinary reconnect interval after a 409.
+      const {status} = normalizeRecoveryFailure(error);
+      if (status === 429 || status >= 500) return;
       this.handleReconnectFailed(error);
     }
   };

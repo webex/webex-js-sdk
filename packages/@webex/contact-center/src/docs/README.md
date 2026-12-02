@@ -386,6 +386,9 @@ mismatch stays pending inside ConnectionService; routing mismatches refresh U2C,
 uses the bounded reload/fallback policy after that mismatch and reconnects RTD after station
 restoration. If automatic relogin is disabled or the station is logged out, it publishes
 `stationLoginRequired` and resumes RTD. An unexpected restoration failure ends recovery as unavailable.
+Temporary REGION_MISMATCH_REGION_FAILOVER responses during ordinary reconnect preserve Tasks and
+browser media; actual system switches and routing mismatches still trigger cleanup. Transient HTTP
+429/5xx subscribe or discovery errors keep the existing ordinary reconnect interval running.
 
 `rtdSubscriptionStarted` starts false and records pending or active RTD setup. Setup failure,
 socket closure, and explicit teardown clear it so later initialization can subscribe again.

@@ -7568,6 +7568,72 @@ describe('regional recovery wiring', () => {
     });
   });
 
+  it('preserves tasks and browser media while ordinary reconnect retries a temporary failover 409', async () => {
+    await withRouting(async ({cc, currentRouting, setSubscribeFailure, login, updateServices}) => {
+      jest.spyOn(cc.webCallingService, 'registerWebCallingLine').mockResolvedValue(undefined);
+      await login(LoginOption.BROWSER);
+      const invalidateTasks = jest.spyOn(cc.taskManager, 'invalidateRegionalTasks');
+      const cleanUpCall = jest.spyOn(cc.webCallingService, 'cleanUpCall');
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_REGION_FAILOVER'));
+      currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
+
+      expect(cc.services.connectionService.getRecoveryState()).toEqual({
+        status: 'recovering', reason: 'region-mismatch', retryAfterMs: 105000,
+        homeRegion: 'produs1',
+      });
+      expect(invalidateTasks).not.toHaveBeenCalled();
+      expect(cleanUpCall).not.toHaveBeenCalled();
+      expect(updateServices).not.toHaveBeenCalled();
+      setSubscribeFailure();
+      jest.advanceTimersByTime(105000);
+      await flush();
+      currentRouting().welcome();
+      await flush();
+      currentRouting().message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS, {
+        deviceType: LoginOption.BROWSER, dn: 'webrtc-agent', isExtension: false,
+      }));
+      await flush();
+
+      expect(cc.services.connectionService.getRecoveryState()?.status).toBe('ready');
+      expect(invalidateTasks).not.toHaveBeenCalled();
+      expect(cleanUpCall).not.toHaveBeenCalled();
+    }, {browserVoice: true});
+  });
+
+  it.each(['U2C', 'subscribe'])('retries a transient %s failure after an ordinary routing 409', async (stage) => {
+    await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, login, updateServices}) => {
+      await login();
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
+      if (stage === 'U2C') updateServices.mockRejectedValueOnce({statusCode: 503});
+      else updateServices.mockImplementationOnce(async () => setSubscribeFailure({statusCode: 503}));
+      currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
+
+      expect(cc.services.connectionService.getRecoveryState()).toEqual({
+        status: 'recovering', reason: 'region-mismatch', homeRegion: 'produs1',
+      });
+      expect(cc.services.webSocketManager.shouldReconnect).toBe(true);
+      const subscriptions = requests.filter(({resource}) => resource === SUBSCRIBE_API).length;
+      if (stage === 'subscribe') setSubscribeFailure();
+      jest.advanceTimersByTime(4999);
+      await flush();
+      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(subscriptions);
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(updateServices).toHaveBeenCalledTimes(stage === 'U2C' ? 2 : 1);
+      currentRouting().welcome();
+      await flush();
+      currentRouting().message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
+      await flush();
+
+      expect(cc.services.connectionService.getRecoveryState()?.status).toBe('ready');
+      expect(cc.services.webSocketManager.hasUsableSocket()).toBe(true);
+    });
+  });
+
   it.each([
     {title: 'restores the accepted station', loginOption: LoginOption.EXTENSION},
     {title: 'reloads a station that already exists', loginFailure: 1035, loginOption: LoginOption.EXTENSION},

@@ -197,6 +197,11 @@ persists, the SDK waits on the regional retry schedule before refreshing discove
 Recognized mismatches can outlast the ordinary reconnect deadline and keep the original `register()`
 promise pending during initial registration. The consumer page is not reloaded.
 
+A temporary `REGION_MISMATCH_REGION_FAILOVER` during ordinary reconnect preserves existing Tasks
+and browser-call media. Actual system region switches and routing mismatches still start cleanup.
+If discovery refresh or subscribe returns HTTP 429 or 5xx during ordinary reconnect, the SDK
+continues on its existing five-second retry interval rather than reporting `unavailable`.
+
 The refreshed catalog supplies the gateway, and subscribe supplies the WebSocket URL. Welcome,
 session reload and station-login fallback then complete recovery. Keep displaying recovery until
 `ready` or an action-required state arrives. Authentication failures use `authentication-failed`;

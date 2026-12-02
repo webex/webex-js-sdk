@@ -479,6 +479,11 @@ ConnectionService owns the ordinary 8-second loss detection, five-second retry s
 retry timing, snapshots and diagnostics. ContactCenter owns station retry budgets, deferred Available,
 profile/device changes, and task/RTD effects. Both paths reuse the existing subscribe-and-connect WebSocketManager.
 
+A temporary `REGION_MISMATCH_REGION_FAILOVER` does not emit `recoveryStarted`, preserving Tasks
+and browser media during ordinary reconnect. System region switches and routing mismatches still
+start cleanup. HTTP 429 and 5xx failures from subscribe or discovery refresh continue on the existing
+five-second ordinary reconnect interval, including after a recognized 409; 401/403 remain terminal.
+
 ## Class and component relationships
 
 Component roles and files are catalogued under Structure and key files; this section shows how the
