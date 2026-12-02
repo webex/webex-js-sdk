@@ -87,7 +87,7 @@
   "toolchain": [
     {
       "name": "node",
-      "version": ">=20.x",
+      "version": ">=22.0.0",
       "origin": "repo-config",
       "source_file": "package.json"
     },

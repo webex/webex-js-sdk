@@ -9,8 +9,8 @@ doc_kind: standing-doc
 generated_from: spec-index@0.3.0
 generated_by: claude-code
 approved_by: pending
-updated_at: 2026-09-23T06:29:48Z
-validation_status: pass-with-warnings
+updated_at: 2026-12-02T12:00:00Z
+validation_status: not-run
 -->
 
 # Specification registry
@@ -35,10 +35,10 @@ package is a published library, not a deployable service.
 
 | Resource      | Role         | Canonical path               | Owner                      | Status | Last verified |
 | ------------- | ------------ | ---------------------------- | -------------------------- | ------ | ------------- |
-| Repository    | Architecture | `docs/architecture.md`       | Cisco Webex for Developers | Draft  | 2026-09-23    |
-| `src`         | Module       | `src/docs/README.md`         | Cisco Webex for Developers | Draft  | 2026-09-23    |
-| `src/request` | Module       | `src/request/docs/README.md` | Cisco Webex for Developers | Draft  | 2026-09-23    |
-| `http-core-sdk` | Contract   | `package.json`               | Cisco Webex for Developers | Active | 2026-09-23    |
+| Repository    | Architecture | `docs/architecture.md`       | Cisco Webex for Developers | Draft  | 2026-12-02    |
+| `src`         | Module       | `src/docs/README.md`         | Cisco Webex for Developers | Draft  | 2026-12-02    |
+| `src/request` | Module       | `src/request/docs/README.md` | Cisco Webex for Developers | Draft  | 2026-12-02    |
+| `http-core-sdk` | Contract   | `package.json`               | Cisco Webex for Developers | Active | 2026-12-02    |
 
 ### Module registry
 
@@ -48,13 +48,14 @@ human-readable mirror and the reconciliation surface for `scripts/check_spec_ind
 | Module | Responsibility | Manifest coverage state | Start here |
 | --- | --- | --- | --- |
 | `src/` | Package surface: client construction, interceptor extension contract, HTTP error taxonomy, progress payload, and MIME detection | Partial | `src/docs/README.md` |
-| ↳ `src/request/` | Request execution: applies interceptors around a platform-specific transport and emits progress | Partial | `src/request/docs/README.md` |
+| ↳ `src/request/` | Request execution: applies interceptors around the Axios transport façade and its Node and browser platform modules, and emits progress | Partial | `src/request/docs/README.md` |
 
 Generator-side field measurement is complete for both modules and recorded in each module's
-`Coverage score` row: both at 93.3%, assessed 2026-09-23, with every critical field present. Independent
-semantic validation by `codex` ran on 2026-09-23 and returned `pass-with-warnings` with 0 Blocking,
-1 Important, and 1 Medium finding. The proposed promotion from `Partial` to `Specced` remains held
-because neither module has a characterization baseline.
+`Coverage score` row: both at 100% (15/15, every critical field present), assessed 2026-12-02 after
+the migration to Axios and TypeScript and its owner-reviewed spec delta. Both modules have a
+characterization baseline. Independent semantic validation is pending: the `codex` pass of
+2026-09-23 (`pass-with-warnings`) covered the pre-migration sources, and the next run on the validator
+runtime is a W13 release gate. Promotion from `Partial` to `Specced` is held until it passes.
 
 ## Change and verification routing
 
@@ -63,8 +64,9 @@ because neither module has a characterization baseline.
 | Repository boundaries or cross-cutting architecture     | `docs/architecture.md` and applicable ADRs                                        | Repository test routing and affected owner specs |
 | A stable code, package, or component boundary           | Its module spec                                                                   | Module tests plus affected contracts             |
 | A public API, event, command, package, or file contract | The owning architecture/module section plus the native definition in `package.json` | Compatibility and contract tests               |
-| Either transport in `src/request/`                      | `src/request/docs/README.md`, and check the sibling transport for parity          | `test:unit` plus `test:integration` and `test:browser` |
-| An `HttpError` subtype name or parent                   | `src/docs/README.md` export stability section                                     | `test/integration/spec/http-error.js`            |
+| The façade or a platform module in `src/request/`       | `src/request/docs/README.md` and [ADR-0003](../adr/0003-axios-facade-replaces-request.md); change `platform.ts` and `platform.browser.ts` together | `test:unit`, `test:types`, `test:integration`, and `test:browser` |
+| An `HttpError` subtype name or parent                   | `src/docs/README.md` export stability section                                     | `test/unit/spec/characterization/src/errors-and-helpers.ts`, `test/integration/node/http-error.ts`, `test/integration/browser/http-error.ts` |
+| Exported SDK types or the published declarations        | `src/docs/README.md` (`MOD-023`)                                                  | `test:types`; `build:src`, then `test:declarations` |
 
 ## Module and contract registration
 

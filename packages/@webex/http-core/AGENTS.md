@@ -52,6 +52,8 @@ Use only documented commands. Do not invent alternatives when a command is missi
 | Start dev environment  | Not applicable — this package is a library          |
 | Run tests              | `yarn workspace @webex/http-core test:unit`         |
 | Run linters            | `yarn workspace @webex/http-core test:style`        |
+| Type-check             | `yarn workspace @webex/http-core test:types`        |
+| Check published declarations | `yarn workspace @webex/http-core test:declarations` (after `build:src`) |
 | Build/release artifact | `yarn workspace @webex/http-core build:src`         |
 | Format code            | No format script is defined; `prettier` is available as a devDependency in `package.json` |
 
@@ -59,13 +61,36 @@ Additional verified commands from `package.json`:
 
 | Task                          | Command                                              |
 | ----------------------------- | ---------------------------------------------------- |
-| Integration tests (mocha)     | `yarn workspace @webex/http-core test:integration`   |
-| Browser tests (karma)         | `yarn workspace @webex/http-core test:browser`       |
+| Integration tests (Jest, Node) | `yarn workspace @webex/http-core test:integration`  |
+| Browser tests (Jest + Playwright) | `yarn workspace @webex/http-core test:browser`   |
 | All tiers in sequence         | `yarn workspace @webex/http-core test`               |
 | Publish                       | `yarn workspace @webex/http-core deploy:npm`         |
 
-No command builds the package and runs its tests together. `build` delegates to `build:src` and
-compiles only; `test` chains the test tiers without building. If you need both, run them separately.
+`test:unit`, `test:integration`, and `test:browser` run the package's own Jest 30 (`jest.config.js`
+projects `unit`, `integration`, and `browser`), not the workspace root's Jest 29. To run one file or a subset, pass a path regex
+with `--testPathPatterns`, for example
+`yarn workspace @webex/http-core test:unit --testPathPatterns request/utils`. The legacy `--targets`
+option does not apply to these scripts.
+
+`test:browser` drives real browsers with the Playwright library from Jest. `HTTP_CORE_TEST_BROWSERS`
+selects them (comma-separated: `chrome`, `msedge`, `firefox`, `webkit`, `safari`; default `chrome`).
+`firefox` and `webkit` need `yarn workspace @webex/http-core playwright-core install firefox webkit`
+once. `safari` drives branded Safari through `safaridriver`, which needs a one-time
+`safaridriver --enable` and Safari > Settings > Developer > "Allow remote automation".
+`HTTP_CORE_TEST_BUNDLES` limits the bundles (`umd-pipeline`, `npm-consumer`; default both).
+
+No command builds the package and runs its tests together. `build` delegates to `build:src`, which
+compiles with Babel and then emits the declarations to `dist/types` with `tsc`; `test` chains the
+test tiers without building. If you need both, run them separately.
+
+`test:types` runs two strict checks: `src` and `typings` with the package `tsconfig.json`, then the
+tests with `test/tsconfig.json`, which resolves `@webex/http-core` to `src` and so needs no build.
+
+`test:declarations` compiles `test/declarations/consumer.ts` against the built `dist/types` under
+`strict` without `skipLibCheck`, once as a browser project (DOM, no `@types`) and once as a Node
+project (`@types/node` 22, no DOM). The entry declarations must compile in both, and name no Axios,
+lodash, or `@webex/common` type; their only host types are `Blob` and `Response`, which both the DOM
+library and `@types/node` declare.
 
 If a required command is unknown, stop and ask for the exact command.
 
@@ -93,50 +118,87 @@ Definition of done:
 
 | Area             | Tooling                                   | Version                        |
 | ---------------- | ----------------------------------------- | ------------------------------ |
-| Language runtime | Node.js                                   | `>=18` (`package.json` engines) |
-| Language         | JavaScript with one TypeScript source file | `src/request/utils.ts`         |
-| Build tool       | `@webex/legacy-tools` (`webex-legacy-tools build`) | workspace                |
-| Test framework   | Jest (unit), Mocha (integration), Karma (browser) | `jest.config.js`, `package.json` |
+| Language runtime | Node.js                                   | `>=22.0.0` (`package.json` engines); develop on 22.14 |
+| Language         | TypeScript (`strict`) for source and tests, compiled by Babel; type-checked by the root `typescript` 4.9.5 | `tsconfig.json`, `test/tsconfig.json`, `src/**/*.ts`, `test/**/*.ts` |
+| HTTP client      | Axios behind an SDK façade; Node cookies via `tough-cookie` + `http-cookie-agent` | `axios` 1.21.1, `tough-cookie` 5.1.2, `http-cookie-agent` 6.0.8 (`package.json`) |
+| Build tool       | `@webex/legacy-tools` (`webex-legacy-tools build`); `build:src` also emits declarations to `dist/types` with `tsc` | workspace |
+| Test framework   | Jest 30.5.2 for every tier; the browser tier drives browsers with `playwright-core` 1.65.1 and `safaridriver` | `jest.config.js`, `package.json` |
 | Lint/format      | ESLint via `@webex/eslint-config-legacy`; Prettier | `^8.24.0` / `^2.7.1` (`package.json`) |
 
 ### Project Map
 
-- `src/index.js`: package entry point; builds the curried `request`/`defaults` clients and re-exports the public surface.
-- `src/request/`: the request pipeline and its two platform transports. Has its own specification.
-- `src/interceptors/http-status.js`: turns 4xx/5xx responses into rejected typed errors.
-- `src/lib/interceptor.js`: the `Interceptor` base class downstream plugins subclass.
-- `src/lib/detect.js`: buffer/blob MIME detection used for request and response bodies.
-- `src/lib/xhr.js`: vendored fork of `naugtur/xhr`, used only by the browser transport.
-- `src/http-error.js`, `src/http-error-subtypes.js`: the `HttpError` base and its status-code subtype tree.
-- `src/progress-event.js`: the `ProgressEvent` payload emitted for upload/download progress.
-- `test/unit/`: Jest unit tests.
-- `test/integration/`: Mocha integration tests that need a local fixture server and provisioned test users.
+- `src/index.ts`: package entry point; builds the curried `request`/`defaults` clients and re-exports the public surface and SDK types.
+- `src/types.ts`: the SDK option and response types (`HttpRequestOptions`, `HttpResponse`, …). No Axios type is public.
+- `src/request/`: the request pipeline (`index.ts`, `utils.ts`) and the Axios façade (`transport.ts`) with its platform modules `platform.ts` (Node) and `platform.browser.ts`. Has its own specification.
+- `src/interceptors/http-status.ts`: turns 4xx/5xx responses into rejected typed errors.
+- `src/lib/interceptor.ts`: the `Interceptor` base class downstream plugins subclass.
+- `src/lib/detect.ts`: buffer/blob MIME detection used for request and response bodies.
+- `src/http-error.ts`, `src/http-error-subtypes.ts`: the `HttpError` base and its status-code subtype tree.
+- `src/progress-event.ts`: the `ProgressEvent` payload emitted for upload/download progress.
+- `typings/`: types for the JavaScript-only `@webex/common` exports http-core uses. Not `types/`, which the root `.gitignore` excludes.
+- `test/unit/`: Jest unit tests, including the characterization baseline in `test/unit/spec/characterization/`.
+- `test/integration/node/`: Jest Node integration tests that need the local fixture server and provisioned test users.
+- `test/integration/browser/`: Jest real-browser suites. `page/` holds functions that run inside the browser, which Jest compiles with a transform that only removes their types (`jest.config.js`); `lib/` opens Playwright and Safari sessions. `membrane-environment.ts` evaluates each bundle inside a `@locker/near-membrane-dom` sandbox (the open-source core of Salesforce Lightning Web Security); sessions opened with `{host: 'membrane'}` load only that sandbox factory.
+- `test/jest/`: Jest setup: environment loading, the fixture server lifecycle, the browser bundles, and the harness origins.
+- `test/tsconfig.json`, `test/typings/`: the strict type check of the tests, and types for the test globals and the JavaScript-only workspace helpers the tests import.
 
 ### Critical Constraints
 
-- **Node and browser transports must stay behaviorally aligned.** `package.json` swaps
-  `src/request/request.js` for `src/request/request.shim.js` in browser builds. A change to one
-  transport that is not mirrored in the other silently diverges by platform.
-- **`src/lib/xhr.js` is a vendored fork and is deliberately held close to upstream.** Its own header
-  says so. Keep diffs minimal and do not reformat it; its `eslint-disable` is intentional.
+- **One façade, two platform modules.** `src/request/transport.ts` holds the shared behavior;
+  `package.json` swaps `src/request/platform.ts` for `src/request/platform.browser.ts` in browser
+  builds ([ADR-0003](docs/adr/0003-axios-facade-replaces-request.md)). Put shared behavior in the
+  façade; a change to one platform module that is not mirrored in the other silently diverges by
+  platform. Identifiers such as CB-01, P10, or W06-6 in code and tests are listed in ADR-0003's
+  appendix.
+- **No Axios object leaves the façade.** Responses are plain SDK objects, and failures carry a plain
+  `Error` with `message` and `code` only, because an `AxiosError`'s `config` holds request headers.
+- **Node code must load as CommonJS under Jest.** Jest cannot `require()` ES-module-only packages,
+  and every workspace package's Jest suite loads http-core through webex-core. Do not add an
+  ESM-only runtime dependency to the Node path.
+- **Browser requests run on Axios's own XHR adapter.** The vendored `xhr` fork was removed
+  ([ADR-0002](docs/adr/0002-axios-xhr-adapter-replaces-xhr-fork.md)). Keep the frozen and
+  membrane browser suites passing, and add a custom Axios adapter only for a reproduced host gap,
+  with a new ADR.
 - **Error subtype identity is a published contract.** Consumers branch on classes such as
-  `NotFound` and `TooManyRequests` from `src/http-error-subtypes.js`. Renaming, removing, or
+  `NotFound` and `TooManyRequests` from `src/http-error-subtypes.ts`. Renaming, removing, or
   reparenting a subtype is a breaking change.
-- **A network failure resolves as a response with `statusCode: 0`; it does not reject.** Both
-  transports do this so the interceptor chain can map it to `NetworkOrCORSError` uniformly.
+- **A network failure resolves as a response with `statusCode: 0`; it does not reject.** The façade
+  does this on both platforms so the interceptor chain can map it to `NetworkOrCORSError`
+  uniformly. Only invalid options (an unsupported `jar`) reject.
 - **`HttpStatusInterceptor` deliberately lets two 404 bodies through as successes** — the Locus and
-  App API redirect codes in `src/interceptors/http-status.js`. Do not "fix" these into rejections.
+  App API redirect codes in `src/interceptors/http-status.ts`. Do not "fix" these into rejections.
 
 ## 4. Testing Workflow
 
 Run checks in this order:
 
 1. `yarn workspace @webex/http-core test:unit`
-2. `yarn workspace @webex/http-core test:style`
-3. `yarn workspace @webex/http-core test:integration` (requires a local fixture server and provisioned test users)
+2. `yarn workspace @webex/http-core test:style` and `yarn workspace @webex/http-core test:types`;
+   after `build:src`, `yarn workspace @webex/http-core test:declarations`
+3. `yarn workspace @webex/http-core test:integration` (starts the local fixture server itself; needs
+   `WEBEX_CLIENT_ID` and `WEBEX_CLIENT_SECRET` in the workspace `.env` for test users)
+4. `yarn workspace @webex/http-core test:browser` (builds the browser bundles from `dist` and `src`,
+   so run `build:src` first)
 
 Testing rules:
 
+- Write http-core tests with Jest's own APIs: `expect`, `jest.fn`, `jest.spyOn`, and
+  `jest.useFakeTimers`. This package-specific rule supersedes the repository-wide Sinon and
+  `@webex/test-helper-chai` guidance, as decided for the Axios migration (D07 in
+  [ADR-0003](docs/adr/0003-axios-facade-replaces-request.md)). Check an exact
+  single call with `toHaveBeenCalledTimes(1)` plus `toHaveBeenCalledWith(...)`, and use `it.each` for
+  more than three similar cases.
+- Write tests in TypeScript. `test:types` checks them strictly through `test/tsconfig.json`, where only
+  Node's types are global: import Jest's API (`describe`, `it`, `expect`, `jest`, …) from
+  `@jest/globals` in each file. That package comes with Jest 30 and is deliberately not listed in
+  `package.json`. When a test passes a value its type forbids on purpose, mark the line with
+  `// @ts-expect-error:` and the reason rather than casting it away.
+- Do not import Mocha-bound helpers (`@webex/test-helper-mocha`, `@webex/test-helper-test-users`)
+  into Jest suites; provision test users with `@webex/test-users` in `beforeAll`/`afterAll`.
+- Do not change a characterization pin (`test/unit/spec/characterization/`) without the recorded
+  decision it names.
+- Functions passed to a browser session must live in `test/integration/browser/page/`, be
+  self-contained, and be named function expressions; see that folder's `harness.page.ts`.
 - Add or update tests for every behavior change.
 - Cover failure paths and edge cases, not only happy paths.
 - Do not remove tests to make CI pass.

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "repository": {
     "name": "@webex/http-core",
-    "purpose": "Promise-based core HTTP client for the Cisco Webex JS SDK: request execution through an interceptor pipeline, interchangeable Node and browser transports, an HTTP status to error-class taxonomy, upload/download progress events, and buffer file-type detection.",
+    "purpose": "Promise-based core HTTP client for the Cisco Webex JS SDK: request execution through an interceptor pipeline, an Axios transport facade with Node and browser platform modules, an HTTP status to error-class taxonomy, upload/download progress events, buffer file-type detection, and published TypeScript types.",
     "category": "cat2-legacy",
     "primary_languages": [
       "javascript",
@@ -46,6 +46,16 @@
       "source_file": "package.json",
       "role": "lint"
     },
+    "type-check": {
+      "command": "yarn workspace @webex/http-core test:types",
+      "source_file": "package.json",
+      "role": "other"
+    },
+    "declaration-check": {
+      "command": "yarn workspace @webex/http-core test:declarations",
+      "source_file": "package.json",
+      "role": "other"
+    },
     "test-all": {
       "command": "yarn workspace @webex/http-core test",
       "source_file": "package.json",
@@ -60,7 +70,7 @@
   "toolchain": [
     {
       "name": "node",
-      "version": ">=18",
+      "version": ">=22.0.0",
       "origin": "repo-config",
       "source_file": "package.json"
     }
@@ -73,11 +83,11 @@
     },
     "integration": {
       "command_ref": "integration-test",
-      "dir": "test/integration",
-      "framework": "mocha",
+      "dir": "test/integration/node",
+      "framework": "jest",
       "external_deps": [
-        "local fixture HTTP server via @webex/test-helper-make-local-url",
-        "provisioned Webex test users via @webex/test-helper-test-users"
+        "fixture HTTP server @webex/test-helper-server, started and stopped by test/jest/global-setup.ts and global-teardown.ts",
+        "provisioned Webex test users via @webex/test-users (WEBEX_CLIENT_ID and WEBEX_CLIENT_SECRET in the workspace .env)"
       ]
     }
   },
@@ -96,20 +106,21 @@
     {
       "path": "src",
       "coverage_status": "Partial",
-      "coverage_evidence": "Field coverage 93.3% (14/15) assessed 2026-09-23; critical field coverage 16/16. Outstanding: no characterization baseline. Independent validation by codex returned pass-with-warnings on 2026-09-23 with 0 Blocking, 1 Important, and 1 Medium finding at repository scope; promotion to Specced remains held pending the characterization baseline.",
+      "coverage_evidence": "Field coverage 100% (15/15; critical 8/8) assessed 2026-12-02 after the request-to-Axios migration and its W12 spec delta; characterization baseline test/unit/spec/characterization/src. spec-drift-changed findings for this module resolved by the W12 delta. Promotion to Specced held until spec-validator runs on the validator runtime (W13 gate); the codex pass of 2026-09-23 applied to the pre-migration sources.",
       "canonical_spec": "src/docs/README.md",
+      "characterization_baseline": "test/unit/spec/characterization/src",
       "contracts": {
         "provides": [
           "http-core-sdk",
-          "http-core-progress-events",
-          "http-core-xhr-fork"
+          "http-core-progress-events"
         ],
         "requires": [
           "http-core-request-transport",
-          "webex-common-sdk"
+          "webex-common-sdk",
+          "node-cookie-jar"
         ]
       },
-      "last_assessed": "2026-09-23",
+      "last_assessed": "2026-12-02",
       "section_profile": {
         "has_ui": false,
         "crosses_service_boundaries": true,
@@ -137,8 +148,9 @@
     {
       "path": "src/request",
       "coverage_status": "Partial",
-      "coverage_evidence": "Field coverage 93.3% (14/15) assessed 2026-09-23; critical field coverage 16/16. Outstanding: no characterization baseline; browser-transport behavior remains the least test-covered area. Independent validation by codex returned pass-with-warnings on 2026-09-23 with 0 Blocking, 1 Important, and 1 Medium finding at repository scope; promotion to Specced remains held pending the characterization baseline.",
+      "coverage_evidence": "Field coverage 100% (15/15; critical 8/8) assessed 2026-12-02 after the request-to-Axios migration and its W12 spec delta; characterization baseline test/unit/spec/characterization/request, retargeted to the Axios facade. Browser behavior is covered by the fake-XHR characterization suite and the five-browser Jest tier. spec-drift-changed findings for this module resolved by the W12 delta. Promotion to Specced held until spec-validator runs on the validator runtime (W13 gate); the codex pass of 2026-09-23 applied to the replaced transports.",
       "canonical_spec": "src/request/docs/README.md",
+      "characterization_baseline": "test/unit/spec/characterization/request",
       "contracts": {
         "provides": [
           "http-core-request-transport"
@@ -146,12 +158,12 @@
         "requires": [
           "http-core-sdk",
           "http-core-progress-events",
-          "http-core-xhr-fork",
           "webex-common-sdk",
-          "nodejs-request-library"
+          "axios-http-client",
+          "node-cookie-jar"
         ]
       },
-      "last_assessed": "2026-09-23",
+      "last_assessed": "2026-12-02",
       "section_profile": {
         "has_ui": false,
         "crosses_service_boundaries": true,
@@ -185,28 +197,21 @@
         "publication": "published",
         "source_kind": "repository-path",
         "source": "package.json",
-        "summary": "Published npm package export surface declared by main/devMain/browser: the request and defaults clients, protoprepareFetchOptions and setTimingsAndFetch, the Interceptor extension contract subclasses implement, HttpStatusInterceptor, the HttpError taxonomy and its status-to-class select(), ProgressEvent, and detect. Per-export detail lives in the owning module spec Public surface."
+        "summary": "Published npm package export surface declared by main/types/devMain/browser: the request and defaults clients, protoprepareFetchOptions and setTimingsAndFetch, the Interceptor extension contract subclasses implement, HttpStatusInterceptor, the HttpError taxonomy and its status-to-class select(), ProgressEvent, detect, and the SDK option and response types published in dist/types. Per-export detail lives in the owning module spec Public surface."
       },
       "http-core-progress-events": {
         "kind": "event",
         "publication": "published",
         "source_kind": "repository-path",
-        "source": "src/progress-event.js",
-        "summary": "progress events emitted on the caller-visible options.download and options.upload emitters, carrying a ProgressEvent with loaded, total, and lengthComputable."
-      },
-      "http-core-xhr-fork": {
-        "kind": "sdk",
-        "publication": "internal",
-        "source_kind": "repository-path",
-        "source": "src/lib/xhr.js",
-        "summary": "Vendored fork of naugtur/xhr held deliberately close to upstream so it keeps working in fully object-frozen environments."
+        "source": "src/progress-event.ts",
+        "summary": "progress events emitted on the caller-visible options.download and options.upload emitters, carrying loaded, total, and lengthComputable: http-core's ProgressEvent in Node, the native XHR progress event in browsers, both typed as ProgressInfo (src/types.ts)."
       },
       "http-core-request-transport": {
         "kind": "sdk",
         "publication": "internal",
         "source_kind": "repository-path",
-        "source": "src/request/index.js",
-        "summary": "Internal transport interface used by the package entry point: applies request interceptors, dispatches to the platform transport or a caller-supplied options.request, then applies response interceptors in reverse order."
+        "source": "src/request/index.ts",
+        "summary": "Internal transport interface used by the package entry point: applies request interceptors, dispatches to the Axios transport facade (src/request/transport.ts) or a caller-supplied options.request, then applies response interceptors in reverse order. The options.request hook itself is published through http-core-sdk (the exported CustomTransport type)."
       },
       "webex-common-sdk": {
         "kind": "sdk",
@@ -215,12 +220,19 @@
         "source": "@webex/common (workspace package; Exception and isBuffer exports)",
         "summary": "Shared SDK primitives: the Exception base class HttpError extends, and the isBuffer predicate used for body and response detection."
       },
-      "nodejs-request-library": {
+      "axios-http-client": {
         "kind": "sdk",
         "publication": "published",
         "source_kind": "external",
-        "source": "request@^2.88.0 (npm)",
-        "summary": "Third-party Node HTTP client used as the Node transport; option names are passed through largely unchanged, which is why the public option shape mirrors it."
+        "source": "axios@1.21.1 (npm)",
+        "summary": "Third-party HTTP client behind the transport facade: the HTTP adapter in Node, the XHR adapter in browsers. Used through one private instance; no Axios type or object is part of the http-core surface."
+      },
+      "node-cookie-jar": {
+        "kind": "sdk",
+        "publication": "published",
+        "source_kind": "external",
+        "source": "tough-cookie@5.1.2 and http-cookie-agent@6.0.8 (npm)",
+        "summary": "Node-only cookie persistence for jar and withCredentials: a tough-cookie CookieJar applied through http-cookie-agent connection agents. CommonJS releases, so Jest suites across the workspace can load http-core. The CookieJar type is also part of the published jar option type (src/types.ts) on every platform."
       }
     }
   },
@@ -342,8 +354,8 @@
     "consumed": [
       "@webex/eslint-config-legacy via .eslintrc.js",
       "@webex/babel-config-legacy via babel.config.js",
-      "@webex/jest-config-legacy via jest.config.js",
-      "@webex/legacy-tools build and test runner via package.json",
+      "package-local Jest 30 configuration via jest.config.js (no shared preset)",
+      "@webex/legacy-tools build via package.json",
       "package README.md"
     ],
     "compliance_tier": "baseline"
