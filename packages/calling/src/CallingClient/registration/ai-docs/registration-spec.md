@@ -640,7 +640,6 @@ The keepalive mechanism runs in a dedicated **Web Worker** to avoid being blocke
 
 - **Start:** Worker receives `WorkerMessageType.START_KEEPALIVE` (`'START_KEEPALIVE'`) with `{interval, retryCountThreshold}`
 - **Tick:** Worker sends `WorkerMessageType.SEND_KEEPALIVE` (`'SEND_KEEPALIVE'`) to main thread every `keepaliveInterval` seconds (when no request is in flight and retryCount is below threshold)
-- **In-flight guard:** Each time a `SEND_KEEPALIVE` is dispatched the worker marks itself in-flight and arms a bounded timeout of `interval * 2` seconds; if no `KEEPALIVE_RESULT` arrives before it elapses, the worker clears the in-flight flag so the next tick can dispatch again. `START_KEEPALIVE`, `KEEPALIVE_RESULT`, and `CLEAR_KEEPALIVE` all cancel this pending timeout.
 - **Result:** Main thread sends `WorkerMessageType.KEEPALIVE_RESULT` (`'KEEPALIVE_RESULT'`) back to worker with `{statusCode}` on success or `{err}` on failure
 - **Success:** Worker posts `WorkerMessageType.KEEPALIVE_SUCCESS` (`'KEEPALIVE_SUCCESS'`) with `{statusCode}` to main thread — only when recovering from a prior failure (`retryCount > 0` before the success); normal successes are silent
 - **Failure:** Worker posts `WorkerMessageType.KEEPALIVE_FAILURE` (`'KEEPALIVE_FAILURE'`) with `{err, keepAliveRetryCount}` to main thread

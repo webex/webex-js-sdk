@@ -355,7 +355,10 @@ export default class Socket extends EventEmitter {
       const parsed = JSON.parse(event.data);
 
       if (!isSocketResponse(parsed)) {
-        this.logger.warn(`socket,${this.domain}: dropping malformed WebSocket frame`);
+        this.logger.warn(`socket,${this.domain}: dropping malformed WebSocket frame`, {
+          file: 'socket-base',
+          method: 'onmessage',
+        });
 
         return;
       }
