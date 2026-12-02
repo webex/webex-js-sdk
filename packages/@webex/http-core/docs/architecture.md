@@ -8,9 +8,9 @@ tags: [architecture]
 doc_kind: standing-doc
 generated_from: architecture@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-02T00:00:00Z
-validation_status: not-run
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # @webex/http-core architecture

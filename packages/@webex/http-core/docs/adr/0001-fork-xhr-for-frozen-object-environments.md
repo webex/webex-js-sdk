@@ -10,9 +10,9 @@ status: superseded
 doc_kind: standing-doc
 generated_from: adr@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-01T00:00:00Z
-validation_status: pass-with-warnings
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # ADR-0001 - Fork `xhr` to support fully object-frozen environments

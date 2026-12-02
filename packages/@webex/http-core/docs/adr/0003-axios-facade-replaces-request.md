@@ -10,9 +10,9 @@ status: accepted
 doc_kind: standing-doc
 generated_from: adr@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-02T00:00:00Z
-validation_status: not-run
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # ADR-0003 - Replace the `request` library with a thin Axios façade
@@ -128,7 +128,7 @@ consumer had to change (W08).
 
 ## Follow-up
 
-- [ ] Independent validation of the module specs on the validator runtime (release gate, W13)
+- [x] Independent spec validation passed on 2026-12-02 after fixing A5-001 and A9-001
 - [ ] Cisco OSS approval and notices for the new dependencies (D11, W13)
 - [ ] Report the Axios `form-data` upload defect upstream and revisit R5 when a fix ships
 - [x] The frozen-before-load limitation is accepted and listed in the release notes (G2, W13)

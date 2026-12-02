@@ -8,9 +8,9 @@ tags: [specifications, registry]
 doc_kind: standing-doc
 generated_from: spec-index@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-02T12:00:00Z
-validation_status: not-run
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # Specification registry
@@ -53,9 +53,9 @@ human-readable mirror and the reconciliation surface for `scripts/check_spec_ind
 Generator-side field measurement is complete for both modules and recorded in each module's
 `Coverage score` row: both at 100% (15/15, every critical field present), assessed 2026-12-02 after
 the migration to Axios and TypeScript and its owner-reviewed spec delta. Both modules have a
-characterization baseline. Independent semantic validation is pending: the `codex` pass of
-2026-09-23 (`pass-with-warnings`) covered the pre-migration sources, and the next run on the validator
-runtime is a W13 release gate. Promotion from `Partial` to `Specced` is held until it passes.
+characterization baseline. Independent validation passed on 2026-12-02; revalidation confirmed that
+the earlier provenance approval (A5-001) and monorepo template routing (A9-001) findings were fixed.
+Both modules remain `Partial` pending the separate coverage-state promotion review.
 
 ## Change and verification routing
 

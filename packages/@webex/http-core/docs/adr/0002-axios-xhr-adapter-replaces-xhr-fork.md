@@ -10,9 +10,9 @@ status: accepted
 doc_kind: standing-doc
 generated_from: adr@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-02T00:00:00Z
-validation_status: not-run
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # ADR-0002 - Run browser requests on Axios's XHR adapter and remove the vendored `xhr` fork

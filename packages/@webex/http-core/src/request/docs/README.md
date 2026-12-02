@@ -8,9 +8,9 @@ tags: [module, specification]
 doc_kind: module-spec
 generated_from: module-spec@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-12-02T12:00:00Z
-validation_status: not-run
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # request pipeline
@@ -34,12 +34,12 @@ Related context: [repository architecture](../../../docs/architecture.md) ·
 | Source path       | `src/request`                              |
 | Resource kind     | Capability module                          |
 | Status            | Active                                     |
-| Last verified     | 2026-12-01                                 |
+| Last verified     | 2026-12-02                                 |
 | Module id         | `src/request`                              |
 | Parent spec       | [`src/docs/README.md`](../../docs/README.md) |
 | Doc kind          | Module spec                                |
-| Coverage score    | 100% (15/15; critical 8/8) assessed 2026-12-02 with the W12 delta applied; characterization baseline `test/unit/spec/characterization/request`, retargeted to the façade. Promotion to `Specced` waits for independent validation (W13 gate) |
-| Validation status | not-run; reconciled through the owner-reviewed W06, W07, W10, and W12 deltas. The `codex` pass of 2026-09-23 (pass-with-warnings) applied to the replaced `request` and XHR-fork transports; the next independent validation is a W13 release gate. Identifiers such as CB-01, P10, or W06-6 are defined in [ADR-0003](../../../docs/adr/0003-axios-facade-replaces-request.md) |
+| Coverage score    | 100% (15/15; critical 8/8) assessed 2026-12-02 with the W12 delta applied; characterization baseline `test/unit/spec/characterization/request`, retargeted to the façade. The measured score is complete; coverage-state promotion is tracked separately through coverage review |
+| Validation status | pass on 2026-12-02; previous A5-001 and A9-001 findings were verified fixed. Validator runtime `01a23620-f351-7c80-8a56-c88583d6bced`. Identifiers such as CB-01, P10, or W06-6 are defined in [ADR-0003](../../../docs/adr/0003-axios-facade-replaces-request.md) |
 
 ## Applicability
 
