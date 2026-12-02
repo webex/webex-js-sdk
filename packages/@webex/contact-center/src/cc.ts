@@ -45,9 +45,10 @@ import {
   METHODS,
   WELLNESS_BREAK_HANDLER,
   DEFAULT_VOICE_CONNECTION_STATE,
+  REGION_RECOVERY_EVENTS,
 } from './constants';
 import {AGENT_STATE_AVAILABLE, AGENT_STATE_AVAILABLE_ID} from './services/config/constants';
-import {AGENT, RTD_SUBSCRIBE_API, SUBSCRIBE_API, WEB_RTC_PREFIX} from './services/constants';
+import {AGENT, RTD_SUBSCRIBE_API, WEB_RTC_PREFIX} from './services/constants';
 import Services from './services';
 import WebexRequest from './services/core/WebexRequest';
 import LoggerProxy from './logger-proxy';
@@ -55,9 +56,12 @@ import {StateChange, Logout, StateChangeSuccess, AGENT_EVENTS} from './services/
 import type * as Agent from './services/agent/types';
 import {
   getErrorDetails,
+  getStationRecoveryFailureCategory,
   isRecord,
   isValidDialNumber,
   sanitizeForObservability,
+  createRegionRecoveryError,
+  normalizeRecoveryFailure,
 } from './services/core/Utils';
 import {
   Profile,
@@ -67,8 +71,10 @@ import {
   OutdialAniEntriesResponse,
   OutdialAniParams,
   Entity,
+  SYSTEM_EVENTS,
 } from './services/config/types';
-import {ConnectionLostDetails} from './services/core/websocket/types';
+import {ConnectionLostDetails, SessionRestoreRequest} from './services/core/websocket/types';
+import {RECOVERY_EVENTS} from './services/core/constants';
 import TaskManager from './services/task/TaskManager';
 import WebCallingService from './services/WebCallingService';
 import AnswerCallOnWebexService from './services/AnswerCallOnWebexService';
@@ -91,6 +97,7 @@ import {Queue} from './services/Queue';
 import {ApiAIAssistant} from './services/ApiAiAssistant';
 import {UserPreference} from './services/UserPreference';
 import type {
+  RegionRecoveryState,
   EntryPointListResponse,
   EntryPointSearchParams,
   ContactServiceQueuesResponse,
@@ -103,6 +110,7 @@ import type {
  * @ignore
  */
 const CC_EVENT_ALLOW_LIST = new Set<string>(Object.values(CC_EVENTS));
+const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
 
 /**
  * The main Contact Center plugin class that enables integration with Webex Contact Center.
@@ -326,6 +334,21 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   /** Registration generation that owns the wellness idle-code cache and in-flight lookups. */
   private wellnessRegistrationGeneration = 0;
+  private rtdSubscriptionStarted = false;
+  private pendingAutoAvailable = false;
+
+  /** Stops transports and clears registration state. */
+  private terminateRegistration(): void {
+    this.cancelAutoAvailable();
+    this.wellnessRegistrationGeneration += 1;
+    if (this.agentConfig) this.agentConfig.isAgentLoggedIn = false;
+    this.wellbeingBreakIdleCode = undefined;
+    this.services.connectionService.endRegistration();
+    this.pauseRtd('registrationEnded');
+    this.services.webSocketManager.close(false, 'registrationEnded');
+    this.removeEventListeners();
+    if (this.agentConfig?.agentId) this.taskManager.invalidateRegionalTasks();
+  }
 
   private async stationLoginInternal(data: AgentLogin): Promise<Agent.StationLoginSuccess> {
     const deviceId = this.getDeviceId(data.loginOption, data.dialNumber);
@@ -370,6 +393,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       );
     }
+  }
+
+  private clearStationSession(): void {
+    this.cancelAutoAvailable();
+    if (this.agentConfig) this.agentConfig.isAgentLoggedIn = false;
+    this.updateWellnessSession();
+    this.services.connectionService.stationLoggedOut();
   }
 
   private updateWellnessSession(agentSessionId?: string): void {
@@ -538,7 +568,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         this.services.rtdWebSocketManager
       );
       this.taskManager.setAnswerCallOnWebexService(this.answerCallOnWebexService);
-      this.incomingTaskListener();
 
       // Initialize API instances
       // will have future function for indivdual fetch etc so better be in an object
@@ -564,6 +593,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     // WebexPlugin exposes `trigger` at runtime, though it is missing from its TypeScript types.
     // @ts-ignore
     this.trigger(VOICE_CONNECTION_EVENTS.STATE_CHANGE, state);
+    this.requestAutoAvailable();
   };
 
   /**
@@ -714,12 +744,27 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     return true;
   }
 
+  private pauseRtd(reason?: string): void {
+    const wasStarted = this.rtdSubscriptionStarted;
+    this.rtdSubscriptionStarted = false;
+    const manager = this.services.rtdWebSocketManager;
+    manager.off('message', this.handleRTDWebsocketMessage);
+    if (wasStarted || reason) manager.close(false, reason ?? 'regionRecovery');
+    if (wasStarted) this.taskManager.clearAISummaryState();
+  }
+
+  private handleRTDWebsocketClose = (): void => {
+    this.rtdSubscriptionStarted = false;
+    this.services.rtdWebSocketManager.off('message', this.handleRTDWebsocketMessage);
+  };
+
   private initializeRTDWebSocket(): void {
     /**
      * RTD websocket currently supports realtime transcripts and suggested responses.
      * Extend this condition when additional AI RTD features are introduced.
      * Wellness break notifications also arrive on this websocket.
      */
+    if (this.rtdSubscriptionStarted) return;
     if (
       this.agentConfig.aiFeature?.realtimeTranscripts?.enable ||
       this.agentConfig.aiFeature?.suggestedResponses?.enable ||
@@ -727,6 +772,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       this.agentConfig.aiFeature?.generatedSummaries?.consultTransferSummariesEnabled === true ||
       this.agentConfig.isWellnessBreakEnabled
     ) {
+      this.rtdSubscriptionStarted = true;
       LoggerProxy.info('Connecting to RTD websocket', {
         module: CC_FILE,
         method: METHODS.CONNECT_WEBSOCKET,
@@ -745,6 +791,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           this.services.rtdWebSocketManager.on('message', this.handleRTDWebsocketMessage);
         })
         .catch((error) => {
+          this.rtdSubscriptionStarted = false;
           LoggerProxy.error(`Error connecting to RTD websocket ${error}`, {
             module: CC_FILE,
             method: METHODS.CONNECT_WEBSOCKET,
@@ -821,8 +868,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * ```
    */
   public async register(): Promise<Profile> {
-    this.wellnessRegistrationGeneration += 1;
-    this.wellbeingBreakIdleCode = undefined;
+    this.terminateRegistration();
     LoggerProxy.log('Starting CC SDK registration', {
       module: CC_FILE,
       method: METHODS.REGISTER,
@@ -859,6 +905,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         ? {...resp, agentSessionId: this.currentAgentSessionId}
         : resp;
     } catch (error) {
+      this.services.connectionService.stop();
+      this.services.webSocketManager.close(false, 'registrationFailed');
+      this.pauseRtd();
+      if (this.services.connectionService.getRecoveryState()?.status === 'recovering')
+        this.services.connectionService.handleReconnectFailed(error);
+      this.removeEventListeners();
+      this.services.connectionService.setRecoverySettings();
       this.metricsManager.trackEvent(
         METRIC_EVENT_NAMES.WEBSOCKET_REGISTER_FAILED,
         {
@@ -910,8 +963,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
    */
   public async deregister(): Promise<void> {
-    this.wellnessRegistrationGeneration += 1;
-    this.wellbeingBreakIdleCode = undefined;
+    this.terminateRegistration();
     this.updateWellnessSession();
     try {
       this.metricsManager.timeEvent([
@@ -920,14 +972,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       ]);
 
       this.taskManager.clearAISummaryState();
-      this.removeEventListeners();
 
       const {publishError: wxAppPublishError} = await this.teardownWxAppLocalState({
         clearInitFlag: true,
       });
 
       if (
-        this.agentConfig.webRtcEnabled &&
+        this.agentConfig?.webRtcEnabled &&
         this.agentConfig.loginVoiceOptions.includes(LoginOption.BROWSER)
       ) {
         if (this.$webex.internal.mercury.connected) {
@@ -943,21 +994,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         }
       }
 
-      if (!this.services.webSocketManager.isSocketClosed) {
-        this.services.webSocketManager.close(false, 'Unregistering the SDK');
-      }
-      if (this.services.rtdWebSocketManager && !this.services.rtdWebSocketManager.isSocketClosed) {
-        this.services.rtdWebSocketManager.close(false, 'Unregistering the SDK');
-      }
-
-      if (this.services.rtdWebSocketManager && !this.services.rtdWebSocketManager.isSocketClosed) {
-        this.services.rtdWebSocketManager.close(false, 'Unregistering the RTD websocket');
-      }
-
-      // Clear any cached agent configuration
-      this.wellbeingBreakIdleCode = undefined;
       this.agentConfig = null;
-      this.updateWellnessSession();
 
       if (wxAppPublishError) {
         throw wxAppPublishError;
@@ -1093,14 +1130,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     });
 
     try {
-      const data = (await this.services.webSocketManager.initWebSocket({
-        body: this.getConnectionConfig(),
-        resource: SUBSCRIBE_API,
-      })) as WelcomeEvent;
-
+      const data = (await this.services.connectionService.connect()) as WelcomeEvent;
       const agentId = data.agentId;
       const orgId = this.$webex.credentials.getOrgId();
       this.agentConfig = await this.services.config.getAgentConfig(orgId, agentId);
+      this.services.connectionService.setRecoverySettings(this.agentConfig.multiRegionSettings);
+      // Keep recovery settings private when register() returns this profile.
+      delete this.agentConfig.multiRegionSettings;
+      this.agentConfig.orgId = orgId;
+      this.taskManager.registerIncomingCallEvent();
 
       LoggerProxy.log(`Agent config is fetched successfully`, {
         module: CC_FILE,
@@ -1132,8 +1170,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       this.wellbeingBreakIdleCode = undefined;
       this.updateWellnessSession();
 
-      this.initializeRTDWebSocket();
-
       if (
         this.agentConfig.loginVoiceOptions.some((loginOption) =>
           this.isBrowserVoiceRequired(loginOption)
@@ -1161,8 +1197,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         );
       }
 
+      if (!this.services.webSocketManager.hasUsableSocket())
+        throw new Error('WebSocket disconnected during registration');
       if (this.$config && this.$config.allowAutomatedRelogin) {
-        await this.silentRelogin();
+        await this.silentRelogin('initial-login');
       } else {
         LoggerProxy.log('Skipping silent relogin: allowAutomatedRelogin is disabled', {
           module: CC_FILE,
@@ -1170,8 +1208,21 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         });
       }
 
+      this.services.connectionService.reset();
+      if (
+        this.services.connectionService.getRecoveryState()?.status === 'recovering' &&
+        !this.agentConfig?.isAgentLoggedIn
+      ) {
+        this.services.connectionService.publishRegionState({
+          status: 'stationLoginRequired',
+          reason: 'region-mismatch',
+        });
+      }
+      this.initializeRTDWebSocket();
+
       return this.agentConfig;
     } catch (error) {
+      if (error?.name === 'AbortError') throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
       this.updateWellnessSession();
       LoggerProxy.error(`Error during register: ${error}`, {
         module: CC_FILE,
@@ -1211,6 +1262,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * ```
    */
   public async stationLogin(data: AgentLogin): Promise<StationLoginResponse> {
+    const manual =
+      this.services.connectionService.getRecoveryState()?.status === 'stationLoginRequired';
     const loggerContext = {module: CC_FILE, method: METHODS.STATION_LOGIN};
 
     try {
@@ -1245,17 +1298,27 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
-      await this.initializeWebCalling(data.loginOption);
+      const dialNumber =
+        data.loginOption === LoginOption.BROWSER
+          ? this.getDeviceId(data.loginOption, data.dialNumber)
+          : data.dialNumber;
       this.updateWellnessSession(resp.data.agentSessionId);
       Object.assign(this.agentConfig, {
-        currentTeamId: resp.data.teamId,
+        currentTeamId: resp.data.teamId || this.agentConfig.currentTeamId,
+        lastStateAuxCodeId: resp.data.auxCodeId,
+        lastStateChangeTimestamp: resp.data.lastStateChangeTimestamp,
+        lastIdleCodeChangeTimestamp: resp.data.lastIdleCodeChangeTimestamp ?? undefined,
+        isAgentLoggedIn: true,
         deviceType: data.loginOption,
-        ...((data.loginOption === LoginOption.AGENT_DN ||
-          data.loginOption === LoginOption.EXTENSION) && {
-          defaultDn: data.dialNumber,
-          dn: data.dialNumber,
-        }),
+        defaultDn: dialNumber,
+        dn: dialNumber,
       });
+      if (manual && data.loginOption === LoginOption.BROWSER) {
+        this.configureStationCalling(data.loginOption);
+        this.webCallingService.ensureWebCallingLine();
+      } else {
+        await this.initializeWebCalling(data.loginOption);
+      }
       const {channelsMap, ...loginData} = resp.data;
       const response = {
         ...loginData,
@@ -1290,6 +1353,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       );
 
       await this.ensureWxAppPostStationLogin();
+      this.services.connectionService.publishRegionState({
+        status: 'ready',
+        reason: manual ? 'region-switch' : 'initial-login',
+      });
 
       return response;
     } catch (error) {
@@ -1345,6 +1412,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       });
 
       const resp = await logoutResponse;
+      if (this.agentConfig?.isAgentLoggedIn) this.clearStationSession();
 
       this.metricsManager.trackEvent(
         METRIC_EVENT_NAMES.STATION_LOGOUT_SUCCESS,
@@ -1613,6 +1681,20 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   private handleWebsocketMessage = (event: string) => {
     const eventData = JSON.parse(event);
+    if (eventData.type === SYSTEM_EVENTS.SYSTEM_REGION_SWITCH) {
+      this.services.connectionService.handleRegionSwitch(eventData);
+
+      return;
+    }
+    if (eventData.type === CC_EVENTS.AGENT_MULTI_LOGIN) this.terminateRegistration();
+    if (
+      eventData.data?.type === CC_EVENTS.AGENT_LOGOUT_SUCCESS &&
+      this.currentAgentSessionId &&
+      eventData.data.agentSessionId === this.currentAgentSessionId &&
+      eventData.data.orgId === this.agentConfig?.orgId &&
+      eventData.data.agentId === this.agentConfig?.agentId
+    )
+      this.clearStationSession();
     // Re-emit all the events related to agent except keep-alives. Only event names present in
     // the typed CC_EVENTS allow-list are emitted; unknown/server-injected types are ignored.
     if (
@@ -1683,11 +1765,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       case CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS: {
         const {channelsMap, ...loginData} = eventData.data;
         this.updateWellnessSession(loginData.agentSessionId);
-        if (
-          loginData.deviceType === LoginOption.EXTENSION ||
-          loginData.deviceType === LoginOption.AGENT_DN
-        ) {
-          this.webCallingService.setBrowserVoiceRequired(false);
+        if (!this.services.connectionService.isRecovering()) {
+          this.webCallingService.setLoginOption(loginData.deviceType as LoginOption);
+          if (
+            loginData.deviceType === LoginOption.EXTENSION ||
+            loginData.deviceType === LoginOption.AGENT_DN
+          )
+            this.webCallingService.setBrowserVoiceRequired(false);
         }
         const stationLoginData = {
           ...loginData,
@@ -1699,7 +1783,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           },
           notifsTrackingId: eventData.trackingId,
         };
-        this.webCallingService.setLoginOption(loginData.deviceType as LoginOption);
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATION_LOGIN_SUCCESS, stationLoginData);
         break;
@@ -2387,13 +2470,25 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * @private
    */
   private setupEventListeners() {
+    this.services.rtdWebSocketManager.on('socketClose', this.handleRTDWebsocketClose);
     this.services.connectionService.on('connectionLost', this.handleConnectionLost);
+    this.services.connectionService.on(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
+    this.services.connectionService.on(
+      RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED,
+      this.handleSessionRestoreRequired
+    );
+    this.services.connectionService.on(
+      RECOVERY_EVENTS.STATE_CHANGED,
+      this.handleRecoveryStateChange
+    );
+    this.incomingTaskListener();
   }
 
   private removeEventListeners(): void {
     this.taskManager.off(TASK_EVENTS.TASK_INCOMING, this.handleIncomingTask);
     this.taskManager.off(TASK_EVENTS.TASK_HYDRATE, this.handleTaskHydrate);
     this.taskManager.off(TASK_EVENTS.TASK_MULTI_LOGIN_HYDRATE, this.handleTaskMultiLoginHydrate);
+    this.taskManager.off(TASK_EVENTS.TASK_MERGED, this.handleTaskMerged);
     this.taskManager.off(
       TASK_EVENTS.TASK_CAMPAIGN_PREVIEW_RESERVATION,
       this.handleCampaignPreviewReservation
@@ -2401,8 +2496,80 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.taskManager.unregisterIncomingCallEvent();
 
     this.services.webSocketManager.off('message', this.handleWebsocketMessage);
-    this.services.rtdWebSocketManager.off('message', this.handleRTDWebsocketMessage);
+    this.services.rtdWebSocketManager.off('socketClose', this.handleRTDWebsocketClose);
     this.services.connectionService.off('connectionLost', this.handleConnectionLost);
+    this.services.connectionService.off(RECOVERY_EVENTS.STARTED, this.prepareRegionRecovery);
+    this.services.connectionService.off(
+      RECOVERY_EVENTS.SESSION_RESTORE_REQUIRED,
+      this.handleSessionRestoreRequired
+    );
+    this.services.connectionService.off(
+      RECOVERY_EVENTS.STATE_CHANGED,
+      this.handleRecoveryStateChange
+    );
+  }
+
+  private prepareRegionRecovery = (): void => {
+    this.cancelAutoAvailable();
+    this.pauseRtd();
+    this.taskManager.invalidateRegionalTasks();
+  };
+
+  private handleRecoveryStateChange = (state: RegionRecoveryState): void => {
+    // @ts-ignore
+    this.trigger(REGION_RECOVERY_EVENTS.STATE_CHANGE, state);
+  };
+
+  private handleSessionRestoreRequired = async (request: SessionRestoreRequest): Promise<void> => {
+    const connection = this.services.connectionService;
+    try {
+      const state = await this.silentRelogin('region-switch');
+      if (connection.sessionRestored(request, state)) {
+        this.initializeRTDWebSocket();
+        this.requestAutoAvailable();
+      }
+    } catch (error) {
+      connection.sessionRestoreFailed(request, error);
+    }
+  };
+
+  private cancelAutoAvailable(): void {
+    if (!this.pendingAutoAvailable) return;
+    this.pendingAutoAvailable = false;
+    const state = this.services.connectionService.getRecoveryState();
+    if (state?.status === 'ready')
+      this.services.connectionService.publishRegionState({...state, autoAvailable: 'cancelled'});
+  }
+
+  private async requestAutoAvailable(): Promise<void> {
+    const connection = this.services.connectionService;
+    const state = connection.getRecoveryState();
+    if (
+      !this.pendingAutoAvailable ||
+      state?.status !== 'ready' ||
+      (this.webCallingService.isBrowserVoiceRequired() && !this.webCallingService.isVoiceReady())
+    )
+      return;
+    this.pendingAutoAvailable = false;
+    connection.publishRegionState({...state, autoAvailable: 'requesting'});
+    const startedAt = Date.now();
+    let outcome: 'succeeded' | 'failed' = 'succeeded';
+    try {
+      const result = (await this.setAgentState({
+        state: AGENT_STATE_AVAILABLE,
+        auxCodeId: AGENT_STATE_AVAILABLE_ID,
+        lastStateChangeReason: 'agent-wss-disconnect',
+      })) as StateChangeSuccess;
+      Object.assign(this.agentConfig, {
+        lastStateAuxCodeId: AGENT_STATE_AVAILABLE_ID,
+        lastStateChangeTimestamp: result.data.lastStateChangeTimestamp,
+        lastIdleCodeChangeTimestamp: result.data.lastIdleCodeChangeTimestamp ?? undefined,
+      });
+    } catch {
+      outcome = 'failed';
+    }
+    connection.recordRecoveryDiagnostic('auto-available', outcome, 1, startedAt);
+    connection.publishRegionState({...connection.getRecoveryState(), autoAvailable: outcome});
   }
 
   /**
@@ -2426,6 +2593,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   private handleConnectionLost = async (msg: ConnectionLostDetails): Promise<void> => {
     if (msg.isConnectionLost) {
+      this.cancelAutoAvailable();
       // TODO: Emit an event saying connection is lost
       LoggerProxy.log('event=handleConnectionLost | Connection lost', {
         module: CC_FILE,
@@ -2437,89 +2605,209 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         'event=handleConnectionReconnect | Connection reconnected attempting to request silent relogin',
         {module: CC_FILE, method: METHODS.HANDLE_CONNECTION_LOST}
       );
-      if (this.$config && this.$config.allowAutomatedRelogin) {
-        await this.silentRelogin();
+      const connection = this.services.connectionService;
+      if (
+        this.$config?.allowAutomatedRelogin &&
+        this.agentConfig?.isAgentLoggedIn !== false &&
+        connection.getRecoveryState()?.status !== 'stationLoginRequired'
+      ) {
+        try {
+          await this.silentRelogin();
+          this.initializeRTDWebSocket();
+        } catch (error) {
+          const failure = normalizeRecoveryFailure(error);
+          if (
+            failure.status === 401 ||
+            failure.status === 403 ||
+            connection.getRecoveryState()?.status === 'recovering'
+          )
+            connection.handleReconnectFailed(error);
+        }
+      } else if (connection.getRecoveryState()?.status === 'recovering') {
+        connection.publishRegionState({
+          status: 'stationLoginRequired',
+          reason: this.$config?.allowAutomatedRelogin
+            ? 'session-restore-failed'
+            : 'automatic-relogin-disabled',
+        });
+        this.initializeRTDWebSocket();
       }
     }
   };
 
-  /**
-   * Handles silent relogin after registration completion
-   * @private
-   */
-  private async silentRelogin(): Promise<void> {
+  private async restoreStationSession(
+    regional: boolean
+  ): Promise<Agent.ReloginSuccess | Agent.StationLoginSuccess | undefined> {
+    const connection = this.services.connectionService;
+    const profile = this.agentConfig;
+    const canRestoreStation = Boolean(
+      profile?.isAgentLoggedIn &&
+        profile.currentTeamId &&
+        profile.deviceType &&
+        (profile.deviceType === LoginOption.BROWSER || profile.dn)
+    );
+    let stage: 'reload' | 'fallback' | 'post1035' = 'reload';
+    let reloads = 0;
+    let response: Agent.ReloginSuccess | Agent.StationLoginSuccess;
+    const manager = this.services.webSocketManager;
+    while (!regional || manager.hasUsableSocket()) {
+      const diagnosticStage = stage === 'fallback' ? 'fallback-login' : 'reload';
+      const attempt = stage === 'fallback' ? 1 : reloads + 1;
+      const startedAt = Date.now();
+      try {
+        if (stage === 'reload') reloads += 1;
+        if (stage === 'fallback') {
+          if (!canRestoreStation) break;
+          // eslint-disable-next-line no-await-in-loop -- A fallback is dispatched at most once.
+          response = await this.stationLoginInternal({
+            teamId: profile.currentTeamId,
+            loginOption: profile.deviceType,
+            dialNumber: profile.dn,
+          });
+        } else {
+          // eslint-disable-next-line no-await-in-loop -- Reloads use a bounded serial budget.
+          response = await this.services.agent.reload();
+        }
+        if (regional)
+          connection.recordRecoveryDiagnostic(diagnosticStage, 'succeeded', attempt, startedAt);
+        break;
+      } catch (error) {
+        if (regional && !manager.hasUsableSocket())
+          throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
+        const failure = normalizeRecoveryFailure(error);
+        const category = getStationRecoveryFailureCategory(failure);
+        if (!regional && stage === 'reload' && (category !== 'fallback' || !canRestoreStation))
+          throw error;
+        const retryDelay =
+          regional && stage === 'reload' && category === 'transient'
+            ? STATION_RELOAD_RETRY_DELAYS_MS[reloads - 1]
+            : undefined;
+        const retrying =
+          category !== 'auth' &&
+          (stage === 'reload' || (stage === 'fallback' && category === 'exists'));
+        if (regional)
+          connection.recordRecoveryDiagnostic(
+            diagnosticStage,
+            retrying ? 'retrying' : 'failed',
+            attempt,
+            startedAt,
+            failure
+          );
+        if (category === 'auth') throw error;
+        if (!retrying) break;
+        if (stage === 'fallback') stage = 'post1035';
+        else if (retryDelay === undefined) stage = 'fallback';
+        if (retryDelay !== undefined) {
+          // eslint-disable-next-line no-await-in-loop -- Station retries are serial.
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, retryDelay);
+          });
+        }
+      }
+    }
+    if (!response) return undefined;
+    const {data} = response;
+    this.updateWellnessSession(data.agentSessionId);
+    Object.assign(this.agentConfig, {
+      currentTeamId: data.teamId || profile.currentTeamId,
+      lastStateAuxCodeId: data.auxCodeId,
+      lastStateChangeTimestamp: data.lastStateChangeTimestamp,
+      lastIdleCodeChangeTimestamp: data.lastIdleCodeChangeTimestamp ?? undefined,
+      isAgentLoggedIn: true,
+    });
+    let loginOption = profile.deviceType;
+    let dialNumber = profile.dn;
+    if (data.type !== CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS) {
+      loginOption = data.deviceType as LoginOption;
+      dialNumber = data.dn || data.dialNumber;
+      if (!loginOption) {
+        if (data.isExtension === true) loginOption = LoginOption.EXTENSION;
+        else if (dialNumber === `${WEB_RTC_PREFIX}${data.agentId}`)
+          loginOption = LoginOption.BROWSER;
+        else if (dialNumber && data.isExtension === false) loginOption = LoginOption.AGENT_DN;
+        else loginOption = profile.deviceType;
+      }
+      if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
+    }
+    if (loginOption) {
+      if (loginOption === LoginOption.BROWSER)
+        dialNumber = this.getDeviceId(loginOption, dialNumber);
+      this.configureStationCalling(loginOption);
+      Object.assign(this.agentConfig, {
+        deviceType: loginOption,
+        defaultDn: dialNumber,
+        dn: dialNumber,
+      });
+      if (loginOption === LoginOption.BROWSER && (regional || stage !== 'reload'))
+        this.webCallingService.ensureWebCallingLine();
+      else await this.handleDeviceType(loginOption);
+    }
+    await this.ensureWxAppPostStationLogin();
+
+    return response;
+  }
+
+  /** Restores station state for registration, ordinary reconnect, or regional recovery. */
+  private async silentRelogin(
+    context: 'initial-login' | 'reconnect' | 'region-switch' = 'reconnect'
+  ): Promise<RegionRecoveryState> {
+    const regional = context === 'region-switch';
+    if (regional && !this.agentConfig?.isAgentLoggedIn)
+      return {status: 'stationLoginRequired', reason: 'region-switch'};
+    if (regional && !this.$config?.allowAutomatedRelogin)
+      return {status: 'stationLoginRequired', reason: 'automatic-relogin-disabled'};
     LoggerProxy.log('Starting silent relogin process', {
       module: CC_FILE,
       method: METHODS.SILENT_RELOGIN,
     });
 
     try {
-      const reLoginResponse = await this.services.agent.reload();
-      const {
-        agentId,
-        lastStateChangeReason,
-        deviceType,
-        dn,
-        lastStateChangeTimestamp,
-        lastIdleCodeChangeTimestamp,
-      } = reLoginResponse.data;
-      let {auxCodeId} = reLoginResponse.data;
-      this.updateWellnessSession(reLoginResponse.data.agentSessionId);
-      Object.assign(this.agentConfig, {
-        currentTeamId: reLoginResponse.data.teamId,
-        lastStateChangeTimestamp,
-        lastIdleCodeChangeTimestamp,
-      });
-      this.configureStationCalling(deviceType as LoginOption);
-      Object.assign(this.agentConfig, {
-        deviceType: deviceType as LoginOption,
-        ...((deviceType === LoginOption.AGENT_DN || deviceType === LoginOption.EXTENSION) && {
-          defaultDn: dn,
-          dn,
-        }),
-      });
-      await this.handleDeviceType(deviceType as LoginOption);
-
-      if (lastStateChangeReason === 'agent-wss-disconnect') {
-        LoggerProxy.log(
-          'event=requestAutoStateChange | Requesting state change to available on socket reconnect',
-          {module: CC_FILE, method: METHODS.SILENT_RELOGIN}
-        );
-        auxCodeId = AGENT_STATE_AVAILABLE_ID;
-        const stateChangeData: StateChange = {
-          state: AGENT_STATE_AVAILABLE,
-          auxCodeId,
-          lastStateChangeReason,
-          agentId,
+      const reLoginResponse = await this.restoreStationSession(
+        regional || this.services.connectionService.getRecoveryState()?.status === 'recovering'
+      );
+      if (!reLoginResponse) {
+        const state: RegionRecoveryState = {
+          status: 'stationLoginRequired',
+          reason: 'session-restore-failed',
         };
-        try {
-          const agentStatusResponse = (await this.setAgentState(
-            stateChangeData
-          )) as StateChangeSuccess;
-          Object.assign(this.agentConfig, {
-            lastStateChangeTimestamp: agentStatusResponse.data.lastStateChangeTimestamp,
-            lastIdleCodeChangeTimestamp: agentStatusResponse.data.lastIdleCodeChangeTimestamp,
-          });
-        } catch (error) {
-          LoggerProxy.error(
-            `event=requestAutoStateChange | Error requesting state change to available on socket reconnect: ${error}`,
-            {module: CC_FILE, method: METHODS.SILENT_RELOGIN}
-          );
-        }
-      }
-      Object.assign(this.agentConfig, {lastStateAuxCodeId: auxCodeId, isAgentLoggedIn: true});
+        if (!regional) this.services.connectionService.publishRegionState(state);
 
-      await this.ensureWxAppPostStationLogin();
+        return state;
+      }
+
+      const {data} = reLoginResponse;
+      const state: RegionRecoveryState = {
+        status: 'ready',
+        reason: context === 'initial-login' ? 'initial-login' : 'region-switch',
+      };
+
+      if (
+        data.type === CC_EVENTS.AGENT_RELOGIN_SUCCESS &&
+        data.lastStateChangeReason === 'agent-wss-disconnect'
+      ) {
+        this.pendingAutoAvailable = true;
+        state.autoAvailable =
+          this.webCallingService.isBrowserVoiceRequired() && !this.webCallingService.isVoiceReady()
+            ? 'waitingForVoice'
+            : 'requesting';
+      }
+      if (!regional) {
+        this.services.connectionService.publishRegionState(state);
+        await this.requestAutoAvailable();
+      }
 
       LoggerProxy.log(
-        `Silent relogin process completed successfully with login Option: ${reLoginResponse.data.deviceType} teamId: ${reLoginResponse.data.teamId}`,
+        `Silent relogin process completed successfully with login Option: ${this.agentConfig.deviceType} teamId: ${reLoginResponse.data.teamId}`,
         {
           module: CC_FILE,
           method: METHODS.SILENT_RELOGIN,
           trackingId: reLoginResponse.trackingId,
         }
       );
+
+      return state;
     } catch (error) {
+      if (regional) throw error;
       const {reason, error: detailedError} = getErrorDetails(
         error,
         METHODS.SILENT_RELOGIN,
@@ -2531,8 +2819,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           method: METHODS.SILENT_RELOGIN,
         });
 
-        return;
+        return {status: 'stationLoginRequired', reason: 'session-restore-failed'};
       }
+      // Keep the structured HTTP classification across the public Error translation.
+      const {status} = normalizeRecoveryFailure(error);
+      if (status !== undefined) Object.assign(detailedError, {statusCode: status});
       throw detailedError;
     }
   }
