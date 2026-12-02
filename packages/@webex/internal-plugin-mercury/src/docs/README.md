@@ -54,6 +54,8 @@ supersedes the older session-map descriptions below for connection, replacement,
   waiting callers and clear the pending entry so a later call can retry.
   The pending operation is recorded before close can emit synchronously, so an `offline`
   listener requesting shutdown joins the same operation and notification.
+  Every disconnect call cancels connection/backoff work before reusing a pending shutdown;
+  a connection started after the old socket goes offline cannot survive a later disconnect.
   Connection progress is cleared on terminal error and disconnect; stale connect finalizers cannot
   clear newer attempts. Explicit registration replacement uses a permanent close reason.
   A native network close during local teardown cannot restart that socket's registration.

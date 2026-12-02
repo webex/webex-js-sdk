@@ -261,11 +261,7 @@ const Mercury = WebexPlugin.extend({
 
   disconnect(options) {
     const socket = this.socket || this._disconnectingSocket;
-    const pending = socket && pendingDisconnects.get(this)?.get(socket);
-    if (pending?.disconnected) {
-      return pending.disconnected;
-    }
-
+    // Cancel new connection work even when reusing an earlier socket shutdown.
     const shutdown = this._disconnect(options);
     const operation = socket && pendingDisconnects.get(this)?.get(socket);
     // A synchronous close/offline listener may already have requested disconnect.

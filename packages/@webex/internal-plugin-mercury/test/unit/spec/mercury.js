@@ -673,6 +673,46 @@ describe('plugin-mercury', () => {
 
     describe('#disconnect()', () => {
       describe('overlapping disconnects', () => {
+        it('cancels a new connection while an earlier disconnect is pending', async () => {
+          await mercury.connect();
+          const {socket} = mercury;
+          const options = {code: 3050, reason: 'Test complete'};
+          const closed = new Defer();
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+          const close = sinon.stub(socket, 'close').callsFake(() => {
+            socket.emit('close', options);
+
+            return closed.promise;
+          });
+
+          try {
+            const first = mercury.disconnect(options);
+            assert.isUndefined(mercury.socket);
+            const reconnect = mercury.connect().then(
+              () => ({connected: true}),
+              (error) => ({error})
+            );
+            const second = mercury.disconnect(options);
+            await clock.tickAsync(0);
+
+            assert.notCalled(disconnected);
+            closed.resolve();
+            await Promise.all([first, second]);
+            const outcome = await reconnect;
+
+            assert.isFalse(mercury.connected);
+            assert.isFalse(mercury.connecting);
+            assert.instanceOf(outcome.error, Error);
+            assert.equal(outcome.error.message, 'Mercury Connection Aborted');
+            assert.calledOnceWithExactly(close, options);
+            assert.calledOnce(socketOpenStub);
+            assert.calledOnce(disconnected);
+          } finally {
+            close.restore();
+          }
+        });
+
         [true, false].forEach((publicFirst) => {
           it(`waits for synchronous offline-listener shutdown when the initial shutdown is ${publicFirst ? 'public' : 'transport-only'}`, async () => {
             await mercury.connect();
