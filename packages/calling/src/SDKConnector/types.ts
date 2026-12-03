@@ -112,6 +112,14 @@ export interface WebexSDK {
   request: <T>(payload: WebexRequestPayload) => Promise<T>;
   // internal plugins
   internal: {
+    dss?: {
+      registered: boolean;
+      register: () => Promise<unknown>;
+      lookup: (options: {
+        id: string;
+        shouldBatch: boolean;
+      }) => Promise<{displayName?: string} | null>;
+    };
     mercury: {
       on: Listener;
       off: ListenerOff;
