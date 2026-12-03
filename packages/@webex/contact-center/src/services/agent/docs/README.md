@@ -178,6 +178,7 @@ await cc.stationLogout({
 - `auxCodeId` (string): Auxiliary code ID
 - `lastStateChangeReason` (string, optional): Reason for change
 - `agentId` (string, optional): Agent ID (defaults to current agent)
+- `channelTypes` (`ChannelType[]`, optional): V2 channels to change; omitted targets all channels with capacity. An empty array is rejected.
 
 **Returns**: `Promise<SetStateResponse>`
 
@@ -244,15 +245,15 @@ Events (`AGENT_EVENTS`) that ContactCenter emits:
 
 | Event | Type | Description |
 |-------|------|-------------|
-| `agent:stationLoginSuccess` | `StationLoginSuccessResponse` | Login succeeded |
+| `agent:stationLoginSuccess` | `StationLoginSuccessResponse` | Login succeeded. V2 sessions add optional `channelStates`. |
 | `agent:stationLoginFailed` | Failure notification data | Login failed |
 | `agent:logoutSuccess` | `LogoutSuccess` | Logout succeeded |
 | `agent:logoutFailed` | Failure notification data | Logout failed |
-| `agent:stateChange` | `StateChangeSuccess` | State changed (any source) |
+| `agent:stateChange` | `StateChangeSuccess` | State changed (any source). V2 sessions add optional `channelType` (primary channel), `changedChannels`, `channelStates`, and `isClientInitiated`; one event per `data.trackingId` (see V2 batching rules). |
 | `agent:stateChangeSuccess` | `StateChangeSuccess` | State change succeeded |
-| `agent:stateChangeFailed` | Failure notification data | State change failed |
+| `agent:stateChangeFailed` | Failure notification data | State change failed. V2 sessions add `channelType`. |
 | `agent:multiLogin` | Object | Multi-login detected |
-| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId` in place of `channelsMap` | Silent relogin succeeded |
+| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId` in place of `channelsMap` | Silent relogin succeeded. V2 sessions add optional `channelStates`. |
 | `agent:dnRegistered` | Object | DN registration complete |
 
 ```typescript
@@ -300,7 +301,7 @@ Preconditions for the wrappers:
 
 | ID | WHAT | WHY | Source Evidence | Test / Example Evidence | Assumptions / Gaps | Confidence |
 |---|---|---|---|---|---|---|
-| AGENT-R-001 | routingAgent station login/logout must use the documented WCC endpoints (`POST /v1/agents/login`, `POST /v1/agents/logout`) and settle on their nested `CC_EVENTS` success/failure notifications. | The backend operation is asynchronous and HTTP acknowledgement is not final agent state. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The factory test asserts delegation to `req` only; endpoint and bind values are not asserted. | PRESENT |
+| AGENT-R-001 | routingAgent station login/logout must use the documented WCC endpoints and settle on their nested `CC_EVENTS` success/failure notifications. V1 requests use `POST /v1/agents/login` and `POST /v1/agents/logout`. V2 requests add `stationLoginV2` (`POST /v2/agents/login`), `logoutV2` (`POST /v2/agents/logout`), `stateChangeV2` (`PUT /v2/agents/session/state` with wire field `channelType[]`, `state`, `auxCodeId`, `reason`, `agentId`), and `reloadV2` (`POST /v2/agents/reload`, settling on `AgentReloginSuccess` or `AgentChannelReloginSuccess`). V2 state-change routing matches the requested agent and explicitly client-initiated success notification; ContactCenter correlates all targeted channel updates and failures by request tracking ID. | The backend operation is asynchronous and HTTP acknowledgement is not final agent state. Applications use `channelTypes` on the public `StateChange`; the SDK maps it to the V2 wire field. | `src/services/agent/index.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The factory test asserts delegation to `req` only; endpoint and bind values are not asserted. Notifications without the client marker or request ID cannot complete a V2 state change. | PRESENT |
 | AGENT-R-002 | State change must use PUT `/v1/agents/session/state` and preserve typed success/failure binds. | Agent availability drives routing eligibility and must not be inferred from request acknowledgement. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The PUT method and binds are not asserted by a unit test. | PRESENT |
 | AGENT-R-003 | Buddy-agent lookup must preserve its typed request and correlated response contract. | Consult/transfer selection depends on backend-filtered availability. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The `POST /v1/agents/buddyList` endpoint is not asserted by a unit test. | PRESENT |
 | AGENT-R-004 | The agent factory exposes `reload`, while ContactCenter alone decides when automated relogin is permitted. | Transport recovery lacks the profile/policy context required to mutate an agent session safely. | `src/cc.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
@@ -594,6 +595,7 @@ For example, station login defines the real outer and nested event binds shown i
 | `PUT /v1/agents/session/state` with `StateChange` | v1 path | `stateChange` | WCC API gateway | Completes on outer `AgentStateChange` with nested `AgentStateChangeSuccess` or `AgentStateChangeFailed` |
 | `POST /v1/agents/buddyList` with `BuddyAgents` | v1 path | `buddyAgents` | WCC API gateway | Completes on outer and nested `BuddyAgents`, or nested `BuddyAgentsRetrieveFailed` |
 | `POST /v1/agents/reload` with an empty body | v1 path | `reload` | WCC API gateway | Completes on outer and nested `AgentReloginSuccess` or `AgentReloginFailed` |
+| `POST /v2/agents/login`, `POST /v2/agents/logout`, `PUT /v2/agents/session/state` with `ChannelStateChangeRequest`, `POST /v2/agents/reload` | v2 path | `stationLoginV2`, `logoutV2`, `stateChangeV2`, `reloadV2` | WCC API gateway | Login and logout reuse the V1 notifications; state change completes on outer `AgentChannelStateChange` (or `AgentRequestEvent` / `RoutingMessage`) with nested `AgentChannelStateChanged` or `AgentChannelStateChangeFailed`, one notification per channel sharing `data.trackingId`; reload completes on `AgentReloginSuccess` or `AgentChannelReloginSuccess` |
 
 Each agent method defines a `routing.req` (or, for `reload`, `routing.reqEmpty`) callback returning `url`,
 `host: WCC_API_GATEWAY`, `data: p.data`, an `err` transformer, an optional `method`, `notifSuccess` with
@@ -661,7 +663,7 @@ Use `test/unit/spec/services/agent/index.ts` for the factory and `test/unit/spec
 
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
 | ------------------------ | ---------- | ----------------- | ----------------------------- | --- |
-| `AGENT-R-001` | Unit | `test/unit/spec/services/agent/index.ts` logout and stationLogin cases; `test/unit/spec/cc.ts` stationLogin and stationLogout success | `test/unit/spec/cc.ts` stationLogin and stationLogout error cases | Endpoints and binds not asserted |
+| `AGENT-R-001` | Unit | `test/unit/spec/services/agent/index.ts` logout and stationLogin cases (V1 and V2 requests and binds); `test/unit/spec/cc.ts` stationLogin and stationLogout success | `test/unit/spec/cc.ts` stationLogin and stationLogout error cases | Endpoints and binds not asserted; live V2 tenant behavior |
 | `AGENT-R-002` | Unit | `test/unit/spec/services/agent/index.ts` stateChange case; `test/unit/spec/cc.ts` setAgentStatus success | `test/unit/spec/cc.ts` setAgentStatus error case | PUT method and binds not asserted |
 | `AGENT-R-003`, `AGENT-R-009` | Unit | `test/unit/spec/cc.ts` getBuddyAgents success, Transfer, and Consult cases | `test/unit/spec/cc.ts` getBuddyAgents error case | Endpoint not asserted |
 | `AGENT-R-004`, `INV-003` | Unit | `test/unit/spec/cc.ts` silentRelogin cases | `test/unit/spec/cc.ts` AGENT_NOT_FOUND and relogin error cases; register with relogin disabled | None |
@@ -670,4 +672,5 @@ Use `test/unit/spec/services/agent/index.ts` for the factory and `test/unit/spec
 | `AGENT-R-007` | Unit | `test/unit/spec/services/core/Utils.ts` isValidDialNumber and getStationLoginErrorData cases | none found | No wrapper-level AGENT_DN rejection case |
 | `AGENT-R-008` | Unit | `test/unit/spec/cc.ts` setAgentStatus Idle and non-browser cases | `test/unit/spec/cc.ts` browser-voice rejection case | None |
 | `AGENT-R-010`, `INV-002` | Unit | `test/unit/spec/cc.ts` stationLogin and handleWebsocketMessage events mapped-payload cases | none found | None |
+
 | `INV-001` | None | none found | none found | No test asserts the agent bind values |

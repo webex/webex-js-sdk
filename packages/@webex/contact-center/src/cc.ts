@@ -45,13 +45,46 @@ import {
   METHODS,
   WELLNESS_BREAK_HANDLER,
   DEFAULT_VOICE_CONNECTION_STATE,
+  WSS_DISCONNECT_REASON,
+  CHANNEL_STATE_CHANGE_SUPERSEDED,
 } from './constants';
 import {AGENT_STATE_AVAILABLE, AGENT_STATE_AVAILABLE_ID} from './services/config/constants';
 import {AGENT, RTD_SUBSCRIBE_API, SUBSCRIBE_API, WEB_RTC_PREFIX} from './services/constants';
 import Services from './services';
 import WebexRequest from './services/core/WebexRequest';
 import LoggerProxy from './logger-proxy';
-import {StateChange, Logout, StateChangeSuccess, AGENT_EVENTS} from './services/agent/types';
+import {
+  StateChange,
+  Logout,
+  StateChangeSuccess,
+  AGENT_EVENTS,
+  ChannelType,
+  ChannelStates,
+  ChannelStateChangeSuccess,
+  ReloginSuccess,
+  ChannelStateChangeRequest,
+  ChannelBatch,
+  PendingChannelStateChange,
+} from './services/agent/types';
+import {
+  addToChannelBatch,
+  buildChannelStateChange,
+  correlateChannelNotification,
+  getChannelBatchDelay,
+  getChannelNotificationKey,
+  getDisconnectedChannels,
+  getTargetChannels,
+  isChannelBatchComplete,
+  isChannelRequestComplete,
+  isChannelRequestFailure,
+  isCurrentAgentSession,
+  isTrackingId,
+  seedChannelStates,
+  shouldEmitChannelBatchFirst,
+  withPrimaryChannelState,
+} from './services/agent/Utils';
+import {AGENT_CHANNEL_EVENTS, TIMEOUT_REQ} from './services/core/constants';
+import * as Err from './services/core/Err';
 import {
   getErrorDetails,
   isRecord,
@@ -316,6 +349,32 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * @private
    */
   private metricsManager: MetricsManager;
+
+  /**
+   * V2 sessions: state of every channel with capacity, emitted as `channelStates`.
+   * @private
+   */
+  private channelStates: ChannelStates = {};
+
+  /**
+   * V2 sessions: the `setAgentState` request waiting for its remaining channel notifications.
+   * @private
+   */
+  private pendingChannelStateChange?: PendingChannelStateChange;
+
+  /**
+   * V2 sessions: open notification batches keyed by `data.trackingId`, in first-arrival order.
+   * Each batch is emitted as one `agent:stateChange`, matching the single V1 event per request.
+   * @private
+   */
+  private channelBatches = new Map<string, ChannelBatch>();
+
+  /**
+   * V2 sessions: dedupe key of the last emitted notification per channel, so a redelivery that
+   * arrives after its batch was emitted is still dropped.
+   * @private
+   */
+  private lastChannelNotificationKey = new Map<ChannelType, string>();
 
   /** Current login/relogin session used for agent-scoped wellness validation. */
   private currentAgentSessionId?: string;
@@ -825,6 +884,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
    */
   public async deregister(): Promise<void> {
+    this.resetChannelBatches();
+    this.channelStates = {};
     this.wellnessRegistrationGeneration += 1;
     this.wellbeingBreakIdleCode = undefined;
     this.updateWellnessSession();
@@ -1207,6 +1268,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
       const deviceId = this.getDeviceId(data.loginOption, data.dialNumber);
       const loginResponse = await this.services.agent.stationLogin({
+        useV2: this.agentConfig?.manageChannelAvailability,
         data: {
           // BROWSER DN must be webrtc-{agentId} so VPOP/RTMS do not treat a bare UUID as PSTN.
           dialNumber: data.loginOption === LoginOption.BROWSER ? deviceId : data.dialNumber,
@@ -1245,6 +1307,14 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       const {channelsMap, ...loginData} = resp.data;
       this.updateWellnessSession(resp.data.agentSessionId);
       this.agentConfig.currentTeamId = resp.data.teamId;
+      const seeded = seedChannelStates(
+        channelsMap,
+        loginData.subStatus,
+        loginData.auxCodeId,
+        this.agentConfig?.manageChannelAvailability
+      );
+      this.resetChannelBatches();
+      this.channelStates = seeded.channelStates;
       const response = {
         ...loginData,
         mmProfile: {
@@ -1254,6 +1324,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           telephony: channelsMap.telephony?.length,
         },
         notifsTrackingId: resp.trackingId,
+        ...seeded.payload,
       };
 
       if (this.agentConfig) {
@@ -1340,6 +1411,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       ]);
       const logoutResponse = this.services.agent.logout({
         data,
+        useV2: this.agentConfig?.manageChannelAvailability,
       });
 
       const resp = await logoutResponse;
@@ -1359,6 +1431,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
       await this.teardownWxAppLocalState();
       this.updateWellnessSession();
+      this.resetChannelBatches();
+      this.channelStates = {};
 
       LoggerProxy.log(`Agent station logout completed successfully`, {
         module: CC_FILE,
@@ -1451,8 +1525,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_SUCCESS,
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_FAILED,
       ]);
+      // V2 sessions target channels; omitting channelType targets every channel with capacity.
+      const channelType = this.agentConfig?.manageChannelAvailability
+        ? getTargetChannels(this.channelStates, data.channelType)
+        : undefined;
       if (
         data.state === AGENT_STATE_AVAILABLE &&
+        (!channelType || channelType.includes('telephony')) &&
         this.webCallingService?.isBrowserVoiceRequired() &&
         !this.webCallingService.isVoiceReady()
       ) {
@@ -1465,9 +1544,18 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         };
         throw error;
       }
-      const agentStatusResponse = await this.services.agent.stateChange({
-        data: {...data, agentId: data.agentId || this.agentConfig.agentId},
-      });
+      const {channelType: ignoredChannelType, ...v1Data} = data;
+      const agentStatusResponse = channelType
+        ? await this.changeChannelState({
+            channelType,
+            state: data.state,
+            auxCodeId: data.auxCodeId,
+            reason: data.lastStateChangeReason,
+            agentId: data.agentId || this.agentConfig.agentId,
+          })
+        : await this.services.agent.stateChange({
+            data: {...v1Data, agentId: data.agentId || this.agentConfig.agentId},
+          });
 
       this.metricsManager.trackEvent(
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_SUCCESS,
@@ -1603,6 +1691,24 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   }
 
   /**
+   * Returns a snapshot of the current per-channel agent state map.
+   * In V1 sessions (or before login), this returns an empty object.
+   * In V2 sessions, it contains the state of every channel with capacity.
+   * @returns Current channel states, keyed by channel type
+   * @public
+   * @example
+   * ```typescript
+   * const states = cc.getChannelStates();
+   * if (states.telephony) {
+   *   console.log(`Telephony: ${states.telephony.agentState}`);
+   * }
+   * ```
+   */
+  public getChannelStates(): ChannelStates {
+    return {...this.channelStates};
+  }
+
+  /**
    * Processes incoming websocket messages and emits corresponding events
    * Handles various event types including agent state changes, login events,
    * and other agent-related notifications
@@ -1661,6 +1767,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             eventData.data.agentSessionId === this.currentAgentSessionId)
         ) {
           this.updateWellnessSession();
+          this.resetChannelBatches();
+          this.channelStates = {};
         }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_MULTI_LOGIN, eventData.data);
@@ -1687,6 +1795,14 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         ) {
           this.webCallingService.setBrowserVoiceRequired(false);
         }
+        const loginSeeded = seedChannelStates(
+          channelsMap,
+          loginData.subStatus,
+          loginData.auxCodeId,
+          this.agentConfig?.manageChannelAvailability
+        );
+        this.resetChannelBatches();
+        this.channelStates = loginSeeded.channelStates;
         const stationLoginData = {
           ...loginData,
           mmProfile: {
@@ -1696,17 +1812,28 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             telephony: channelsMap.telephony?.length,
           },
           notifsTrackingId: eventData.trackingId,
+          ...loginSeeded.payload,
         };
         this.webCallingService.setLoginOption(loginData.deviceType as LoginOption);
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATION_LOGIN_SUCCESS, stationLoginData);
         break;
       }
-      case CC_EVENTS.AGENT_RELOGIN_SUCCESS: {
-        const {channelsMap, ...loginData} = eventData.data;
+      case CC_EVENTS.AGENT_RELOGIN_SUCCESS:
+      case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS: {
+        const {channelsMap, agentChannelStateDetailMap, ...loginData} = eventData.data;
         this.updateWellnessSession(loginData.agentSessionId);
+        if (agentChannelStateDetailMap) {
+          this.resetChannelBatches();
+          this.channelStates = {...agentChannelStateDetailMap};
+        }
         const stationReLoginData = {
-          ...loginData,
+          ...(agentChannelStateDetailMap
+            ? withPrimaryChannelState(loginData, this.channelStates)
+            : loginData),
+          ...(agentChannelStateDetailMap
+            ? {type: CC_EVENTS.AGENT_RELOGIN_SUCCESS, channelStates: {...this.channelStates}}
+            : {}),
           mmProfile: {
             chat: channelsMap.chat?.length,
             email: channelsMap.email?.length,
@@ -1727,6 +1854,40 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED, eventData.data);
         break;
+      case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGED:
+        this.handleChannelStateChanged(eventData);
+        break;
+      case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE_FAILED: {
+        // A late failure of an ended session must not reject a request of the new one.
+        if (!isCurrentAgentSession(eventData.data.agentSessionId, this.currentAgentSessionId)) {
+          break;
+        }
+        // Capture the failing request before any emit: the batch flush below emits
+        // agent:stateChange and the failure emits agent:stateChangeFailed, both synchronously,
+        // so a listener may call setAgentState() and install a new pending request that this
+        // failure must not reject. Settling a request the flush already settled is a no-op.
+        const failedPending = this.pendingChannelStateChange;
+        // Emit the request's successful channels before its failure.
+        const failedTrackingId = isTrackingId(eventData.data.trackingId)
+          ? eventData.data.trackingId
+          : failedPending?.trackingId;
+        if (failedTrackingId) {
+          this.flushChannelBatch(failedTrackingId);
+        }
+        // Settle before emitting the failure, as the success path (emitChannelStateBatch) does.
+        if (isChannelRequestFailure(failedPending, eventData.data.trackingId)) {
+          this.settleChannelStateChange(
+            failedPending,
+            new Err.Details('Service.aqm.agent.stateChange', eventData)
+          );
+        }
+        // @ts-ignore
+        this.emit(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED, {
+          ...eventData.data,
+          type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED,
+        });
+        break;
+      }
       case CC_EVENTS.AGENT_STATION_LOGIN_FAILED:
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATION_LOGIN_FAILED, eventData.data);
@@ -1737,6 +1898,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           eventData.data.agentSessionId === this.currentAgentSessionId
         ) {
           this.updateWellnessSession();
+          this.resetChannelBatches();
+          this.channelStates = {};
         }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_LOGOUT_SUCCESS, eventData.data);
@@ -2427,6 +2590,227 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   }
 
   /**
+   * V2: sends a state change and resolves once every targeted channel has reported.
+   * The backend sends one `AgentChannelStateChanged` per channel, all sharing the request's
+   * `trackingId`; resolving on the last one means a trailing notification can never settle
+   * the caller's next request. A request still pending when a new one starts is rejected.
+   * @private
+   */
+  private async changeChannelState(data: ChannelStateChangeRequest): Promise<StateChangeSuccess> {
+    const superseded = this.pendingChannelStateChange;
+    if (superseded) {
+      this.settleChannelStateChange(
+        superseded,
+        new Err.Details('Service.aqm.agent.stateChange', {
+          data: {reason: CHANNEL_STATE_CHANGE_SUPERSEDED},
+        } as Failure)
+      );
+    }
+    let pending: PendingChannelStateChange;
+    const completion = new Promise<StateChangeSuccess>((resolve, reject) => {
+      pending = {
+        remaining: new Set(data.channelType),
+        resolve,
+        reject,
+        timer: setTimeout(
+          () =>
+            this.settleChannelStateChange(
+              pending,
+              new Err.Details('Service.aqm.reqs.TimeoutEvent', {key: 'stateChangeV2'})
+            ),
+          TIMEOUT_REQ
+        ),
+      };
+      this.pendingChannelStateChange = pending;
+    });
+    // A failed request rejects through the AQM promise below; this one is then never awaited.
+    completion.catch(() => undefined);
+    try {
+      await this.services.agent.stateChangeV2({data});
+    } catch (error) {
+      clearTimeout(pending.timer);
+      if (this.pendingChannelStateChange === pending) {
+        this.pendingChannelStateChange = undefined;
+      }
+      throw error;
+    }
+
+    return completion;
+  }
+
+  /**
+   * V2: settles one `setAgentState` request with a result or an error. Only that request is
+   * touched, so a stale timer or a late notification can never settle a newer request.
+   * @private
+   */
+  private settleChannelStateChange(
+    pending: PendingChannelStateChange | undefined,
+    error: Error | null,
+    response?: StateChangeSuccess
+  ): void {
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    if (this.pendingChannelStateChange === pending) {
+      this.pendingChannelStateChange = undefined;
+    }
+    if (error) {
+      pending.reject(error);
+    } else {
+      pending.resolve(response);
+    }
+  }
+
+  /**
+   * V2: handles one channel notification. Updates the channel map at once and hands the
+   * notification to its trackingId batch, emitted later as one `agent:stateChange`.
+   * @private
+   */
+  private handleChannelStateChanged(eventData: ChannelStateChangeSuccess): void {
+    const {data} = eventData;
+    // Supervisor sessions also receive other agents' channel notifications, and an ended
+    // session of this agent may still deliver late ones.
+    if (
+      data.agentId !== this.agentConfig?.agentId ||
+      !isCurrentAgentSession(data.agentSessionId, this.currentAgentSessionId)
+    ) {
+      return;
+    }
+    this.channelStates = {
+      ...this.channelStates,
+      [data.channelType]: data.agentChannelStateDetail,
+    };
+    const {trackingId, channelType} = data;
+    if (!isTrackingId(trackingId)) {
+      LoggerProxy.warn(
+        `Channel state notification without trackingId for ${channelType}; emitting it alone`,
+        {module: CC_FILE, method: METHODS.HANDLE_WEBSOCKET_MESSAGE}
+      );
+      this.flushChannelBatchesFor(channelType);
+      this.emitChannelStateBatch([eventData]);
+
+      return;
+    }
+
+    const key = getChannelNotificationKey(eventData);
+    const open = this.channelBatches.get(trackingId);
+    if (open?.keys.has(key) || this.lastChannelNotificationKey.get(channelType) === key) {
+      return; // Redelivery of a notification already batched or emitted.
+    }
+
+    // Capture ownership before any flush: flushChannelBatch → emitChannelStateBatch →
+    // emit(agent:stateChange) is synchronous, so a listener can call setAgentState()
+    // and replace pendingChannelStateChange before correlateChannelNotification runs.
+    // Using the captured reference ensures this notification cannot lock or drain a
+    // request that did not exist when it arrived.
+    const owningPending = this.pendingChannelStateChange;
+    const now = Date.now();
+    if (open && shouldEmitChannelBatchFirst(open, channelType, now)) {
+      this.flushChannelBatch(trackingId);
+    }
+    // Keep per-channel order: another batch holding this channel is emitted first.
+    this.flushChannelBatchesFor(channelType, trackingId);
+    correlateChannelNotification(owningPending, data);
+
+    // Re-read: a listener of an emit above may have re-entered this handler.
+    this.channelBatches.set(
+      trackingId,
+      addToChannelBatch(this.channelBatches.get(trackingId), eventData, key, now)
+    );
+    this.scheduleChannelBatch(trackingId);
+  }
+
+  /**
+   * V2: emits a batch once complete, otherwise (re)arms its timer (rules in
+   * `isChannelBatchComplete` and `getChannelBatchDelay`).
+   * @private
+   */
+  private scheduleChannelBatch(trackingId: string): void {
+    const batch = this.channelBatches.get(trackingId);
+    if (!batch) {
+      return;
+    }
+    const pending = this.pendingChannelStateChange;
+    const isOwnRequest = pending?.trackingId === trackingId;
+    if (isChannelBatchComplete(batch, isOwnRequest, pending, this.channelStates)) {
+      this.flushChannelBatch(trackingId);
+
+      return;
+    }
+    clearTimeout(batch.timer);
+    batch.timer = setTimeout(
+      () => this.flushChannelBatch(trackingId),
+      getChannelBatchDelay(batch, isOwnRequest, Date.now())
+    );
+  }
+
+  /**
+   * V2: emits the open batch of a trackingId, if any. Idempotent. The batch is detached before
+   * the emit so listeners may re-enter.
+   * @private
+   */
+  private flushChannelBatch(trackingId: string): void {
+    const batch = this.channelBatches.get(trackingId);
+    if (!batch) {
+      return;
+    }
+    clearTimeout(batch.timer);
+    this.channelBatches.delete(trackingId);
+    this.emitChannelStateBatch(batch.events, trackingId);
+  }
+
+  /**
+   * V2: emits every open batch, other than `exceptTrackingId`, that holds this channel.
+   * @private
+   */
+  private flushChannelBatchesFor(channelType: ChannelType, exceptTrackingId?: string): void {
+    [...this.channelBatches.entries()]
+      .filter(([id, batch]) => id !== exceptTrackingId && batch.channels.has(channelType))
+      .forEach(([id]) => this.flushChannelBatch(id));
+  }
+
+  /**
+   * V2: emits every open batch in first-arrival order and forgets the dedupe history. Runs
+   * before the channel map is reset, so no notification is lost and no timer is left.
+   * @private
+   */
+  private resetChannelBatches(): void {
+    [...this.channelBatches.keys()].forEach((trackingId) => this.flushChannelBatch(trackingId));
+    this.lastChannelNotificationKey.clear();
+  }
+
+  /**
+   * V2: emits one batch as a single `agent:stateChange` (payload from
+   * `buildChannelStateChange`). The pending request is settled before the emit, so a listener
+   * that starts a new request cannot be confused with it.
+   * @private
+   */
+  private emitChannelStateBatch(events: ChannelStateChangeSuccess[], trackingId?: string): void {
+    events.forEach((event) => {
+      if (trackingId) {
+        this.lastChannelNotificationKey.set(
+          event.data.channelType,
+          getChannelNotificationKey(event)
+        );
+      } else {
+        this.lastChannelNotificationKey.delete(event.data.channelType);
+      }
+    });
+    const {primary, stateChange} = buildChannelStateChange(events, this.channelStates);
+    const pending = this.pendingChannelStateChange;
+    if (isChannelRequestComplete(pending, trackingId)) {
+      this.settleChannelStateChange(pending, null, {
+        ...primary,
+        type: CC_EVENTS.AGENT_STATE_CHANGE,
+        data: stateChange,
+      } as StateChangeSuccess);
+    }
+    // @ts-ignore
+    this.emit(AGENT_EVENTS.AGENT_STATE_CHANGE, stateChange);
+  }
+
+  /**
    * Handles silent relogin after registration completion
    * @private
    */
@@ -2437,9 +2821,18 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     });
 
     try {
-      const reLoginResponse = await this.services.agent.reload();
+      const reLoginResponse = await this.services.agent.reload({
+        useV2: this.agentConfig?.manageChannelAvailability,
+      });
       this.updateWellnessSession(reLoginResponse.data.agentSessionId);
 
+      // V2 reload omits the top-level state; it is taken from the primary channel.
+      const reLoginData = this.agentConfig?.manageChannelAvailability
+        ? withPrimaryChannelState(
+            reLoginResponse.data as ReloginSuccess['data'],
+            this.channelStates
+          )
+        : (reLoginResponse.data as ReloginSuccess['data']);
       const {
         agentId,
         lastStateChangeReason,
@@ -2447,14 +2840,27 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         dn,
         lastStateChangeTimestamp,
         lastIdleCodeChangeTimestamp,
-      } = reLoginResponse.data;
-      let {auxCodeId} = reLoginResponse.data;
+      } = reLoginData;
+      let {auxCodeId} = reLoginData;
       this.agentConfig.lastStateChangeTimestamp = lastStateChangeTimestamp;
       this.agentConfig.lastIdleCodeChangeTimestamp = lastIdleCodeChangeTimestamp;
       this.agentConfig.currentTeamId = reLoginResponse.data.teamId;
       await this.handleDeviceType(deviceType as LoginOption, dn);
 
-      if (lastStateChangeReason === 'agent-wss-disconnect') {
+      // V2: channels the backend idled on socket loss are set back to Available.
+      // Computed after handleDeviceType: browser-line registration is async and
+      // channel notifications can arrive during the await, updating channelStates
+      // (e.g. a supervisor forcing Idle). Using the post-await snapshot avoids
+      // sending a stale Available recovery for channels that were already updated.
+      const disconnectedChannels = getDisconnectedChannels(this.channelStates);
+
+      // V2 decides from the post-await channel map only: its top-level lastStateChangeReason
+      // was derived from the pre-await map, so it may still say disconnected for channels a
+      // notification has since changed, and an untargeted request would hit every channel.
+      const shouldRecover = this.agentConfig?.manageChannelAvailability
+        ? disconnectedChannels.length > 0
+        : lastStateChangeReason === WSS_DISCONNECT_REASON;
+      if (shouldRecover) {
         LoggerProxy.log(
           'event=requestAutoStateChange | Requesting state change to available on socket reconnect',
           {module: CC_FILE, method: METHODS.SILENT_RELOGIN}
@@ -2463,8 +2869,9 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         const stateChangeData: StateChange = {
           state: AGENT_STATE_AVAILABLE,
           auxCodeId,
-          lastStateChangeReason,
+          lastStateChangeReason: WSS_DISCONNECT_REASON,
           agentId,
+          ...(disconnectedChannels.length > 0 ? {channelType: disconnectedChannels} : {}),
         };
         try {
           const agentStatusResponse = (await this.setAgentState(

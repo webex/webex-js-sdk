@@ -1,6 +1,45 @@
 import {Msg} from '../core/GlobalTypes';
 
 /**
+ * Channel types supported by V2 (granular) agent state
+ * @public
+ */
+export type ChannelType = 'telephony' | 'chat' | 'email' | 'social';
+
+/**
+ * State of one channel in a V2 (granular) agent state session, as sent by the backend
+ * @public
+ */
+export type AgentChannelTypeStates = {
+  /** Current state of the agent on this channel (e.g. 'Available', 'Idle', 'Engaged') */
+  agentState: string;
+  /** True when an Idle change is queued until the channel's current work ends */
+  pendingIdle: boolean;
+  /** Auxiliary code ID of the current (or pending) state; empty for Available */
+  auxCodeId?: string;
+  /** Number of available slots on this channel */
+  availableChannelCount?: number;
+  /** Total slots configured for this channel */
+  totalChannelCount?: number;
+  /** Number of manually assigned slots */
+  manuallyAssignedChannelCount?: number;
+  /** Total number of manually assigned slots */
+  totalManuallyAssignedChannelCount?: number;
+  /** Reason for the last state change (e.g. 'agent-wss-disconnect') */
+  stateChangeReason?: string;
+  /** Timestamp of the last state change */
+  stateChangeTimestamp?: number;
+  /** Timestamp of the last idle code change */
+  lastIdleCodeChangeTimestamp?: number;
+};
+
+/**
+ * State of every channel with capacity in a V2 session, keyed by channel type
+ * @public
+ */
+export type ChannelStates = Partial<Record<ChannelType, AgentChannelTypeStates>>;
+
+/**
  * Response type received when an agent successfully logs out from the system
  * @public
  * @remarks
@@ -88,6 +127,8 @@ export type ReloginSuccess = Msg<{
   isEmergencyModalAlreadyDisplayed?: boolean;
   /** Type identifier for relogin success event */
   type: 'AgentReloginSuccess';
+  /** V2 sessions only: state of every channel with capacity */
+  channelStates?: ChannelStates;
 }>;
 
 /**
@@ -128,6 +169,20 @@ export type StateChangeSuccess = Msg<{
   changedByName: string | null;
   /** Reason for the state change */
   lastStateChangeReason: string;
+  /**
+   * V2 sessions only: the primary channel of this change (the first of telephony, chat, email,
+   * social among `changedChannels`); the V1 fields above describe this channel
+   */
+  channelType?: ChannelType;
+  /**
+   * V2 sessions only: every channel that reported in this change, in arrival order. One request
+   * that changes several channels produces a single event listing all of them.
+   */
+  changedChannels?: ChannelType[];
+  /** V2 sessions only: state of every channel after this change */
+  channelStates?: ChannelStates;
+  /** V2 sessions only: false when the change came from the system or a supervisor */
+  isClientInitiated?: boolean;
 }>;
 
 /**
@@ -235,6 +290,8 @@ export type StationLoginSuccessResponse = {
   type: 'AgentStationLoginSuccess';
   /** Tracking ID for notifications */
   notifsTrackingId: string;
+  /** V2 sessions only: initial state of every channel with capacity */
+  channelStates?: ChannelStates;
 };
 
 /**
@@ -287,6 +344,11 @@ export type StateChange = {
   lastStateChangeReason?: string;
   /** ID of the agent whose state is being changed */
   agentId?: string;
+  /**
+   * V2 sessions only: channels to change. Omit to change every channel with capacity.
+   * Ignored in V1 sessions.
+   */
+  channelType?: ChannelType[];
 };
 
 /**
@@ -438,3 +500,87 @@ export enum AGENT_EVENTS {
   /** Emitted when agent state change attempt fails */
   AGENT_STATE_CHANGE_FAILED = 'agent:stateChangeFailed',
 }
+
+/**
+ * V2 state change request body
+ * @ignore
+ */
+export type ChannelStateChangeRequest = {
+  channelType: ChannelType[];
+  state: AgentState;
+  auxCodeId: string;
+  reason?: string;
+  agentId?: string;
+};
+
+/**
+ * V2 notification for one channel's state change. All channel notifications of one
+ * request share `trackingId`.
+ * @ignore
+ */
+export type ChannelStateChangeSuccess = Msg<
+  Omit<
+    StateChangeSuccess['data'],
+    | 'type'
+    | 'auxCodeId'
+    | 'lastStateChangeTimestamp'
+    | 'lastIdleCodeChangeTimestamp'
+    | 'lastStateChangeReason'
+    | 'channelStates'
+    | 'changedChannels'
+  > & {
+    type: 'AgentChannelStateChanged';
+    channelType: ChannelType;
+    agentChannelStateDetail: AgentChannelTypeStates;
+  }
+>;
+
+/**
+ * V2 relogin notification (reload of a V2 session)
+ * @ignore
+ */
+export type ChannelReloginSuccess = Msg<
+  Omit<
+    ReloginSuccess['data'],
+    'type' | 'auxCodeId' | 'subStatus' | 'lastStateChangeTimestamp' | 'lastIdleCodeChangeTimestamp'
+  > &
+    Partial<
+      Pick<
+        ReloginSuccess['data'],
+        'auxCodeId' | 'subStatus' | 'lastStateChangeTimestamp' | 'lastIdleCodeChangeTimestamp'
+      >
+    > & {
+      type: 'AgentChannelReloginSuccess';
+      agentChannelStateDetailMap: ChannelStates;
+    }
+>;
+
+/**
+ * V2: a `setAgentState` request waiting for its channel notifications.
+ * @ignore
+ */
+export type PendingChannelStateChange = {
+  /** Locked by the first client-initiated notification for a targeted channel. */
+  trackingId?: string;
+  /** Targeted channels that have not reported yet. */
+  remaining: Set<ChannelType>;
+  resolve: (response: StateChangeSuccess) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+/**
+ * V2: channel notifications that share one `data.trackingId`, waiting to be emitted as a
+ * single `agent:stateChange`.
+ * @ignore
+ */
+export type ChannelBatch = {
+  /** Notifications in arrival order. */
+  events: ChannelStateChangeSuccess[];
+  channels: Set<ChannelType>;
+  /** Dedupe keys of the notifications in this batch. */
+  keys: Set<string>;
+  firstAt: number;
+  lastAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
