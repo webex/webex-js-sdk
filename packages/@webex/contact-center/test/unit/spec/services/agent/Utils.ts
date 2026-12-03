@@ -10,6 +10,7 @@ import {
   isChannelBatchComplete,
   isChannelRequestComplete,
   isChannelRequestFailure,
+  isCurrentAgentSession,
   isTrackingId,
   seedChannelStates,
   shouldEmitChannelBatchFirst,
@@ -233,6 +234,24 @@ describe('isTrackingId', () => {
     [42, false],
   ])('returns %p -> %p', (value, expected) => {
     expect(isTrackingId(value)).toBe(expected);
+  });
+});
+
+describe('isCurrentAgentSession', () => {
+  // Cases: same session, different (stale) session, missing/empty/non-string on the wire
+  // (fail-open so legitimate notifications without a session id are never dropped),
+  // and no current session known yet (pre-login).
+  it.each([
+    ['s1', 's1', true],
+    ['s1', 's2', false],
+    [undefined, 's2', true],
+    [null, 's2', true],
+    ['', 's2', true],
+    [42, 's2', true],
+    ['s1', undefined, true],
+    [undefined, undefined, true],
+  ])('returns %p vs current %p -> %p', (agentSessionId, current, expected) => {
+    expect(isCurrentAgentSession(agentSessionId, current)).toBe(expected);
   });
 });
 

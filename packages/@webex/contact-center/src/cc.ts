@@ -77,6 +77,7 @@ import {
   isChannelBatchComplete,
   isChannelRequestComplete,
   isChannelRequestFailure,
+  isCurrentAgentSession,
   isTrackingId,
   seedChannelStates,
   shouldEmitChannelBatchFirst,
@@ -1857,6 +1858,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         this.handleChannelStateChanged(eventData);
         break;
       case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE_FAILED: {
+        // A late failure of an ended session must not reject a request of the new one.
+        if (!isCurrentAgentSession(eventData.data.agentSessionId, this.currentAgentSessionId)) {
+          break;
+        }
         // Emit the request's successful channels before its failure.
         const failedTrackingId = isTrackingId(eventData.data.trackingId)
           ? eventData.data.trackingId
@@ -2659,8 +2664,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   private handleChannelStateChanged(eventData: ChannelStateChangeSuccess): void {
     const {data} = eventData;
-    // Supervisor sessions also receive other agents' channel notifications.
-    if (data.agentId !== this.agentConfig?.agentId) {
+    // Supervisor sessions also receive other agents' channel notifications, and an ended
+    // session of this agent may still deliver late ones.
+    if (
+      data.agentId !== this.agentConfig?.agentId ||
+      !isCurrentAgentSession(data.agentSessionId, this.currentAgentSessionId)
+    ) {
       return;
     }
     this.channelStates = {

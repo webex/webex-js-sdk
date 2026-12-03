@@ -6467,6 +6467,94 @@ describe('webex.cc', () => {
         expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
       });
 
+      it('ignores channel notifications of an ended session of the same agent', () => {
+        sendLogin();
+        const seeded = webex.cc['channelStates'];
+        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: 'ended-session'}));
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
+        expect(webex.cc['channelStates']).toBe(seeded);
+        expect(webex.cc['channelBatches'].size).toBe(0);
+      });
+
+      it('applies channel notifications without agentSessionId', () => {
+        sendLogin();
+        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: undefined}));
+
+        expect(webex.cc['channelStates'].chat).toEqual(channelDetail('Available'));
+      });
+
+      it('applies channel notifications with null agentSessionId (fail-open)', () => {
+        // The backend may omit agentSessionId entirely or send null; both must be accepted
+        // so the notification is not silently dropped.
+        sendLogin();
+        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: null}));
+
+        expect(webex.cc['channelStates'].chat).toEqual(channelDetail('Available'));
+      });
+
+      it('after a station replacement login, stale notifications from the old session are ignored while the new session processes normally', () => {
+        // Simulates the exact scenario from the review: agent logs into session s1, then
+        // accepts a replacement station login that creates session s2. A delayed or
+        // redelivered notification from s1 must not update the new session's channel map
+        // or contribute to a batch that could settle a new request.
+        const SESSION_S1 = 'session-s1';
+
+        // Step 1: Login with session s1
+        send({
+          type: CC_EVENTS.AGENT_STATION_LOGIN,
+          trackingId: 'notifs_login_s1',
+          data: {
+            type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS,
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_S1,
+            subStatus: 'Available',
+            auxCodeId: '0',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        // Step 2: Station replacement — new login with session SESSION_ID ('session-v2')
+        sendLogin();
+        emitSpy.mockClear();
+        const seeded = webex.cc['channelStates'];
+
+        // Step 3: Late notification from old session s1 arrives
+        send(channelNotification('chat', 'Available', 'old-req', {agentSessionId: SESSION_S1}));
+
+        // The stale notification must not update channelStates or create a batch.
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
+        expect(webex.cc['channelStates']).toBe(seeded);
+        expect(webex.cc['channelBatches'].size).toBe(0);
+
+        // Step 4: Notifications from the current session process normally
+        send(channelNotification('telephony', 'Available', 'req-new'));
+        send(channelNotification('chat', 'Available', 'req-new'));
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
+          expect.objectContaining({
+            trackingId: 'req-new',
+            changedChannels: ['telephony', 'chat'],
+            agentSessionId: SESSION_ID,
+          }),
+        ]);
+      });
+
+      it('a channel failure without agentSessionId is processed (fail-open)', () => {
+        // The failure path uses the same isCurrentAgentSession guard; when agentSessionId
+        // is absent the failure must still be emitted so the pending request can be rejected.
+        sendLogin();
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_fail',
+          data: {type: 'AgentChannelStateChangeFailed', channelType: 'chat', reason: 'NOT_ALLOWED'},
+        });
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([
+          {type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED, channelType: 'chat', reason: 'NOT_ALLOWED'},
+        ]);
+      });
+
       it('emits a channel failure as agent:stateChangeFailed with channelType', () => {
         send({
           type: 'AgentChannelStateChange',
@@ -6877,6 +6965,7 @@ describe('webex.cc', () => {
       it.each([
         ['a system change with its own trackingId', {isClientInitiated: false, trackingId: 'rona'}],
         ['an untargeted channel', {channelType: 'email'}],
+        ['a late notification of an ended session', {agentSessionId: 'ended-session'}],
       ])('does not settle the request on %s', async (_name, overrides) => {
         sendLogin();
         let settled = false;
@@ -6920,6 +7009,80 @@ describe('webex.cc', () => {
           expect.objectContaining({
             data: expect.objectContaining({trackingId: 'req-2', subStatus: 'Available'}),
           })
+        );
+      });
+
+      it('ignores a channel failure of an ended session', async () => {
+        sendLogin();
+        const result = webex.cc.setAgentState({
+          state: 'Idle',
+          auxCodeId: 'idle-1',
+          channelType: ['chat'],
+        });
+        await flush();
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_fail',
+          data: {
+            type: 'AgentChannelStateChangeFailed',
+            agentSessionId: 'ended-session',
+            channelType: 'chat',
+            reason: 'NOT_ALLOWED',
+          },
+        });
+        send(channelNotification('chat', 'Idle', 'req-1'));
+
+        await expect(result).resolves.toEqual(
+          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-1'})})
+        );
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([]);
+      });
+
+      it('after session replacement, a stale notification does not lock pendingChannelStateChange trackingId or drain remaining', async () => {
+        // This is the core scenario from the review: a Chat Idle request in session s2
+        // must not be correlated with an Available notification carrying agentSessionId s1.
+        // Without the session guard, correlateChannelNotification would lock pending.trackingId
+        // to s1's tracking id and drain the chat channel from remaining.
+        const SESSION_S1 = 'session-s1';
+
+        // Login with s1, then replacement login with s2
+        send({
+          type: CC_EVENTS.AGENT_STATION_LOGIN,
+          trackingId: 'notifs_login_s1',
+          data: {
+            type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS,
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_S1,
+            subStatus: 'Available',
+            auxCodeId: '0',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+        sendLogin(); // SESSION_ID = 'session-v2'
+
+        // Start a Chat Idle request in s2
+        const result = webex.cc.setAgentState({
+          state: 'Idle',
+          auxCodeId: 'idle-1',
+          channelType: ['chat'],
+        });
+        await flush();
+
+        // Late s1 Available notification for chat arrives — must be fully ignored
+        send(channelNotification('chat', 'Available', 'old-s1-req', {agentSessionId: SESSION_S1}));
+        await flush();
+
+        // pending must not have been touched by the stale notification
+        const pending = webex.cc['pendingChannelStateChange'];
+        expect(pending).toBeDefined();
+        expect(pending.trackingId).toBeUndefined();
+        expect(pending.remaining.has('chat')).toBe(true);
+
+        // The correct s2 notification resolves the request
+        send(channelNotification('chat', 'Idle', 'req-s2'));
+
+        await expect(result).resolves.toEqual(
+          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-s2'})})
         );
       });
 

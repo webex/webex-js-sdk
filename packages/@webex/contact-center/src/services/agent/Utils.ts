@@ -88,6 +88,25 @@ export const isTrackingId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
 
 /**
+ * V2: true when a channel notification belongs to the accepted agent session. A notification
+ * from an ended session (a late or redelivered one after a new login) must not update the
+ * channel map or settle a request of the new session. A notification without a session id,
+ * or one received before any session is known, is accepted.
+ * @param agentSessionId - The notification's `data.agentSessionId`
+ * @param currentAgentSessionId - The session id accepted by the last login or relogin
+ * @returns Whether the notification may be applied
+ * @ignore
+ */
+export const isCurrentAgentSession = (
+  agentSessionId: unknown,
+  currentAgentSessionId?: string
+): boolean =>
+  typeof agentSessionId !== 'string' ||
+  !agentSessionId ||
+  !currentAgentSessionId ||
+  agentSessionId === currentAgentSessionId;
+
+/**
  * V2: identity of one channel notification. Two notifications with the same key are the same
  * delivery, so the second is dropped as a duplicate.
  * @param event - The channel notification
