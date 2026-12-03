@@ -1862,25 +1862,30 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         if (!isCurrentAgentSession(eventData.data.agentSessionId, this.currentAgentSessionId)) {
           break;
         }
+        // Capture the failing request before any emit: the batch flush below emits
+        // agent:stateChange and the failure emits agent:stateChangeFailed, both synchronously,
+        // so a listener may call setAgentState() and install a new pending request that this
+        // failure must not reject. Settling a request the flush already settled is a no-op.
+        const failedPending = this.pendingChannelStateChange;
         // Emit the request's successful channels before its failure.
         const failedTrackingId = isTrackingId(eventData.data.trackingId)
           ? eventData.data.trackingId
-          : this.pendingChannelStateChange?.trackingId;
+          : failedPending?.trackingId;
         if (failedTrackingId) {
           this.flushChannelBatch(failedTrackingId);
+        }
+        // Settle before emitting the failure, as the success path (emitChannelStateBatch) does.
+        if (isChannelRequestFailure(failedPending, eventData.data.trackingId)) {
+          this.settleChannelStateChange(
+            failedPending,
+            new Err.Details('Service.aqm.agent.stateChange', eventData)
+          );
         }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED, {
           ...eventData.data,
           type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED,
         });
-        // Settle the pending request only when the failure belongs to it.
-        if (isChannelRequestFailure(this.pendingChannelStateChange, eventData.data.trackingId)) {
-          this.settleChannelStateChange(
-            this.pendingChannelStateChange,
-            new Err.Details('Service.aqm.agent.stateChange', eventData)
-          );
-        }
         break;
       }
       case CC_EVENTS.AGENT_STATION_LOGIN_FAILED:
@@ -2694,13 +2699,19 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       return; // Redelivery of a notification already batched or emitted.
     }
 
+    // Capture ownership before any flush: flushChannelBatch → emitChannelStateBatch →
+    // emit(agent:stateChange) is synchronous, so a listener can call setAgentState()
+    // and replace pendingChannelStateChange before correlateChannelNotification runs.
+    // Using the captured reference ensures this notification cannot lock or drain a
+    // request that did not exist when it arrived.
+    const owningPending = this.pendingChannelStateChange;
     const now = Date.now();
     if (open && shouldEmitChannelBatchFirst(open, channelType, now)) {
       this.flushChannelBatch(trackingId);
     }
     // Keep per-channel order: another batch holding this channel is emitted first.
     this.flushChannelBatchesFor(channelType, trackingId);
-    correlateChannelNotification(this.pendingChannelStateChange, data);
+    correlateChannelNotification(owningPending, data);
 
     // Re-read: a listener of an emit above may have re-entered this handler.
     this.channelBatches.set(
@@ -2831,14 +2842,25 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         lastIdleCodeChangeTimestamp,
       } = reLoginData;
       let {auxCodeId} = reLoginData;
-      // V2: channels the backend idled on socket loss are set back to Available.
-      const disconnectedChannels = getDisconnectedChannels(this.channelStates);
       this.agentConfig.lastStateChangeTimestamp = lastStateChangeTimestamp;
       this.agentConfig.lastIdleCodeChangeTimestamp = lastIdleCodeChangeTimestamp;
       this.agentConfig.currentTeamId = reLoginResponse.data.teamId;
       await this.handleDeviceType(deviceType as LoginOption, dn);
 
-      if (lastStateChangeReason === WSS_DISCONNECT_REASON || disconnectedChannels.length > 0) {
+      // V2: channels the backend idled on socket loss are set back to Available.
+      // Computed after handleDeviceType: browser-line registration is async and
+      // channel notifications can arrive during the await, updating channelStates
+      // (e.g. a supervisor forcing Idle). Using the post-await snapshot avoids
+      // sending a stale Available recovery for channels that were already updated.
+      const disconnectedChannels = getDisconnectedChannels(this.channelStates);
+
+      // V2 decides from the post-await channel map only: its top-level lastStateChangeReason
+      // was derived from the pre-await map, so it may still say disconnected for channels a
+      // notification has since changed, and an untargeted request would hit every channel.
+      const shouldRecover = this.agentConfig?.manageChannelAvailability
+        ? disconnectedChannels.length > 0
+        : lastStateChangeReason === WSS_DISCONNECT_REASON;
+      if (shouldRecover) {
         LoggerProxy.log(
           'event=requestAutoStateChange | Requesting state change to available on socket reconnect',
           {module: CC_FILE, method: METHODS.SILENT_RELOGIN}
