@@ -50,8 +50,10 @@ supersedes the older session-map descriptions below for connection, replacement,
   `disconnected`. Overlapping transport shutdowns share the socket's pending close operation,
   retaining close listeners until closure finishes. Public `disconnect(options)` shares one
   ownership-release notification among overlapping callers for that socket, after both the
-  active socket and any cancelled shutdown candidate have closed. Close failures reject all
+  active socket and any cancelled shutdown candidate have closed. Active-socket close failures reject all
   waiting callers and clear the pending entry so a later call can retry.
+  A cancelled replacement's close failure follows the existing warning-and-cleanup path;
+  it does not prevent the public disconnect from finishing.
   The pending operation is recorded before close can emit synchronously, so an `offline`
   listener requesting shutdown joins the same operation and notification.
   Every disconnect call cancels connection/backoff work before reusing a pending shutdown;
@@ -606,6 +608,13 @@ No TypeScript declaration or API report exists for this package.
 | Default session events unsuffixed | Backward-compatible event names | Callers must build suffixed names for other sessions | `src/mercury.js` \_emit |
 
 ## Verification
+
+The disconnect cases in `test/unit/spec/mercury.js` cover overlapping public/internal callers,
+synchronous event re-entry, native CLOSING state, new connection cancellation, shared close
+rejections, synchronous close exceptions and retry, independent instances, repeated connection
+cycles, replacement sockets, and delayed or failed cancelled-candidate cleanup. The full Mercury
+suite also runs the socket and close-event specifications. Run the full LLM and board unit suites
+to check inherited lifecycle, ownership, routing, and diagnostics behavior.
 
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
 | ------------------------ | ---------- | ----------------- | ----------------------------- | --- |
