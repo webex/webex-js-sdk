@@ -72,7 +72,7 @@ export default function aqmDialer(aqm: AqmReqs) {
      */
     acceptPreviewContact: aqm.req((p: {data: Contact.PreviewContactPayload}) => ({
       url: `${DIALER_API}/campaign/${encodeURIComponent(p.data.campaignId)}/preview-task/${
-        p.data.interactionId
+        encodeURIComponent(p.data.interactionId)
       }${CAMPAIGN_PREVIEW_ACCEPT}`,
       host: WCC_API_GATEWAY,
       data: {},
@@ -120,7 +120,7 @@ export default function aqmDialer(aqm: AqmReqs) {
      */
     skipPreviewContact: aqm.req((p: {data: Contact.PreviewContactPayload}) => ({
       url: `${DIALER_API}/campaign/${encodeURIComponent(p.data.campaignId)}/preview-task/${
-        p.data.interactionId
+        encodeURIComponent(p.data.interactionId)
       }${CAMPAIGN_PREVIEW_SKIP}`,
       host: WCC_API_GATEWAY,
       data: {},
@@ -159,7 +159,7 @@ export default function aqmDialer(aqm: AqmReqs) {
      */
     removePreviewContact: aqm.req((p: {data: Contact.PreviewContactPayload}) => ({
       url: `${DIALER_API}/campaign/${encodeURIComponent(p.data.campaignId)}/preview-task/${
-        p.data.interactionId
+        encodeURIComponent(p.data.interactionId)
       }${CAMPAIGN_PREVIEW_REMOVE}`,
       host: WCC_API_GATEWAY,
       data: {},

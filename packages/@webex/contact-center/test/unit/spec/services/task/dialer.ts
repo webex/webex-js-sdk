@@ -429,5 +429,46 @@ describe('AQM routing dialer', () => {
         ).rejects.toThrow('Request Timeout');
       });
     });
+
+    describe('aqmDialer preview-task', () => {
+      const reservedInteractionId = 'interact/ion?x=1#frag';
+
+      it('encodes interactionId in acceptPreviewContact URL', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.acceptPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
+      });
+
+      it('encodes interactionId in skipPreviewContact URL', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.skipPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
+      });
+
+      it('encodes interactionId in removePreviewContact URL', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.removePreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
+      });
+
+      it('normal interactionId yields unchanged URL', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const uuidInteractionId = '0ae913a4-c857-4705-8d49-76dd3dde75e4';
+        const payload = {interactionId: uuidInteractionId, campaignId: 'campaign-abc'};
+        const config = dialer.acceptPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(uuidInteractionId);
+        expect(config.url).toContain(encodeURIComponent(uuidInteractionId));
+      });
+    });
   });
 });

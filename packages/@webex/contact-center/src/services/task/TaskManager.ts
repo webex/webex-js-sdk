@@ -107,7 +107,7 @@ export default class TaskManager extends EventEmitter {
     this.webCallingService = webCallingService;
     this.webSocketManager = webSocketManager;
     this.rtdWebSocketManager = rtdWebSocketManager;
-    this.taskCollection = {};
+    this.taskCollection = Object.create(null);
     this.webRtcEnabled = false;
     this.registerTaskListeners();
     this.registerIncomingCallEvent();

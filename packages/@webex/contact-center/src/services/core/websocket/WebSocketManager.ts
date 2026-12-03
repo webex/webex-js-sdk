@@ -12,7 +12,7 @@ import {
   ALLOWED_ROUTING_NOTIFS_DOMAINS,
 } from '../constants';
 import {WEB_SOCKET_MANAGER_FILE} from '../../../constants';
-import {isAllowedUrlHost} from '../Utils';
+import {isAllowedUrlHost, isRecord} from '../Utils';
 
 /**
  * WebSocketManager handles the WebSocket connection for Contact Center operations.
@@ -194,7 +194,21 @@ export class WebSocketManager extends EventEmitter {
 
       this.websocket.onmessage = (e: MessageEvent) => {
         this.emit('message', e.data);
-        const eventData = JSON.parse(e.data);
+
+        let eventData: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(e.data);
+          if (!isRecord(parsed) || typeof parsed.type !== 'string') {
+            return;
+          }
+          eventData = parsed;
+        } catch (error) {
+          LoggerProxy.error(
+            `[WebSocketStatus] | event=malformedFrame | Failed to parse WebSocket frame: ${error}`,
+            {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CONNECT}
+          );
+          return;
+        }
 
         if (eventData.type === CC_EVENTS.WELCOME) {
           this.isWelcomeReceived = true;

@@ -6596,4 +6596,26 @@ describe('TaskManager', () => {
       expect(taskOne.refreshWxAppOfferObservability).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('TaskManager taskCollection', () => {
+    it('does not pollute Object.prototype via __proto__ interactionId', () => {
+      const fakeTask = {id: 'proto-task'} as any;
+      (taskManager as any).taskCollection['__proto__'] = fakeTask;
+
+      // With a null-prototype collection, '__proto__' is stored as a plain own
+      // data property rather than invoking Object.setPrototypeOf; the assignment
+      // must be visible via getOwnPropertyDescriptor.
+      expect(
+        Object.getOwnPropertyDescriptor((taskManager as any).taskCollection, '__proto__')
+      ).toBeDefined();
+    });
+
+    it('stores and retrieves task by normal interactionId', () => {
+      const task = createStateMachineTask(taskDataMock);
+      const normalId = 'normal-interaction-id';
+      (taskManager as any).taskCollection[normalId] = task;
+
+      expect((taskManager as any).taskCollection[normalId]).toBe(task);
+    });
+  });
 });

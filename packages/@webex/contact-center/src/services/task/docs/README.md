@@ -492,7 +492,9 @@ when the Webex SDK emits `ready`, and sets config flags, wrap-up data, agent ID,
 WebRTC flag through setters once the agent configuration is fetched during registration.
 
 TaskManager maintains a map of active tasks, `taskCollection: Record<TaskId, ITask>`, keyed by
-`interactionId`; `getTask(taskId)` reads one entry and `getAllTasks()` returns a shallow copy. One Task
+`interactionId`. The collection is a null-prototype object, so an untrusted `interactionId` such as
+`__proto__` used as a key is stored as an ordinary entry and cannot mutate `Object.prototype`.
+`getTask(taskId)` reads one entry and `getAllTasks()` returns a shallow copy. One Task
 object can be reachable under an old and a new key while it is re-keyed; `updateTaskData` removes every
 alias other than the new `interactionId`, and removal deletes all aliases.
 
@@ -1432,7 +1434,7 @@ Request, response, and event payload ownership is anchored in `src/services/task
 | `POST /v1/tasks/{id}/accept`, `/hold`, `/unhold`, `/record/pause`, `/record/resume`, `/consult`, `/consult/accept`, `/consult/end`, `/transfer`, `/consult/transfer`, `/end`, `/wrapup`, `/cancelCtq`, `/consult/conference`, `/conference/exit`, `/conference/transfer` | — | `src/services/task/contact.ts` | WCC API gateway | `cancelTask` reuses `/end` and settles on `ContactEnded`; `blindTransfer` and `vteamTransfer` share `/transfer` |
 | `POST /v1/tasks/{id}/conference/participants/{encodeURIComponent(participantId)}/drop` with `{}` | — | `src/services/task/contact.ts` | WCC API gateway | `redactSensitiveLogs: true`; success `ParticipantLeftConference`, failure `ParticipantDropConferenceFailed` |
 | `POST /v1/tasks/` (outdial) | — | `src/services/task/dialer.ts` | WCC API gateway | Success `AgentOfferContact`, failure `AgentOutboundFailed` |
-| `POST /v1/dialer/campaign/{encodeURIComponent(campaignId)}/preview-task/{interactionId}/accept`, `/skip`, `/remove` | — | `src/services/task/dialer.ts` | WCC API gateway | Accept times out at 80000 ms and settles on `AgentContactAssigned` matched by `reservationInteractionId` or `ContactEnded`; skip and remove settle on `CampaignContactUpdated` or `ContactEnded` |
+| `POST /v1/dialer/campaign/{encodeURIComponent(campaignId)}/preview-task/{encodeURIComponent(interactionId)}/accept`, `/skip`, `/remove` | — | `src/services/task/dialer.ts` | WCC API gateway | Both `campaignId` and `interactionId` are percent-encoded into the path so crafted identifiers cannot alter URL structure; accept times out at 80000 ms and settles on `AgentContactAssigned` matched by `reservationInteractionId` or `ContactEnded`; skip and remove settle on `CampaignContactUpdated` or `ContactEnded` |
 | `RoutingMessage` notifications (`data.type` from `CC_EVENTS`) | — | Contact Center backend | `TaskManager.parseWebSocketMessage`, AqmReqs binds | Known string booleans are coerced; unknown types are ignored |
 | RTD frames (`type`, `data.data`) | — | AI Assistant backend | `TaskManager.handleRealtimeWebsocketEvent` | Routed by `conversationId` or `interactionId` |
 | AI summary CTI events (`GET_POST_CALL_SUMMARY`, `GET_MID_CALL_CONSULT_SUMMARY`, `GET_MID_CALL_TRANSFER_SUMMARY`, and the three `*_SUMMARY_RESPONSE` events) | — | `src/services/task/Task.ts` through `ApiAIAssistant.sendEvent` | AI Assistant backend | `conversationId` is `interaction.mainInteractionId` or `interactionId`; `clientType` `WxCC` |
