@@ -6,12 +6,22 @@ import * as pkijs from 'pkijs';
 import * as asn1js from 'asn1js';
 import {fromByteArray} from 'base64-js';
 
+import {
+  CSR_SIGNATURE_HASH_ALGORITHM,
+  ECDSA_P256_KEY_ALGORITHM,
+  ECDSA_SHA256_SIGN_ALGORITHM,
+  GENERAL_NAME_TYPE_RFC822_NAME,
+  OID_BASIC_CONSTRAINTS,
+  OID_COMMON_NAME,
+  OID_EMAIL_ADDRESS,
+  OID_P256_CURVE,
+  OID_SUBJECT_ALT_NAME,
+  RAW_EC_P256_KEY_LENGTH,
+} from './constants';
 import type {CertSigningRequest, IdentityCredentials} from './types';
 
 export const CERTIFICATE_RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-const P256_CURVE_OID = '1.2.840.10045.3.1.7';
-const RAW_EC_P256_KEY_LENGTH = 32;
 const CERTIFICATE_PEM_BLOCK_REGEX = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
 /**
@@ -53,7 +63,7 @@ export function isCertificateValid(
  * @returns {Promise<CertSigningRequest>}
  */
 export async function generateCsr(contactId: string): Promise<CertSigningRequest> {
-  const keyPair = await crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, [
+  const keyPair = await crypto.subtle.generateKey(ECDSA_P256_KEY_ALGORITHM, true, [
     'sign',
     'verify',
   ]);
@@ -63,13 +73,13 @@ export async function generateCsr(contactId: string): Promise<CertSigningRequest
 
   pkcs10.subject.typesAndValues.push(
     new pkijs.AttributeTypeAndValue({
-      type: '2.5.4.3',
+      type: OID_COMMON_NAME,
       value: new asn1js.Utf8String({value: `email:${contactId}`}),
     })
   );
 
   await pkcs10.subjectPublicKeyInfo.importKey(keyPair.publicKey);
-  await pkcs10.sign(keyPair.privateKey, 'SHA-256');
+  await pkcs10.sign(keyPair.privateKey, CSR_SIGNATURE_HASH_ALGORITHM);
 
   const csrDer = new Uint8Array(pkcs10.toSchema().toBER(false));
   const csrBase64 = fromByteArray(csrDer);
@@ -138,7 +148,7 @@ export function validatePemCertificateRoots(pemString: string): Uint8Array[] {
 
     const certificate = new pkijs.Certificate({schema: result});
     const basicConstraints = certificate.extensions?.find(
-      (extension) => extension.extnID === '2.5.29.19'
+      (extension) => extension.extnID === OID_BASIC_CONSTRAINTS
     )?.parsedValue as pkijs.BasicConstraints | undefined;
 
     if (!basicConstraints?.cA) {
@@ -174,15 +184,16 @@ export async function verifyIdentityCertificateChain(
   const normalizedEmail = email.toLowerCase();
   const hasEmailAddress = leafCertificate.subject.typesAndValues.some(
     ({type, value}) =>
-      type === '1.2.840.113549.1.9.1' &&
+      type === OID_EMAIL_ADDRESS &&
       typeof value.valueBlock.value === 'string' &&
       value.valueBlock.value.toLowerCase() === normalizedEmail
   );
   const subjectAlternativeName = leafCertificate.extensions?.find(
-    (extension) => extension.extnID === '2.5.29.17'
+    (extension) => extension.extnID === OID_SUBJECT_ALT_NAME
   )?.parsedValue as pkijs.AltName | undefined;
   const hasEmailSan = subjectAlternativeName?.altNames.some(
-    (name) => name.type === 1 && name.value.toLowerCase() === normalizedEmail
+    (name) =>
+      name.type === GENERAL_NAME_TYPE_RFC822_NAME && name.value.toLowerCase() === normalizedEmail
   );
 
   if (!hasEmailAddress && !hasEmailSan) {
@@ -223,7 +234,7 @@ function extractRawP256PrivateKey(privateKeyPkcs8Der: Uint8Array): Uint8Array | 
     // algorithm parameters (as RFC 5915 requires), and copies that curve to namedCurve.
     const {parsedKey} = new pkijs.PrivateKeyInfo({schema: result});
 
-    if (!(parsedKey instanceof pkijs.ECPrivateKey) || parsedKey.namedCurve !== P256_CURVE_OID) {
+    if (!(parsedKey instanceof pkijs.ECPrivateKey) || parsedKey.namedCurve !== OID_P256_CURVE) {
       return undefined;
     }
 
@@ -275,7 +286,7 @@ export async function verifyIdentityCredentials(
   const privateKey = await crypto.subtle.importKey(
     'pkcs8',
     privateKeyPkcs8Der.slice().buffer as ArrayBuffer,
-    {name: 'ECDSA', namedCurve: 'P-256'},
+    ECDSA_P256_KEY_ALGORITHM,
     false,
     ['sign']
   );
@@ -291,18 +302,14 @@ export async function verifyIdentityCredentials(
   const publicKey = await crypto.subtle.importKey(
     'spki',
     publicKeyDer,
-    {name: 'ECDSA', namedCurve: 'P-256'},
+    ECDSA_P256_KEY_ALGORITHM,
     false,
     ['verify']
   );
   const challenge = crypto.getRandomValues(new Uint8Array(32));
-  const signature = await crypto.subtle.sign(
-    {name: 'ECDSA', hash: 'SHA-256'},
-    privateKey,
-    challenge
-  );
+  const signature = await crypto.subtle.sign(ECDSA_SHA256_SIGN_ALGORITHM, privateKey, challenge);
   const keyMatchesCertificate = await crypto.subtle.verify(
-    {name: 'ECDSA', hash: 'SHA-256'},
+    ECDSA_SHA256_SIGN_ALGORITHM,
     publicKey,
     signature,
     challenge

@@ -5,6 +5,8 @@
 import {WebexPlugin} from '@webex/webex-core';
 
 import {
+  CERTIFICATE_AUTHORITY_CERTIFICATES_RESOURCE,
+  CERTIFICATE_AUTHORITY_INCLUDE_ROOT_HEADER,
   CERTIFICATE_AUTHORITY_SERVICE,
   WEBEX_CA_FEDRAMP_ROOTS,
   WEBEX_CA_INTEGRATION_ROOTS,
@@ -380,8 +382,8 @@ class Identity extends WebexPlugin {
     const response = await this.webex.request({
       method: 'POST',
       service: CERTIFICATE_AUTHORITY_SERVICE,
-      resource: 'certificates',
-      headers: {'include-root-cert': 'false'},
+      resource: CERTIFICATE_AUTHORITY_CERTIFICATES_RESOURCE,
+      headers: {[CERTIFICATE_AUTHORITY_INCLUDE_ROOT_HEADER]: 'false'},
       body: {csr},
     });
 
