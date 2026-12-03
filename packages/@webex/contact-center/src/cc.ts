@@ -1247,15 +1247,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       const resp = await this.stationLoginInternal(data);
       await this.initializeWebCalling(data.loginOption);
       this.updateWellnessSession(resp.data.agentSessionId);
-      Object.assign(this.agentConfig, {
-        currentTeamId: resp.data.teamId,
-        deviceType: data.loginOption,
-        ...((data.loginOption === LoginOption.AGENT_DN ||
-          data.loginOption === LoginOption.EXTENSION) && {
-          defaultDn: data.dialNumber,
-          dn: data.dialNumber,
-        }),
-      });
+      this.agentConfig.currentTeamId = resp.data.teamId;
+      this.agentConfig.deviceType = data.loginOption;
+      if (data.loginOption === LoginOption.AGENT_DN || data.loginOption === LoginOption.EXTENSION) {
+        this.agentConfig.defaultDn = data.dialNumber;
+        this.agentConfig.dn = data.dialNumber;
+      }
       const {channelsMap, ...loginData} = resp.data;
       const response = {
         ...loginData,
@@ -2465,19 +2462,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       } = reLoginResponse.data;
       let {auxCodeId} = reLoginResponse.data;
       this.updateWellnessSession(reLoginResponse.data.agentSessionId);
-      Object.assign(this.agentConfig, {
-        currentTeamId: reLoginResponse.data.teamId,
-        lastStateChangeTimestamp,
-        lastIdleCodeChangeTimestamp,
-      });
+      this.agentConfig.currentTeamId = reLoginResponse.data.teamId;
+      this.agentConfig.lastStateChangeTimestamp = lastStateChangeTimestamp;
+      this.agentConfig.lastIdleCodeChangeTimestamp = lastIdleCodeChangeTimestamp;
       this.configureStationCalling(deviceType as LoginOption);
-      Object.assign(this.agentConfig, {
-        deviceType: deviceType as LoginOption,
-        ...((deviceType === LoginOption.AGENT_DN || deviceType === LoginOption.EXTENSION) && {
-          defaultDn: dn,
-          dn,
-        }),
-      });
+      this.agentConfig.deviceType = deviceType as LoginOption;
+      if (deviceType === LoginOption.AGENT_DN || deviceType === LoginOption.EXTENSION) {
+        this.agentConfig.defaultDn = dn;
+        this.agentConfig.dn = dn;
+      }
       await this.handleDeviceType(deviceType as LoginOption);
 
       if (lastStateChangeReason === 'agent-wss-disconnect') {
@@ -2496,10 +2489,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           const agentStatusResponse = (await this.setAgentState(
             stateChangeData
           )) as StateChangeSuccess;
-          Object.assign(this.agentConfig, {
-            lastStateChangeTimestamp: agentStatusResponse.data.lastStateChangeTimestamp,
-            lastIdleCodeChangeTimestamp: agentStatusResponse.data.lastIdleCodeChangeTimestamp,
-          });
+          this.agentConfig.lastStateChangeTimestamp =
+            agentStatusResponse.data.lastStateChangeTimestamp;
+          this.agentConfig.lastIdleCodeChangeTimestamp =
+            agentStatusResponse.data.lastIdleCodeChangeTimestamp;
         } catch (error) {
           LoggerProxy.error(
             `event=requestAutoStateChange | Error requesting state change to available on socket reconnect: ${error}`,
@@ -2507,7 +2500,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           );
         }
       }
-      Object.assign(this.agentConfig, {lastStateAuxCodeId: auxCodeId, isAgentLoggedIn: true});
+      this.agentConfig.lastStateAuxCodeId = auxCodeId;
+      this.agentConfig.isAgentLoggedIn = true;
 
       await this.ensureWxAppPostStationLogin();
 
