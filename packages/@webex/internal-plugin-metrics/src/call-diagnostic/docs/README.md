@@ -81,6 +81,27 @@ satisfies its condition.
 
 ## Purpose and boundary
 
+Client events select auth construction with `diagnosticType: 'auth'`. The auth builder requires a
+correlation ID. It builds common identity and client context without adding a meeting phase,
+conference identifiers, preload state or Mercury connection state. Existing callers without the
+auth selector retain their meeting and pre-meeting behavior. Auth uses the existing payload merge,
+envelope, normal submission, prepared fetch and delayed submission paths.
+
+The flush uses the diagnostic type from the queued event. Auth events also keep their original
+correlation ID and meeting ID. The flush can set those IDs on meeting and pre-meeting events.
+Shared overrides, such as `vendorId`, still apply to both.
+
+TypeScript callers can use the exported `AuthClientEventOptions` type to declare auth options
+before submission. The type requires a correlation ID and checks any supplied client type,
+sub-client type and network type against the Event Dictionary. `Parameters<SubmitClientEvent>[0]`
+continues to describe a legacy client event. Use `SubmitClientEventArgs` for an argument that
+can be an auth or legacy event. Run `build:src` before `test:unit` to check the built declarations.
+
+The auth builder includes `userId` only when the device or credentials provide the user UUID.
+Sent JSON omits an unknown user ID. The `preLoginId` option still selects the unauthenticated
+endpoint and request header. It is not an auth user ID. Caller payloads can add fields and override
+builder values. The SDK removes `meetingJoinPhase` from auth events after it merges the payload.
+
 - Responsibility: building, enriching and submitting Call Analyzer events — client events, feature
   events and media quality events — and maintaining the latency ledger from which join-time metrics
   are derived.
@@ -139,11 +160,11 @@ Analyzer schema through `src/metrics.types.ts`.
 
 | ID        | WHAT                                                                                                                                         | WHY                                                                                                                                                          | Source evidence                                              | Test or example evidence                                              | Assumptions or gaps | Confidence |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------- | ------------------- | ---------- |
-| `MOD-001` | A client event is built in-meeting when a meeting identifier is supplied, pre-meeting when only a correlation identifier is supplied, and otherwise preparation throws | Call Analyzer correlates every event to one call; an event with no call identity cannot be attributed                                     | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
+| `MOD-001` | An explicit auth event uses the auth builder; otherwise a meeting identifier selects in-meeting construction, a correlation identifier selects pre-meeting construction, and missing identity throws | Each diagnostic event needs an identity for its auth flow or call                                     | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
 | `MOD-002` | When a meeting identifier is supplied but the meeting cannot be found, a failed-to-send client metric is recorded instead of the event            | The lost event must remain visible as a count rather than disappearing silently                                                                              | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
 | `MOD-003` | Origin requires a client type and sub-client type, from options or from meetings configuration, and throws when neither supplies both           | Call Analyzer segments every event by client; an unclassified event is unusable                                                                              | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
 | `MOD-004` | Public and local network prefixes are anonymized before they enter the origin                                                                  | Raw IP addresses are personal data                                                                                                                           | `src/call-diagnostic/call-diagnostic-metrics.util.ts`         | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
-| `MOD-005` | The user identifier resolves from the device, then from credentials, then from the pre-login identifier                                         | An event must carry the most authoritative identity available at the time it fires, including before device registration                                    | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
+| `MOD-005` | The user identifier resolves from the device, then from credentials. Meeting and pre-meeting events can also use the pre-login identifier. Auth events omit an unknown user ID from sent JSON. | Auth events must use a known user UUID. The pre-login transport ID is separate. | `src/call-diagnostic/call-diagnostic-metrics.ts` | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts` | none | Present |
 | `MOD-006` | Empty keys are removed from client and feature events but not from media quality events                                                         | Call Analyzer rejects empty properties, while media quality intervals legitimately carry zeros and empty arrays that must be preserved                        | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
 | `MOD-007` | Media render, receive and transmit start/stop events are sent at most once per correlation identifier and media type, or per share instance for share media | These events can fire repeatedly during one call and would otherwise flood Call Analyzer with duplicates                                             | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
 | `MOD-008` | ROAP message sent/received events are sent at most once per correlation identifier and ROAP message type                                       | Repeated renegotiation would otherwise produce duplicate events of no extra diagnostic value                                                                 | `src/call-diagnostic/call-diagnostic-metrics.ts`             | `test/unit/spec/call-diagnostic/call-diagnostic-metrics.ts`           | none                | Present    |
@@ -168,10 +189,13 @@ a batcher.
 
 **The event builder** (`src/call-diagnostic/call-diagnostic-metrics.ts`) turns a name, a partial
 payload and options into a complete Call Analyzer event. Every event family goes through the same
-two stages: a family-specific object is built — in-meeting, pre-meeting or media-quality — and is
+two stages: a family-specific object is built — auth, in-meeting, pre-meeting or media-quality — and is
 then wrapped by `prepareDiagnosticEvent`, which adds the event identifier, version, origin, trigger
-time and sender country, and sanitizes empty keys for every family except media quality. Caller
-payloads are deep-merged last, so a caller can override any computed field.
+time and sender country, and sanitizes empty keys for every family except media quality. The SDK
+merges the caller payload into the event before it wraps the event. The SDK removes
+`meetingJoinPhase` from auth events after this merge. The auth builder selects common identifiers
+from the shared identifier result
+because that helper can also include registered-device locus data.
 
 Origin and identifiers are resolved from the host on every event rather than cached, because they
 change during a call: the meeting gains a Locus URL and conference identifiers, the device registers,
@@ -229,7 +253,9 @@ sequenceDiagram
     opt raw error supplied
       CD->>CD: classify error, or reuse cached payload
     end
-    alt meeting identifier
+    alt explicit auth diagnostic
+      CD->>CD: check auth correlation ID and build common identity/context
+    else meeting identifier
       CD->>Host: read meeting, identifiers and origin
       opt meeting not found
         CD->>Facade: record failed-to-send metric
@@ -239,7 +265,11 @@ sequenceDiagram
     else no call identity
       CD-->>Facade: throw
     end
-    CD->>CD: merge caller payload, wrap envelope, remove empty keys
+    CD->>CD: merge caller payload
+    opt explicit auth diagnostic
+      CD->>CD: remove meetingJoinPhase
+    end
+    CD->>CD: wrap envelope and remove empty keys
     CD->>Limiter: should this event be sent
     alt limit reached
       CD-->>Facade: resolve without sending
@@ -265,7 +295,7 @@ sequenceDiagram
     CD-->>Facade: resolve
   else queued events
     loop for each queued event
-      CD->>CD: submitClientEvent with options merged with overrides
+      CD->>CD: submitClientEvent with applicable overrides
     end
     CD->>CD: empty the queue
     CD-->>Facade: resolve when all submissions settle
@@ -444,12 +474,18 @@ missing a required milestone is never reported, it returns undefined and is clea
 
 The envelope is declared through `src/metrics.types.ts`; it is not restated here.
 
+`diagnosticType` selects SDK construction and is not a new wire field. Auth events use the existing
+`diagnostic-event` envelope and authenticated or pre-login endpoint. The auth builder omits
+meeting identifiers. The SDK removes a caller-supplied `meetingJoinPhase` after the merge because
+Sign-In Analyzer filters out events with a meeting phase.
+
 <!-- Include if: the module returns or raises errors callers must handle. [condition-id: module.returns_caller_errors] -->
 
 ## Caller-visible failure modes
 
 | Condition                                             | Signal or result                                  | Caller behavior                                     | Retry or recovery                            | Evidence                                                    |
 | ----------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------- |
+| Auth selector without a correlation ID | Synchronous input error, or rejected prepared-fetch promise | Supply an auth correlation ID | None; caller bug | `src/call-diagnostic/call-diagnostic-metrics.ts` |
 | Neither meeting nor correlation identifier supplied    | Synchronous `Error` from event preparation          | Supply call identity before submitting               | None; caller bug                             | `src/call-diagnostic/call-diagnostic-metrics.ts`            |
 | Client type or sub-client type unresolved              | Synchronous `Error` from origin resolution          | Configure the meetings metrics client types           | None; configuration bug                      | `src/call-diagnostic/call-diagnostic-metrics.ts`            |
 | Correlation identifier resolves to nothing             | Synchronous `Error` from identifier resolution      | Supply a correlation identifier                       | None                                         | `src/call-diagnostic/call-diagnostic-metrics.ts`            |
