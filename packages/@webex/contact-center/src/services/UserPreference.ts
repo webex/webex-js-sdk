@@ -12,6 +12,11 @@ import {WCC_API_GATEWAY} from './constants';
 import {endPointMap} from './config/constants';
 import {METRIC_EVENT_NAMES} from '../metrics/constants';
 
+const OWNERSHIP_ERROR_MESSAGE = 'UserPreference: userId does not match the authenticated user.';
+
+const isNonNegativeInteger = (value: unknown): boolean =>
+  Number.isInteger(value) && (value as number) >= 0;
+
 /**
  * UserPreference API class for managing Webex Contact Center user preferences.
  * Provides functionality to get, create, update, and delete user preferences.
@@ -35,19 +40,19 @@ import {METRIC_EVENT_NAMES} from '../metrics/constants';
  * // Get user preferences for the current user
  * const preferences = await userPreferenceAPI.getUserPreference();
  *
- * // Create new user preferences
+ * // Create new user preferences (userId must be the authenticated user's id)
  * const newPreferences = await userPreferenceAPI.createUserPreference({
- *   userId: 'user123',
+ *   userId: authenticatedUserId,
  *   preferences: { e911Reminder: true }
  * });
  *
  * // Update user preferences
- * const updatedPreferences = await userPreferenceAPI.updateUserPreference('user123', {
+ * const updatedPreferences = await userPreferenceAPI.updateUserPreference(authenticatedUserId, {
  *   preferences: { e911Reminder: false }
  * });
  *
  * // Delete user preferences
- * await userPreferenceAPI.deleteUserPreference('user123');
+ * await userPreferenceAPI.deleteUserPreference(authenticatedUserId);
  * ```
  */
 export class UserPreference {
@@ -70,21 +75,44 @@ export class UserPreference {
   }
 
   /**
-   * Fetches user preferences for a specific user
+   * Resolves the authenticated user's id and rejects any request that targets another user.
+   * @param {string | undefined} requestedUserId - Caller supplied user id, if any
+   * @param {string} method - Calling method name, used for logging
+   * @returns {string} The authenticated user's CI user ID
+   * @throws {Error} If the requested user id differs from the authenticated user id
+   * @private
+   */
+  private resolveAuthorizedUserId(requestedUserId: string | undefined, method: string): string {
+    const authenticatedUserId = this.getUserId();
+
+    if (requestedUserId && requestedUserId !== authenticatedUserId) {
+      LoggerProxy.error('Requested userId does not match the authenticated user', {
+        module: 'UserPreference',
+        method,
+      });
+
+      throw new Error(OWNERSHIP_ERROR_MESSAGE);
+    }
+
+    return authenticatedUserId;
+  }
+
+  /**
+   * Fetches user preferences for the authenticated user
    * @param {GetUserPreferenceParams} [params] - Optional parameters for fetching preferences
-   * @param {string} [params.userId] - User ID to fetch preferences for. Defaults to current user's CI user ID.
-   * @param {number} [params.page=0] - Page number (0-indexed). Default: 0
-   * @param {number} [params.pageSize=100] - Number of items per page. Default: 100
+   * @param {string} [params.userId] - User ID to fetch preferences for. Defaults to, and must equal, the authenticated user's CI user ID; a mismatch is rejected.
+   * @param {number} [params.page=0] - Page number (0-indexed, non-negative integer). Default: 0
+   * @param {number} [params.pageSize=100] - Number of items per page (non-negative integer). Default: 100
    * @returns {Promise<UserPreferenceResponse>} Promise resolving to user preferences
-   * @throws {Error} If the API call fails
+   * @throws {Error} If the API call fails, userId does not match the authenticated user, or page/pageSize is not a non-negative integer
    * @public
    * @example
    * ```typescript
    * // Get preferences for current user
    * const preferences = await userPreferenceAPI.getUserPreference();
    *
-   * // Get preferences for a specific user
-   * const preferences = await userPreferenceAPI.getUserPreference({ userId: 'user123' });
+   * // Explicitly pass the authenticated user's own id (a different id is rejected)
+   * const preferences = await userPreferenceAPI.getUserPreference({ userId: authenticatedUserId });
    *
    * // Get preferences with pagination
    * const preferences = await userPreferenceAPI.getUserPreference({ page: 0, pageSize: 50 });
@@ -94,7 +122,7 @@ export class UserPreference {
     params?: GetUserPreferenceParams
   ): Promise<UserPreferenceResponse> {
     const {userId, page, pageSize} = params || {};
-    const targetUserId = userId || this.getUserId();
+    const targetUserId = this.getUserId();
     const orgId = this.webex.credentials.getOrgId();
 
     LoggerProxy.info('Fetching user preferences', {
@@ -123,12 +151,20 @@ export class UserPreference {
     }
 
     try {
+      this.resolveAuthorizedUserId(userId, 'getUserPreference');
+
+      if ([page, pageSize].some((value) => value !== undefined && !isNonNegativeInteger(value))) {
+        throw new Error('UserPreference: page/pageSize must be a non-negative integer.');
+      }
+
       let resource = endPointMap.userPreference(orgId, targetUserId);
 
       // Build query parameters if provided
       const queryParams: string[] = [];
-      if (page !== undefined) queryParams.push(`page=${page}`);
-      if (pageSize !== undefined) queryParams.push(`pageSize=${pageSize}`);
+      if (page !== undefined) queryParams.push(`page=${encodeURIComponent(String(page))}`);
+      if (pageSize !== undefined) {
+        queryParams.push(`pageSize=${encodeURIComponent(String(pageSize))}`);
+      }
       if (queryParams.length > 0) {
         resource = `${resource}?${queryParams.join('&')}`;
       }
@@ -196,14 +232,14 @@ export class UserPreference {
 
   /**
    * Creates new user preferences
-   * @param {CreateUserPreferenceRequest} data - The user preference data to create
+   * @param {CreateUserPreferenceRequest} data - The user preference data to create; data.userId must equal the authenticated user's id (a mismatch is rejected)
    * @returns {Promise<UserPreference>} Promise resolving to created user preferences
-   * @throws {Error} If the API call fails
+   * @throws {Error} If the API call fails or data.userId does not match the authenticated user
    * @public
    * @example
    * ```typescript
    * const newPreferences = await userPreferenceAPI.createUserPreference({
-   *   userId: 'user123',
+   *   userId: authenticatedUserId,
    *   preferences: { e911Reminder: true, notificationSettings: { email: true } }
    * });
    * ```
@@ -236,6 +272,7 @@ export class UserPreference {
     }
 
     try {
+      const authorizedUserId = this.resolveAuthorizedUserId(data.userId, 'createUserPreference');
       const resource = endPointMap.userPreferenceCreate(orgId);
 
       LoggerProxy.info('Making API request to create user preferences', {
@@ -254,7 +291,7 @@ export class UserPreference {
         service: WCC_API_GATEWAY,
         resource,
         method: HTTP_METHODS.POST,
-        body: data,
+        body: {...data, userId: authorizedUserId},
       });
 
       LoggerProxy.info('Successfully created user preferences', {
@@ -302,14 +339,14 @@ export class UserPreference {
 
   /**
    * Updates existing user preferences
-   * @param {string} userId - User ID to update preferences for
+   * @param {string} userId - User ID to update preferences for; must equal the authenticated user's id (a mismatch is rejected)
    * @param {UpdateUserPreferenceRequest} data - The user preference data to update
    * @returns {Promise<UserPreference>} Promise resolving to updated user preferences
-   * @throws {Error} If the API call fails
+   * @throws {Error} If the API call fails or userId does not match the authenticated user
    * @public
    * @example
    * ```typescript
-   * const updatedPreferences = await userPreferenceAPI.updateUserPreference('user123', {
+   * const updatedPreferences = await userPreferenceAPI.updateUserPreference(authenticatedUserId, {
    *   preferences: { e911Reminder: false }
    * });
    * ```
@@ -343,7 +380,8 @@ export class UserPreference {
     }
 
     try {
-      const resource = endPointMap.userPreference(orgId, userId);
+      const authorizedUserId = this.resolveAuthorizedUserId(userId, 'updateUserPreference');
+      const resource = endPointMap.userPreference(orgId, authorizedUserId);
 
       LoggerProxy.info('Making API request to update user preferences', {
         module: 'UserPreference',
@@ -408,14 +446,14 @@ export class UserPreference {
   }
 
   /**
-   * Deletes user preferences for a specific user
-   * @param {string} userId - User ID to delete preferences for
+   * Deletes user preferences for the authenticated user
+   * @param {string} userId - User ID to delete preferences for; must equal the authenticated user's id (a mismatch is rejected)
    * @returns {Promise<void>} Promise resolving when deletion is complete
-   * @throws {Error} If the API call fails
+   * @throws {Error} If the API call fails or userId does not match the authenticated user
    * @public
    * @example
    * ```typescript
-   * await userPreferenceAPI.deleteUserPreference('user123');
+   * await userPreferenceAPI.deleteUserPreference(authenticatedUserId);
    * ```
    */
   public async deleteUserPreference(userId: string): Promise<void> {
@@ -444,7 +482,8 @@ export class UserPreference {
     }
 
     try {
-      const resource = endPointMap.userPreference(orgId, userId);
+      const authorizedUserId = this.resolveAuthorizedUserId(userId, 'deleteUserPreference');
+      const resource = endPointMap.userPreference(orgId, authorizedUserId);
 
       LoggerProxy.info('Making API request to delete user preferences', {
         module: 'UserPreference',

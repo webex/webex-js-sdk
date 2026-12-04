@@ -104,28 +104,79 @@ describe('UserPreference', () => {
       );
     });
 
-    it('should fetch user preferences for a specific userId', async () => {
+    it('should reject fetching preferences for a different userId', async () => {
+      await expect(
+        userPreferenceAPI.getUserPreference({userId: 'specific-user-id'})
+      ).rejects.toThrow('UserPreference: userId does not match the authenticated user.');
+
+      expect(mockWebex.request).not.toHaveBeenCalled();
+      expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.USER_PREFERENCE_GET_FAILED,
+        expect.objectContaining({
+          error: 'UserPreference: userId does not match the authenticated user.',
+        }),
+        ['behavioral', 'operational']
+      );
+    });
+
+    it('should fetch user preferences when userId matches the authenticated user', async () => {
       (mockWebex.request as jest.Mock).mockResolvedValue(mockResponse);
 
-      const result = await userPreferenceAPI.getUserPreference({userId: 'specific-user-id'});
+      const result = await userPreferenceAPI.getUserPreference({userId: 'test-user-id'});
 
       expect(mockWebex.request).toHaveBeenCalledWith({
         service: 'wcc-api-gateway',
-        resource: 'organization/test-org-id/user-preference/specific-user-id',
+        resource: 'organization/test-org-id/user-preference/test-user-id',
         method: HTTP_METHODS.GET,
         body: undefined,
       });
       expect(result).toEqual(mockPreference);
     });
 
-    it('should fetch user preferences with pagination parameters', async () => {
+    it('should URI-encode the userId path segment', async () => {
+      const unsafeId = 'user/with?special#chars';
+      mockGetUserId.mockReturnValue(unsafeId);
       (mockWebex.request as jest.Mock).mockResolvedValue(mockResponse);
 
-      const result = await userPreferenceAPI.getUserPreference({page: 1, pageSize: 50});
+      await userPreferenceAPI.getUserPreference();
 
       expect(mockWebex.request).toHaveBeenCalledWith({
         service: 'wcc-api-gateway',
-        resource: 'organization/test-org-id/user-preference/test-user-id?page=1&pageSize=50',
+        resource: `organization/test-org-id/user-preference/${encodeURIComponent(unsafeId)}`,
+        method: HTTP_METHODS.GET,
+        body: undefined,
+      });
+      mockGetUserId.mockReturnValue('test-user-id');
+    });
+
+    it.each([
+      ['page', {page: -1}],
+      ['page', {page: 1.5}],
+      ['pageSize', {pageSize: NaN}],
+      ['pageSize', {pageSize: '1&x=y' as unknown as number}],
+    ])('should reject invalid pagination parameters (%s): %j', async (_name, params) => {
+      await expect(userPreferenceAPI.getUserPreference(params)).rejects.toThrow(
+        'UserPreference: page/pageSize must be a non-negative integer.'
+      );
+
+      expect(mockWebex.request).not.toHaveBeenCalled();
+      expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.USER_PREFERENCE_GET_FAILED,
+        expect.objectContaining({
+          error: 'UserPreference: page/pageSize must be a non-negative integer.',
+        }),
+        ['behavioral', 'operational']
+      );
+    });
+
+    it('should fetch user preferences with pagination parameters', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      const result = await userPreferenceAPI.getUserPreference({page: 0, pageSize: 50});
+
+      expect(mockWebex.request).toHaveBeenCalledWith({
+        service: 'wcc-api-gateway',
+        resource: 'organization/test-org-id/user-preference/test-user-id?page=0&pageSize=50',
         method: HTTP_METHODS.GET,
         body: undefined,
       });
@@ -187,6 +238,21 @@ describe('UserPreference', () => {
 
     afterEach(() => {
       jest.restoreAllMocks();
+    });
+
+    it('should reject creating preferences for a different userId', async () => {
+      await expect(
+        userPreferenceAPI.createUserPreference({...mockCreateRequest, userId: 'other-user-id'})
+      ).rejects.toThrow('UserPreference: userId does not match the authenticated user.');
+
+      expect(mockWebex.request).not.toHaveBeenCalled();
+      expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.USER_PREFERENCE_CREATE_FAILED,
+        expect.objectContaining({
+          error: 'UserPreference: userId does not match the authenticated user.',
+        }),
+        ['behavioral', 'operational']
+      );
     });
 
     it('should create user preferences successfully', async () => {
@@ -274,6 +340,32 @@ describe('UserPreference', () => {
 
     afterEach(() => {
       jest.restoreAllMocks();
+    });
+
+    it.each([
+      [
+        'update',
+        METRIC_EVENT_NAMES.USER_PREFERENCE_UPDATE_FAILED,
+        (api: UserPreference) => api.updateUserPreference('other-user-id', mockUpdateRequest),
+      ],
+      [
+        'delete',
+        METRIC_EVENT_NAMES.USER_PREFERENCE_DELETE_FAILED,
+        (api: UserPreference) => api.deleteUserPreference('other-user-id'),
+      ],
+    ])("should reject %s of another user's preferences", async (_name, failedEvent, call) => {
+      await expect(call(userPreferenceAPI)).rejects.toThrow(
+        'UserPreference: userId does not match the authenticated user.'
+      );
+
+      expect(mockWebex.request).not.toHaveBeenCalled();
+      expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+        failedEvent,
+        expect.objectContaining({
+          error: 'UserPreference: userId does not match the authenticated user.',
+        }),
+        ['behavioral', 'operational']
+      );
     });
 
     it('should update user preferences successfully', async () => {

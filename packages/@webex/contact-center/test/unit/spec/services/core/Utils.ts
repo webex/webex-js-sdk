@@ -3,6 +3,10 @@ import LoggerProxy from '../../../../../src/logger-proxy';
 import WebexRequest from '../../../../../src/services/core/WebexRequest';
 import {LoginOption, WebexRequestPayload} from '../../../../../src/types';
 import {Failure} from '../../../../../src/services/core/GlobalTypes';
+import {
+  MAX_DIAL_NUMBER_LENGTH,
+  MAX_DIAL_PLAN_REGEX_LENGTH,
+} from '../../../../../src/services/core/constants';
 
 // Mock dependencies
 jest.mock('../../../../../src/logger-proxy', () => ({
@@ -1000,6 +1004,62 @@ describe('Utils', () => {
           'Dial number is empty or undefined.',
           expect.objectContaining({module: 'Utils', method: 'isValidDialNumber'})
         );
+      });
+    });
+
+    describe('unsafe and oversized dial plan handling', () => {
+      beforeEach(() => {
+        (LoggerProxy.warn as jest.Mock).mockClear();
+      });
+
+      it.each(['^(\\d+)+$', '(a*)*', '(\\d|\\d)+', '^(\\d+\\d*)+$', '(\\d)\\1'])(
+        'should reject nested-quantifier dial plan patterns without evaluating them: %s',
+        (regex) => {
+          const unsafeEntry = {name: 'Unsafe Entry', prefix: '', regex, strippedChars: ''};
+          const regexSpy = jest.spyOn(global, 'RegExp');
+
+          const result = Utils.isValidDialNumber('1'.repeat(29) + 'a', [unsafeEntry]);
+
+          expect(result).toBe(false);
+          expect(regexSpy).not.toHaveBeenCalledWith(regex);
+          expect(LoggerProxy.warn).toHaveBeenCalledWith(expect.stringContaining('Unsafe Entry'), {
+            module: 'Utils',
+            method: 'isValidDialNumber',
+          });
+          regexSpy.mockRestore();
+        }
+      );
+
+      it.each([anyFormatEntry.regex, usOnlyEntry.regex, '^[0-9]{10,15}$', '^[0-9]+$'])(
+        'should accept safe stock dial plan patterns: %s',
+        (regex) => {
+          expect(Utils.isUnsafeDialPlanRegex(regex)).toBe(false);
+        }
+      );
+
+      it('should return false for dial numbers longer than MAX_DIAL_NUMBER_LENGTH', () => {
+        const input = '1'.repeat(MAX_DIAL_NUMBER_LENGTH + 1);
+
+        expect(Utils.isValidDialNumber(input, [anyFormatEntry])).toBe(false);
+        expect(LoggerProxy.warn).toHaveBeenCalledTimes(1);
+        const [message] = (LoggerProxy.warn as jest.Mock).mock.calls[0];
+        expect(message).not.toContain(input);
+      });
+
+      it('should skip dial plan patterns longer than MAX_DIAL_PLAN_REGEX_LENGTH', () => {
+        const longEntry = {
+          name: 'Too Long',
+          prefix: '',
+          regex: '1'.repeat(MAX_DIAL_PLAN_REGEX_LENGTH + 1),
+          strippedChars: '',
+        };
+
+        expect(Utils.isValidDialNumber('12223334567', [longEntry])).toBe(false);
+        expect(Utils.isValidDialNumber('12223334567', [longEntry, usOnlyEntry])).toBe(true);
+        expect(LoggerProxy.warn).toHaveBeenCalledWith(expect.stringContaining('Too Long'), {
+          module: 'Utils',
+          method: 'isValidDialNumber',
+        });
       });
     });
 
