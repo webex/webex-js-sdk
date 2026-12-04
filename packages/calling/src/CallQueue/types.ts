@@ -27,11 +27,6 @@ export type CallQueueAgentStatus = {
   queues: CallQueue[];
 };
 
-export type CallQueueCatalogPage = {
-  entries: Array<{id: string; name?: string}>;
-  next?: string;
-};
-
 export type CallQueueJoinUpdate = {
   id: string;
   available: boolean;

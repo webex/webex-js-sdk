@@ -3,7 +3,6 @@ import {
   applyCallQueueEvent,
   applyQueueNames,
   normalizeAcdState,
-  parseCallQueueCatalog,
   parseCallQueueSettings,
   publicApiId,
   queueIdKey,
@@ -16,7 +15,7 @@ describe('call queue state', () => {
     expect(atob(encoded)).toBe(`ciscospark://us/${type}/${id}`);
     expect(publicApiId(encoded, type)).toBe(encoded);
   });
-  it('matches CSG UUIDs to encoded queue catalog IDs without changing other IDs', () => {
+  it('matches raw UUIDs to encoded queue IDs without changing other IDs', () => {
     const id = '4ab6bdda-c684-48f3-9217-60fdbb8049b3';
     const encodedQueue =
       'Y2lzY29zcGFyazovL3VzL0NBTExfUVVFVUUvNGFiNmJkZGEtYzY4NC00OGYzLTkyMTctNjBmZGJiODA0OWIz';
@@ -147,21 +146,11 @@ describe('call queue state', () => {
     });
   });
 
-  describe('queue catalog names', () => {
-    it('reads display names and the next page link', () => {
-      const page = parseCallQueueCatalog({
-        queues: [{id: 'queue-1', name: 'TestQueue', extension: '4000'}, {enabled: true}],
-        paging: {next: 'https://integration.webexapis.com/v1/telephony/config/queues?offset=1'},
-      });
-
-      expect(page.entries).toEqual([{id: 'queue-1', name: 'TestQueue'}]);
-      expect(page.next).toContain('offset=1');
-    });
-
+  describe('queue names', () => {
     it('fills only a missing name', () => {
       const names = new Map([
         ['queue-1', 'TestQueue'],
-        ['queue-2', 'Catalog name'],
+        ['queue-2', 'Resolved name'],
       ]);
       const status = {
         acdState: ACD_STATE.SIGN_OUT,
