@@ -137,7 +137,7 @@ Definition of done:
 
 | Area             | Tooling | Version |
 | ---------------- | ------- | ------- |
-| Language runtime | TypeScript sources (one JavaScript entry, `src/webex.js`, and a JavaScript keepalive worker) on node | node 22.14 for workspace development (workspace root `AGENTS.md`; `.nvmrc` `lts/jod`); package `engines` `>=20.x`; typescript `5.4.5` |
+| Language runtime | TypeScript sources (one JavaScript entry, `src/webex.js`, and a JavaScript keepalive worker) on node | node 22.14 for workspace development (workspace root `AGENTS.md`; `.nvmrc` `lts/jod`); package `engines` `>=22.0.0`; typescript `5.4.5` |
 | Build tool       | yarn workspaces, `@webex/legacy-tools` over babel, and `tsc` for declarations | yarn `3.4.1` (root `packageManager`) |
 | Test framework   | jest through `webex-legacy-tools test --unit --runner jest`, `@webex/jest-config-legacy` extended by `jest.config.js`, `@webex/test-helper-mock-webex` | jest `27.5.1` |
 | Lint/format      | eslint with the monorepo root `.eslintrc.js` (the package has none of its own), prettier | eslint `^8.24.0`, prettier `2.5.1` |
