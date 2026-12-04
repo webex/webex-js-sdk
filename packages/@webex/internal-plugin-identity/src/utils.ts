@@ -8,12 +8,16 @@ import {fromByteArray} from 'base64-js';
 
 import {
   CSR_SIGNATURE_HASH_ALGORITHM,
+  CUSTOMER_CERTIFICATE_SIGNATURE_ALGORITHM_OIDS,
   ECDSA_P256_KEY_ALGORITHM,
   ECDSA_SHA256_SIGN_ALGORITHM,
   GENERAL_NAME_TYPE_RFC822_NAME,
   OID_BASIC_CONSTRAINTS,
   OID_COMMON_NAME,
+  OID_EKU_EMAIL_PROTECTION,
+  OID_EKU_WEBEX_ZERO_TRUST_IDENTITY,
   OID_EMAIL_ADDRESS,
+  OID_EXTENDED_KEY_USAGE,
   OID_P256_CURVE,
   OID_SUBJECT_ALT_NAME,
   RAW_EC_P256_KEY_LENGTH,
@@ -161,6 +165,8 @@ export function validatePemCertificateRoots(pemString: string): Uint8Array[] {
 
 /**
  * Verifies the customer certificate chain and that the leaf represents the requested user.
+ * The leaf must include an accepted identity EKU and use an RSA or ECDSA signature with SHA-256,
+ * SHA-384, or SHA-512.
  * @param {Uint8Array[]} certificateChainDer
  * @param {string} rootsPem
  * @param {string} email
@@ -181,6 +187,27 @@ export async function verifyIdentityCertificateChain(
     return new pkijs.Certificate({schema: result});
   });
   const [leafCertificate] = certificates;
+  const extendedKeyUsage = leafCertificate.extensions?.find(
+    (extension) => extension.extnID === OID_EXTENDED_KEY_USAGE
+  )?.parsedValue as pkijs.ExtKeyUsage | undefined;
+
+  if (
+    !extendedKeyUsage?.keyPurposes.some(
+      (oid) => oid === OID_EKU_EMAIL_PROTECTION || oid === OID_EKU_WEBEX_ZERO_TRUST_IDENTITY
+    )
+  ) {
+    throw new Error('Customer certificate EKU does not allow identity use');
+  }
+
+  if (
+    !CUSTOMER_CERTIFICATE_SIGNATURE_ALGORITHM_OIDS.has(leafCertificate.signature.algorithmId) ||
+    !CUSTOMER_CERTIFICATE_SIGNATURE_ALGORITHM_OIDS.has(
+      leafCertificate.signatureAlgorithm.algorithmId
+    )
+  ) {
+    throw new Error('Customer certificate signature algorithm is not supported');
+  }
+
   const normalizedEmail = email.toLowerCase();
   const hasEmailAddress = leafCertificate.subject.typesAndValues.some(
     ({type, value}) =>

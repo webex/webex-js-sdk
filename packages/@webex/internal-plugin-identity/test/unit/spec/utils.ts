@@ -26,8 +26,29 @@ const NOW = new Date('2026-10-08T12:00:00Z');
 
 let nextSerialNumber = 1;
 
+type SignatureHash = 'SHA-256' | 'SHA-384' | 'SHA-512';
+
+interface IssuerSignature {
+  hash: SignatureHash;
+  keyType: 'ECDSA' | 'RSA';
+}
+
 function generateKeyPair(): Promise<CryptoKeyPair> {
   return crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, ['sign', 'verify']);
+}
+
+/** WebCrypto binds the hash to an RSA key, so the key has to be generated for the target hash. */
+function generateRsaKeyPair(hash: SignatureHash): Promise<CryptoKeyPair> {
+  return crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash,
+    },
+    true,
+    ['sign', 'verify']
+  );
 }
 
 interface MakeCertificateOptions {
@@ -42,6 +63,13 @@ interface MakeCertificateOptions {
   issuer?: {certificate: pkijs.Certificate; keyPair: CryptoKeyPair};
   isCA?: boolean;
   commonName?: string;
+  ekuOids?: string[] | null;
+  /** Defaults to SHA-256. Must be supported by the issuer's key. */
+  signatureHash?: SignatureHash;
+  /** Overwrites the signed (tbsCertificate) algorithm identifier after signing. */
+  signedAlgorithmOid?: string;
+  /** Overwrites the outer signatureAlgorithm identifier after signing. */
+  outerAlgorithmOid?: string;
 }
 
 interface TestCertificate {
@@ -59,6 +87,10 @@ async function makeCertificate({
   issuer,
   isCA = false,
   commonName = 'Test',
+  ekuOids = ['1.3.6.1.5.5.7.3.4'],
+  signatureHash = 'SHA-256',
+  signedAlgorithmOid,
+  outerAlgorithmOid,
 }: MakeCertificateOptions = {}): Promise<TestCertificate> {
   const certificate = new pkijs.Certificate();
 
@@ -107,11 +139,30 @@ async function makeCertificate({
       })
     );
   }
+  if (ekuOids) {
+    certificate.extensions.push(
+      new pkijs.Extension({
+        extnID: pkijs.id_ExtKeyUsage,
+        extnValue: new pkijs.ExtKeyUsage({keyPurposes: ekuOids}).toSchema().toBER(false),
+      })
+    );
+  }
 
   const certificateKeyPair = keyPair ?? (await generateKeyPair());
 
   await certificate.subjectPublicKeyInfo.importKey(certificateKeyPair.publicKey);
-  await certificate.sign((issuer?.keyPair ?? certificateKeyPair).privateKey, 'SHA-256');
+  await certificate.sign((issuer?.keyPair ?? certificateKeyPair).privateKey, signatureHash);
+  // sign() makes both fields the same object and toSchema() reuses the TBS bytes cached by
+  // sign(), so each field gets its own instance and the TBS is re-encoded to change them separately.
+  if (signedAlgorithmOid) {
+    certificate.signature = new pkijs.AlgorithmIdentifier({algorithmId: signedAlgorithmOid});
+    certificate.tbsView = new Uint8Array(certificate.encodeTBS().toBER());
+  }
+  if (outerAlgorithmOid) {
+    certificate.signatureAlgorithm = new pkijs.AlgorithmIdentifier({
+      algorithmId: outerAlgorithmOid,
+    });
+  }
 
   return {
     certificate,
@@ -130,6 +181,10 @@ async function makeChain({
   subjectEmail,
   intermediateCount = 1,
   forgeLeafSignature = false,
+  leafEkuOids,
+  leafSignature,
+  leafSignedAlgorithmOid,
+  leafOuterAlgorithmOid,
 }: {
   /** Leaf email as an rfc822Name subject alternative name. */
   emailSan?: string;
@@ -137,8 +192,22 @@ async function makeChain({
   subjectEmail?: string;
   intermediateCount?: number;
   forgeLeafSignature?: boolean;
+  leafEkuOids?: string[] | null;
+  /** Signs the leaf with a freshly generated issuer key of this type and hash. */
+  leafSignature?: IssuerSignature;
+  leafSignedAlgorithmOid?: string;
+  leafOuterAlgorithmOid?: string;
 }): Promise<{leafFirstChainDer: Uint8Array[]; rootDer: Uint8Array; rootPem: string}> {
-  const root = await makeCertificate({isCA: true, commonName: 'Root'});
+  const leafIssuerKeyPair = leafSignature
+    ? await (leafSignature.keyType === 'RSA'
+        ? generateRsaKeyPair(leafSignature.hash)
+        : generateKeyPair())
+    : undefined;
+  const root = await makeCertificate({
+    isCA: true,
+    commonName: 'Root',
+    keyPair: intermediateCount === 0 ? leafIssuerKeyPair : undefined,
+  });
   const intermediates: TestCertificate[] = [];
   let issuer = root;
 
@@ -148,6 +217,7 @@ async function makeChain({
       issuer,
       isCA: true,
       commonName: `Intermediate ${i + 1}`,
+      keyPair: i === intermediateCount - 1 ? leafIssuerKeyPair : undefined,
     });
     intermediates.unshift(issuer);
   }
@@ -160,6 +230,10 @@ async function makeChain({
     subjectEmail,
     issuer: leafIssuer,
     commonName: 'Leaf',
+    ...(leafEkuOids !== undefined ? {ekuOids: leafEkuOids} : {}),
+    signatureHash: leafSignature?.hash,
+    signedAlgorithmOid: leafSignedAlgorithmOid,
+    outerAlgorithmOid: leafOuterAlgorithmOid,
   });
 
   return {
@@ -606,6 +680,90 @@ describe('identity utils', () => {
 
   describe('verifyIdentityCertificateChain', () => {
     const USER_EMAIL = 'user@example.com';
+
+    [
+      {keyType: 'RSA', hash: 'SHA-256'},
+      {keyType: 'RSA', hash: 'SHA-384'},
+      {keyType: 'RSA', hash: 'SHA-512'},
+      {keyType: 'ECDSA', hash: 'SHA-256'},
+      {keyType: 'ECDSA', hash: 'SHA-384'},
+      {keyType: 'ECDSA', hash: 'SHA-512'},
+    ].forEach((leafSignature: IssuerSignature) => {
+      it(`accepts a leaf signed with ${leafSignature.keyType} and ${leafSignature.hash}`, async () => {
+        const {leafFirstChainDer, rootPem} = await makeChain({
+          emailSan: USER_EMAIL,
+          leafSignature,
+        });
+
+        assert.isUndefined(
+          await verifyIdentityCertificateChain(leafFirstChainDer, rootPem, USER_EMAIL)
+        );
+      });
+    });
+
+    [
+      {ekuOids: ['1.3.6.1.5.5.7.3.4'], name: 'Email Protection'},
+      {ekuOids: ['1.3.6.1.4.1.9.21.6.1'], name: 'Webex Zero-Trust Identity'},
+      {
+        ekuOids: ['1.3.6.1.5.5.7.3.4', '1.3.6.1.4.1.9.21.6.1'],
+        name: 'both accepted',
+      },
+    ].forEach(({ekuOids, name}) => {
+      it(`accepts a leaf with ${name} EKU`, async () => {
+        const {leafFirstChainDer, rootPem} = await makeChain({
+          emailSan: USER_EMAIL,
+          leafEkuOids: ekuOids,
+        });
+
+        assert.isUndefined(
+          await verifyIdentityCertificateChain(leafFirstChainDer, rootPem, USER_EMAIL)
+        );
+      });
+    });
+
+    [
+      {ekuOids: null, name: 'without an EKU extension'},
+      {ekuOids: ['1.3.6.1.5.5.7.3.1'], name: 'with only serverAuth EKU'},
+    ].forEach(({ekuOids, name}) => {
+      it(`rejects a leaf ${name}`, async () => {
+        const {leafFirstChainDer, rootPem} = await makeChain({
+          emailSan: USER_EMAIL,
+          leafEkuOids: ekuOids,
+        });
+
+        await assert.isRejected(
+          verifyIdentityCertificateChain(leafFirstChainDer, rootPem, USER_EMAIL),
+          /^Customer certificate EKU does not allow identity use$/
+        );
+      });
+    });
+
+    [
+      {
+        name: 'both signature algorithm fields',
+        fields: {
+          leafSignedAlgorithmOid: '1.2.840.113549.1.1.5',
+          leafOuterAlgorithmOid: '1.2.840.113549.1.1.5',
+        },
+      },
+      {
+        name: 'the signed signature algorithm field only',
+        fields: {leafSignedAlgorithmOid: '1.2.840.113549.1.1.5'},
+      },
+      {
+        name: 'the outer signature algorithm field only',
+        fields: {leafOuterAlgorithmOid: '1.2.840.113549.1.1.5'},
+      },
+    ].forEach(({name, fields}) => {
+      it(`rejects a leaf with an unsupported algorithm in ${name}`, async () => {
+        const {leafFirstChainDer, rootPem} = await makeChain({emailSan: USER_EMAIL, ...fields});
+
+        await assert.isRejected(
+          verifyIdentityCertificateChain(leafFirstChainDer, rootPem, USER_EMAIL),
+          /^Customer certificate signature algorithm is not supported$/
+        );
+      });
+    });
 
     [
       {leafEmail: {}, identity: 'no email'},

@@ -21,6 +21,28 @@ export const OID_SUBJECT_ALT_NAME = '2.5.29.17';
 /** X.509 extension basicConstraints (id-ce-basicConstraints, RFC 5280). */
 export const OID_BASIC_CONSTRAINTS = '2.5.29.19';
 
+/** X.509 extension extendedKeyUsage (id-ce-extKeyUsage, RFC 5280). */
+export const OID_EXTENDED_KEY_USAGE = '2.5.29.37';
+
+/** id-kp-emailProtection (RFC 5280). */
+export const OID_EKU_EMAIL_PROTECTION = '1.3.6.1.5.5.7.3.4';
+
+/**
+ * Webex Zero-Trust Identity EKU from UCF's
+ * webex-apps/spark-client-framework/Services/MediaEncryptionService/service/src/CustomerCertificateSelector.cpp.
+ */
+export const OID_EKU_WEBEX_ZERO_TRUST_IDENTITY = '1.3.6.1.4.1.9.21.6.1';
+
+/** RSA PKCS#1 v1.5 and ECDSA certificate signatures using SHA-256, SHA-384, or SHA-512. */
+export const CUSTOMER_CERTIFICATE_SIGNATURE_ALGORITHM_OIDS: ReadonlySet<string> = new Set([
+  '1.2.840.113549.1.1.11',
+  '1.2.840.113549.1.1.12',
+  '1.2.840.113549.1.1.13',
+  '1.2.840.10045.4.3.2',
+  '1.2.840.10045.4.3.3',
+  '1.2.840.10045.4.3.4',
+]);
+
 /** Named curve secp256r1 / prime256v1 / NIST P-256 (RFC 5480). */
 export const OID_P256_CURVE = '1.2.840.10045.3.1.7';
 
