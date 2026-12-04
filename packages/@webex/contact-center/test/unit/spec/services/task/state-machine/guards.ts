@@ -1,4 +1,9 @@
-import {guards, GuardParams} from '../../../../../../src/services/task/state-machine/guards';
+import {
+  guards,
+  GuardParams,
+  getSelfAgentId,
+  shouldWrapUpForThisAgent,
+} from '../../../../../../src/services/task/state-machine/guards';
 import {
   TaskContext,
   TaskEventPayload,
@@ -834,6 +839,102 @@ describe('State Machine Guards', () => {
       expect(
         guards.isPrimaryMediaOnHold(createParams(ctx, createEventWithTaskData(taskData)))
       ).toBe(false);
+    });
+  });
+
+  describe('trusted identity enforcement', () => {
+    it('getSelfAgentId uses trusted uiControlConfig agentId only', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: 'trusted-agent'},
+        taskData: createTaskData({agentId: 'server-data-agent'}),
+      });
+      const eventTaskData = createTaskData({agentId: 'server-event-agent'});
+
+      const result = getSelfAgentId(ctx, eventTaskData);
+
+      expect(result).toBe('trusted-agent');
+    });
+
+    it('getSelfAgentId returns undefined without trusted identity', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: undefined as unknown as string},
+        taskData: createTaskData({agentId: 'server-data-agent'}),
+      });
+      const eventTaskData = createTaskData({agentId: 'server-event-agent'});
+
+      const result = getSelfAgentId(ctx, eventTaskData);
+
+      expect(result).toBeUndefined();
+    });
+
+    it('shouldWrapUpForThisAgent honors pending list only for trusted self', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: undefined as unknown as string},
+        taskData: createTaskData({agentId: 'server-data-agent'}),
+      });
+      const taskData = createTaskData({
+        agentsPendingWrapUp: ['server-data-agent'],
+        agentId: 'server-data-agent',
+      } as Partial<TaskData>);
+
+      const result = shouldWrapUpForThisAgent(ctx, taskData);
+
+      expect(result).toBe(false);
+    });
+
+    it('shouldWrapUpForThisAgent owner grant requires trusted self', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: undefined as unknown as string},
+        taskData: createTaskData({agentId: 'server-data-agent'}),
+      });
+      const taskData = createTaskData({
+        agentId: 'server-data-agent',
+        interaction: {
+          ...createTaskData().interaction,
+          owner: 'server-data-agent',
+        },
+      });
+
+      const result = shouldWrapUpForThisAgent(ctx, taskData);
+
+      expect(result).toBe(false);
+    });
+
+    it('shouldWrapUp CONFERENCE_END pending grant uses trusted self', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: undefined as unknown as string},
+        taskData: createTaskData({agentId: 'server-data-agent'}),
+      });
+      const taskData = createTaskData({
+        agentsPendingWrapUp: ['server-data-agent'],
+        agentId: 'server-data-agent',
+      } as Partial<TaskData>);
+      const event = {
+        type: TaskEvent.CONFERENCE_END,
+        taskData,
+      } as unknown as TaskEventPayload;
+
+      const result = guards.shouldWrapUp(createParams(ctx, event));
+
+      expect(result).toBe(false);
+    });
+
+    it('valid self-owned wrap-up still transitions', () => {
+      const ctx = createContext({
+        uiControlConfig: {agentId: 'auth-agent'},
+        taskData: createTaskData({agentId: 'auth-agent'}),
+      });
+      const taskData = createTaskData({
+        agentId: 'auth-agent',
+        interaction: {
+          ...createTaskData().interaction,
+          owner: 'auth-agent',
+        },
+      });
+
+      const result = shouldWrapUpForThisAgent(ctx, taskData);
+
+      expect(result).toBe(true);
     });
   });
 });

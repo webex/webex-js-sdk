@@ -53,6 +53,15 @@ export default class AgentConfigService {
    * @public
    */
   public async getAgentConfig(orgId: string, agentId: string): Promise<Profile> {
+    const authenticatedOrgId = this.webexReq.getOrgId();
+    if (orgId !== authenticatedOrgId) {
+      const error = new Error('ORG_ID_MISMATCH');
+      LoggerProxy.error(`getAgentConfig call failed with ${error}`, {
+        module: CONFIG_FILE_NAME,
+        method: METHODS.GET_AGENT_CONFIG,
+      });
+      throw error;
+    }
     try {
       const orgConfigPromise = this.getOrgDesktopLoginConfig(orgId);
       const userConfigPromise = this.getUserDesktopLoginConfig(orgId, agentId);
@@ -170,6 +179,15 @@ export default class AgentConfigService {
     orgId: string,
     ciUserId: string
   ): Promise<UserDesktopLoginResponse> {
+    const authenticatedOrgId = this.webexReq.getOrgId();
+    if (orgId !== authenticatedOrgId) {
+      const error = new Error('ORG_ID_MISMATCH');
+      LoggerProxy.error(`getUserDesktopLoginConfig call failed with ${error}`, {
+        module: CONFIG_FILE_NAME,
+        method: METHODS.GET_USER_DESKTOP_LOGIN_CONFIG,
+      });
+      throw error;
+    }
     LoggerProxy.info('Fetching user desktop-login configuration', {
       module: CONFIG_FILE_NAME,
       method: METHODS.GET_USER_DESKTOP_LOGIN_CONFIG,

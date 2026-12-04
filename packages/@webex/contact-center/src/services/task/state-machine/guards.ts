@@ -36,8 +36,8 @@ export const getTaskDataFromEvent = (event?: TaskEventPayload): TaskData | undef
     ? (event as {taskData?: TaskData}).taskData
     : undefined;
 
-export const getSelfAgentId = (context: TaskContext, taskData?: TaskData): string | undefined =>
-  context.uiControlConfig?.agentId ?? context.taskData?.agentId ?? taskData?.agentId;
+export const getSelfAgentId = (context: TaskContext, _taskData?: TaskData): string | undefined =>
+  context.uiControlConfig?.agentId;
 
 export const isSelfConsultingAgent = (context: TaskContext, taskData?: TaskData): boolean => {
   const selfAgentId = getSelfAgentId(context, taskData);
