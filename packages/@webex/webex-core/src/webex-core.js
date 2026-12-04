@@ -35,6 +35,7 @@ import EmbargoInterceptor from './interceptors/embargo';
 import DefaultOptionsInterceptor from './interceptors/default-options';
 import HostMapInterceptor from './lib/interceptors/hostmap';
 import config from './config';
+import fedRampServices from './lib/services/service-fed-ramp';
 import {makeWebexStore} from './lib/storage';
 import mixinWebexCorePlugins from './lib/webex-core-plugin-mixin';
 import mixinWebexInternalCorePlugins from './lib/webex-internal-core-plugin-mixin';
@@ -333,7 +334,12 @@ const WebexCore = AmpState.extend({
    * @returns {WebexCore}
    */
   initialize(attrs = {}) {
-    this.config = merge({}, config, attrs.config);
+    // Choose defaults before merging application options. Otherwise services v2
+    // cannot distinguish an SDK-provided commercial seed from an explicit URL.
+    const fedrampDefaults = get(attrs, 'config.fedramp', config.fedramp)
+      ? {services: {discovery: fedRampServices}}
+      : {};
+    this.config = merge({}, config, fedrampDefaults, attrs.config);
 
     // There's some unfortunateness with the way {@link AmpersandState#children}
     // get initialized. We'll fire the change:config event so that
