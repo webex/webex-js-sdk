@@ -369,6 +369,14 @@ sequenceDiagram
 
 ### Station login, logout, and agent state
 
+`stationLoginInternal()` constructs and sends the station request. `configureStationCalling()`
+sets the selected login option and local voice requirement; `initializeWebCalling()` uses it for
+normal station-login Calling setup. `handleDeviceType()` retains the existing reload Calling setup.
+`updateWellnessSession()` accepts the backend session ID. `initializeRTDWebSocket()` owns RTD setup.
+`removeEventListeners()` groups deregistration cleanup. The connection-lost listener uses the same
+callback reference for subscription and removal, fixing the previous listener leak so reconnect
+events after deregistration no longer trigger silent relogin.
+
 ```mermaid
 sequenceDiagram
   participant App
@@ -610,9 +618,9 @@ stateDiagram-v2
 - Guards: `allowAutomatedRelogin` decides the relogin; `isSocketReconnected` decides whether a
   `connectionLost` event triggers recovery.
 - Station login is a separate backend state; registration neither logs in nor logs out.
-- PartiallyTornDown: TaskManager, message, and connection listeners are removed (except the two
-  identity defects in Pitfalls and constraints) and wxApp state is torn down, but the sockets may stay
-  open and `agentConfig` may remain set. A later `register()` attaches the listeners again.
+- PartiallyTornDown: TaskManager, message, and connection listeners are removed (except the remaining
+  `TASK_MERGED` cleanup gap in Pitfalls and constraints) and wxApp state is torn down, but the sockets
+  may stay open and `agentConfig` may remain set. A later `register()` attaches the listeners again.
 - No terminal state except Unusable; register and deregister can repeat on one instance.
 
 ## Protocol and wire format
@@ -646,7 +654,7 @@ Authenticated REST initiates direct data/config operations and AQM agent/task op
 ## Pitfalls and constraints
 
 - READY-time construction and `register()` are different lifecycle boundaries; moving collaborator creation into `register()` can duplicate listeners and use uninitialized host services.
-- Listener cleanup must use the same bound function identities registered during setup or repeated register/deregister cycles will leak handlers. Known defects in current code: `setupEventListeners()` registers `handleConnectionLost.bind(this)` while `deregister()` removes the unbound method, so the `connectionLost` listener stays attached and each `register()` adds another; `deregister()` never removes the `TASK_MERGED` TaskManager listener. The deregister test asserts only the `off` arguments.
+- Listener cleanup must use the same callback identities registered during setup. `setupEventListeners()` and `removeEventListeners()` share the `handleConnectionLost` arrow callback, so deregistration removes that listener. Repeated `register()` calls without matching deregistration still add duplicate listeners. A separate cleanup gap remains: `deregister()` never removes the `TASK_MERGED` TaskManager listener.
 - `deregister()` reads `agentConfig.webRtcEnabled` without a guard, so a call with no agent configuration (registration never succeeded, or a second deregister) throws a TypeError after listener removal and wxApp teardown but before the sockets close.
 - `types` resolves to the declarations of `src/index.ts`, whose default export is `ContactCenter`, while `main` loads the built `src/webex.js`, whose default export is the `Webex` constructor; the named exports agree because `src/webex.js` re-exports the barrel.
 - The `startOutdial` JSDoc in `src/cc.ts` lists errors (agent not configured for outbound, invalid E.164 number, agent not Available) and an example that calls `task.on` on the result; the method performs none of those checks and resolves with the offer notification, not a `Task`.
@@ -708,8 +716,8 @@ All rows are unit level (Jest through `yarn workspace @webex/contact-center test
 | CONTACT_CENTER-R-001, `INV-001` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | READY-time ownership and initialization order are asserted; none |
 | CONTACT_CENTER-R-002 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | register success/failure and log-upload path are covered; none |
 | CONTACT_CENTER-R-003, `INV-003` | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/UserPreference.ts`, `test/unit/spec/services/task/dialer.ts`, `test/unit/spec/services/Queue.ts`, `test/unit/spec/services/EntryPoint.ts` | `test/unit/spec/cc.ts` | Add direct tests proving disabled skip/remove flags throw before dialer invocation |
-| CONTACT_CENTER-R-004 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | listener/resource cleanup and error propagation are covered; the test does not assert that the registered `connectionLost` and `TASK_MERGED` callbacks are the ones removed, nor a deregister without agent configuration |
-| CONTACT_CENTER-R-005, `INV-005` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | relogin policy is covered through `silentRelogin`; add a direct `handleConnectionLost` case |
+| CONTACT_CENTER-R-004 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | `connectionLost` registration/removal callback identities, listener/resource cleanup, and error propagation are asserted; a real EventEmitter deregistration cycle, `TASK_MERGED` cleanup, and deregistration without agent configuration remain uncovered |
+| CONTACT_CENTER-R-005, `INV-005` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | silent relogin and the registered `connectionLost` callback cover connection loss, reconnect, disabled relogin, missing config, and ordinary keepalive; none |
 | CONTACT_CENTER-R-006, `INV-008`, `INV-009` | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | Effective-gate and organization/agent/session validation, current-session multi-login invalidation, registration-generation idle-code cache ownership, identity-free public input, exact request body, action validation, and direct-HTTP failure paths are covered; none |
 | CONTACT_CENTER-R-007, `INV-010` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | Wellness normalization on primary and RTD notification sockets, notification-session mismatch acceptance, invalid agent/org filtering, and active-session outbound validation are covered; none |
 | CONTACT_CENTER-R-008 | Unit | `test/unit/spec/wellnessSampleUtils.ts` | `test/unit/spec/wellnessSampleUtils.ts` | Standalone browser constant exposure is checked through the sample surface guard; `src/webex.js` is not loaded by a unit case |
