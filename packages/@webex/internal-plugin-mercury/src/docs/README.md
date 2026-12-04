@@ -43,7 +43,8 @@ supersedes the older session-map descriptions below for connection, replacement,
 - Failed candidates retain the active connection. Aborting a shutdown attempt immediately detaches
   the candidate socket listeners and closes the candidate without waiting for authorization.
   Disconnect waits for candidate closure as well as active socket closure. Disconnect and ordinary reconnect cancel
-  speculative shutdown work. An old socket's early 4001 close allows a pending candidate to finish.
+  speculative shutdown work. An old socket's early 4001 close allows a pending candidate to finish
+  when the established-close hook leaves recovery to the default policy.
   Late URL preparation or open completion cannot open or promote a
   superseded attempt. A retained old socket's 4001 close leaves the active connection intact.
 - `_disconnect(options)` stops transport work and awaits socket closure without emitting
@@ -69,7 +70,7 @@ The defaults preserve existing routing, retry, and close behavior.
 | --- | --- |
 | `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind`, the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury trims surrounding whitespace. A changed URL must use `wss`, omit user information and fragments (including a bare `#`), and resolve through the usual routing to a catalog host in both HA modes. A prepared route is reused only on the first attempt with an unchanged candidate. |
 | `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in `preparation`. Opening and authorizing the socket make up `setup`. Successful authorization reports `authorized` before promotion of a shutdown replacement and before `online`. Mercury checks ownership again before promotion. Error and close for one setup produce one failure. Cancellation and supersession have their own statuses. |
-| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL for an eligible close of the active, authorized socket. It runs after Mercury clears the socket and emits `offline`. Returning `true` lets the owner schedule recovery. Mercury aborts any shutdown replacement still pending from before the close and emits `offline.transient`. Returning `false` or throwing keeps the default behavior. Mercury retains ownership of offline events, `4000` metrics, and terminal closes. See `INV-003`. |
+| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL when the active, authorized socket closes outside explicit local teardown. Mercury clears the socket and emits `offline`, then calls the hook before applying the default close-code policy. This includes unknown codes, an active socket's `4001`, and `1000` with an unfamiliar reason. Returning `true` gives the owner control of recovery. Mercury cancels the shutdown replacement that was pending at close if it is still current, then emits `offline.transient`. Returning `false` or throwing applies the default policy. Local teardown and retired sockets bypass the hook. See `INV-003`. |
 
 The URL hook has a 30-second deadline for asynchronous selection. Timeout aborts selection,
 reports one preparation failure, and lets backoff continue. Asynchronous rejections also follow
@@ -251,9 +252,10 @@ to `_connectWithBackoff()`. That method wraps `_attemptConnection()` in a `backo
 attempt builds a new `Socket`, attaches listeners, prepares the URL and token, opens the socket, and
 either completes or classifies the failure and calls back into the backoff call.
 
-Inbound traffic flows `Socket` → `_onmessage()` → autowired handlers → events. Close events flow
-`Socket` → `_onclose()` → close-code policy → reconnect through `connect()`. Shutdown messages run
-the same connect path with a separate backoff map so the old socket stays up.
+Inbound traffic flows `Socket` → `_onmessage()` → autowired handlers → events. When the active,
+authorized socket closes outside explicit local teardown, `_onclose()` offers recovery to the
+established-close hook before applying the default close-code policy. Shutdown messages run the
+same connect path with a separate backoff map so the old socket stays up.
 
 The constructor (`initialize`) subscribes the plugin to three of its own events. No timers are kept
 in this module; timers live in `src/socket` and in the `backoff` library.
@@ -267,7 +269,7 @@ between `Socket` and the Mercury service (child module).
 | --------------- | ----------------- | ------------------- | ----------------------------- |
 | Connect | `connect()` → device registration → backoff attempts → `online` | Connect diagram below | Failure classes, retries, limits, abort |
 | Inbound message | `Socket` `message` → handlers → `event…` emits | Message diagram below | Handler rejections logged; routing continues |
-| Close and reconnect | `Socket` `close` → `INV-003` → `offline…` and optional reconnect | State machine section | Non-active sockets ignored; 4000 metric |
+| Close and reconnect | `Socket` `close` → established-close hook or default policy (`INV-003`) → `offline…` and optional reconnect | State machine section | Local teardown and retired sockets bypass the hook. Mercury records `4000` metrics. |
 | Disconnect and logout | `disconnect()`, `disconnectAll()`, `logout()` → abort calls → `Socket#close` | Disconnect diagram below | Abort rejects the pending connect; forced close after `forceCloseDelay` |
 | Shutdown switchover | `type: 'shutdown'` envelope → second connect → complete or failed event | Switchover diagram below | Exhausted retries emit the failed event |
 
@@ -475,7 +477,7 @@ classDiagram
 | -- | --------- | --- | ------------------ | ------------- |
 | `INV-001` | The default session id is `mercury-default-session`. Its events have no suffix; every other session's events end in `:<sessionId>`. | Existing listeners keep their event names while new sessions stay separate. | `src/mercury.js` `_emit`, `disconnect` | Gap: no unit test listens for a suffixed event |
 | `INV-002` | Normal reconnect reasons, compared lower-cased, are `idle`, `done (forced)`, `pong not received`, and `pong mismatch`. | These closes are expected and must not end the session. | `src/mercury.js` `normalReconnectReasons` | `test/unit/spec/mercury-events.js` `when a CloseEvent is received` |
-| `INV-003` | Default close policy: 1000 or 3050 with a normal reason, 1001, 1005, 1006, 1011, and 4000 with a reason other than `replaced` reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` and does not reconnect. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Other closes emit `offline.permanent` on the active socket. Only active sockets reconnect or emit transient and permanent events. The established close hook may take over the default reconnect cases and `4401`, `4404`, and `1008`. A handled close emits `offline.transient`. Protected closes and `4000` metrics remain under Mercury control. | Reconnect only when the server expects the client back. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table; `test/unit/spec/mercury.js` 4000 and 4001 cases; `test/unit/spec/recovery-hooks.js` protected and handled closes |
+| `INV-003` | The established-close hook can take over an active, authorized socket close before Mercury applies its default policy. Local teardown and retired sockets bypass the hook. A handled close emits `offline.transient` and leaves recovery to the owner. The default policy applies when the hook returns `false` or throws. By default, 1000 or 3050 with a normal reason, 1001, 1005, 1006, 1011, and 4000 with a reason other than `replaced` reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` on the active socket and skips the default reconnect. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Other closes emit `offline.permanent` on the active socket. Only active sockets reconnect or emit transient and permanent events. The `4000` metric uses the default close classification even when the hook takes over. | Let the connection owner decide how to recover while preserving the default close policy. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table; `test/unit/spec/mercury.js` 4000 and 4001 cases; `test/unit/spec/recovery-hooks.js` handled and unhandled closes |
 | `INV-004` | `connection_failed` is emitted only when the failure code is not 1006 and the backoff call has retried at least once. | Avoid noise for network drops and first attempts. | `src/mercury.js` `_attemptConnection` | Gap: no test asserts the 1006 suppression |
 | `INV-005` | Config defaults: `pingInterval` 15000, `pongTimeout` 14000, `backoffTimeMax` 32000, `backoffTimeReset` 1000, `forceCloseDelay` 2000 (ms), `beforeLogoutOptionsCloseReason` `done (forced)`. Each can be overridden by the environment variable named in `src/config.js`. | Stable keepalive and retry timing. | `src/config.js` | Gap: the unit spec loads these values but asserts none of them |
 | `INV-006` | Logout with a custom reason closes with code 3050. | 3050 plus a non-normal reason is permanent under `INV-003`. | `src/mercury.js` `logout` | `test/unit/spec/mercury.js` `#logout()` |
@@ -496,7 +498,9 @@ classDiagram
 
 ## State machine
 
-Per-session state for the active socket. Close codes are grouped by `INV-003`.
+Per-session state for the active socket under the default policy in `INV-003`.
+When the established-close hook handles a close, Mercury emits `offline.transient` and the
+connection owner decides when to reconnect.
 
 ```mermaid
 stateDiagram-v2

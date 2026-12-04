@@ -1071,7 +1071,47 @@ const Mercury = WebexPlugin.extend({
         return;
       }
 
-      let reconnectByDefault = true;
+      if (event.code === 4000) {
+        const wasReplaced = reason === 'replaced';
+        const action = isActiveSocket ? 'reconnect' : 'ignore_non_active';
+
+        this._submitMercuryClose4000Metric(event, {
+          action: wasReplaced ? 'no_action' : action,
+          isActiveSocket,
+          messageType: wasReplaced ? 'replaced' : 'other',
+        });
+      }
+
+      // Use the catalog-valid URL rather than an interceptor-rewritten native URL.
+      const socketUrl = this.resolvedWebSocketUrl || sourceSocket?.url;
+      let recoveryHandled = false;
+
+      if (wasEstablished) {
+        try {
+          const {code, reason: closeReason, wasClean} = event;
+
+          recoveryHandled =
+            this._onEstablishedSocketClose({
+              attemptId,
+              code,
+              reason: closeReason,
+              wasClean,
+              webSocketUrl: socketUrl,
+            }) === true;
+        } catch {
+          this.logger.warn(`${this.namespace}: established socket close hook failed`);
+        }
+      }
+
+      if (recoveryHandled) {
+        // Stop only the replacement that was already pending when the socket closed.
+        if (pendingSwitchover === this._shutdownSwitchoverBackoffCall) {
+          pendingSwitchover?.abort();
+        }
+        this._emit('offline.transient', event);
+
+        return;
+      }
 
       switch (event.code) {
         case 1003:
@@ -1084,21 +1124,11 @@ const Mercury = WebexPlugin.extend({
           return;
         case 4000:
           if (reason === 'replaced') {
-            this._submitMercuryClose4000Metric(event, {
-              action: 'no_action',
-              isActiveSocket,
-              messageType: 'replaced',
-            });
             this.logger.info(`${this.namespace}: socket replaced; will not reconnect`);
             if (isActiveSocket) this._emit('offline.replaced', event);
 
             return;
           }
-          this._submitMercuryClose4000Metric(event, {
-            action: isActiveSocket ? 'reconnect' : 'ignore_non_active',
-            isActiveSocket,
-            messageType: 'other',
-          });
           break;
         case 4001:
           // replaced during shutdown
@@ -1135,12 +1165,6 @@ const Mercury = WebexPlugin.extend({
             return;
           }
           break;
-        case 4401:
-        case 4404:
-        case 1008:
-          // Only a connection owner can opt into recovery for these service closes.
-          reconnectByDefault = false;
-          break;
         default:
           this.logger.info(
             `${this.namespace}: socket disconnected unexpectedly; will not reconnect`
@@ -1152,43 +1176,9 @@ const Mercury = WebexPlugin.extend({
 
       if (!isActiveSocket) return;
 
-      // Use the catalog-valid URL rather than an interceptor-rewritten native URL.
-      const socketUrl = this.resolvedWebSocketUrl || sourceSocket?.url;
-      let recoveryHandled = false;
-
-      if (wasEstablished) {
-        try {
-          const {code, reason: closeReason, wasClean} = event;
-
-          recoveryHandled =
-            this._onEstablishedSocketClose({
-              attemptId,
-              code,
-              reason: closeReason,
-              wasClean,
-              webSocketUrl: socketUrl,
-            }) === true;
-        } catch {
-          this.logger.warn(`${this.namespace}: established socket close hook failed`);
-        }
-      }
-
-      // The owner can now choose when to connect. Stop only the replacement that
-      // was already pending when the socket closed.
-      if (recoveryHandled && pendingSwitchover === this._shutdownSwitchoverBackoffCall) {
-        pendingSwitchover?.abort();
-      }
-
-      if (recoveryHandled || reconnectByDefault) {
-        this._emit('offline.transient', event);
-        if (!recoveryHandled) {
-          this.logger.info(`${this.namespace}: socket disconnected; reconnecting`);
-          this._reconnect(socketUrl);
-        }
-      } else {
-        this.logger.info(`${this.namespace}: socket disconnected unexpectedly; will not reconnect`);
-        this._emit('offline.permanent', event);
-      }
+      this._emit('offline.transient', event);
+      this.logger.info(`${this.namespace}: socket disconnected; reconnecting`);
+      this._reconnect(socketUrl);
     } catch (error) {
       this.logger.error(`${this.namespace}: error occurred in close handler`, error);
     }

@@ -479,28 +479,32 @@ describe('Mercury recovery hooks', () => {
     });
   });
 
+  const unknownRemoteClose = {code: 4410, reason: 'Unrecognized close code'};
+  const remoteTerminalCloses = [
+    unknownRemoteClose,
+    {code: 4001, reason: 'Replaced during shutdown'},
+    {code: 1000, reason: 'Unexpected service closure'},
+  ];
+
   [
+    ...remoteTerminalCloses,
     {code: 1003, reason: 'Rejected message'},
     {
       code: 4000,
       reason: 'Replaced',
-      offlineEvent: 'offline.replaced',
       metric: {action: 'no_action', messageType: 'replaced'},
     },
-    {code: 4001, reason: 'Replaced during shutdown'},
-    {code: 1000, reason: 'Done'},
     {code: 3050, reason: 'Logout'},
     {
       code: 4000,
       reason: 'Unexpected close',
-      offlineEvent: 'offline.transient',
       metric: {action: 'reconnect', messageType: 'other'},
     },
-    {code: 4401, reason: 'Unauthorized', offlineEvent: 'offline.transient'},
-    {code: 4404, reason: 'Registration not found', offlineEvent: 'offline.transient'},
-    {code: 1008, reason: 'Policy violation', offlineEvent: 'offline.transient'},
-  ].forEach(({code, reason, offlineEvent = 'offline.permanent', metric}) => {
-    it(`emits ${offlineEvent} for ${code} (${reason}) with an installed recovery hook`, async () => {
+    {code: 4401, reason: 'Unauthorized'},
+    {code: 4404, reason: 'Registration not found'},
+    {code: 1008, reason: 'Policy violation'},
+  ].forEach(({code, reason, metric}) => {
+    it(`lets the recovery hook handle remote close ${code} (${reason})`, async () => {
       await connect();
       establishedClose.restore();
       establishedClose = sinon.stub(mercury, '_onEstablishedSocketClose').returns(true);
@@ -510,16 +514,14 @@ describe('Mercury recovery hooks', () => {
 
       nativeSockets[0].close(code, reason);
 
-      if (offlineEvent === 'offline.transient') {
-        assert.calledOnce(establishedClose);
-        assert.include(establishedClose.firstCall.args[0], closeEvent);
-      } else {
-        assert.notCalled(establishedClose);
-      }
+      assert.calledOnce(establishedClose);
+      assert.include(establishedClose.firstCall.args[0], closeEvent);
       assert.deepEqual(emit.args, [
         ['offline', closeEvent],
-        [offlineEvent, closeEvent],
+        ['offline.transient', closeEvent],
       ]);
+      assert.isTrue(emit.firstCall.calledBefore(establishedClose.firstCall));
+      assert.isTrue(establishedClose.firstCall.calledBefore(emit.secondCall));
       assert.notCalled(reconnect);
       assert.isFalse(mercury.connected);
       assert.isUndefined(mercury.getSocket());
@@ -542,6 +544,33 @@ describe('Mercury recovery hooks', () => {
           }
         );
       }
+    });
+  });
+
+  const fallbackCases = [...remoteTerminalCloses, {...unknownRemoteClose, hookThrows: true}];
+
+  fallbackCases.forEach(({code, reason, hookThrows}) => {
+    const outcomeDescription = hookThrows ? 'throws' : 'leaves the close unhandled';
+
+    it(`keeps remote close ${code} permanent when the recovery hook ${outcomeDescription}`, async () => {
+      await connect();
+      if (hookThrows) {
+        establishedClose.restore();
+        establishedClose = sinon.stub(mercury, '_onEstablishedSocketClose').throws();
+      }
+      const reconnect = sinon.stub(mercury, '_reconnect');
+      const emit = sinon.spy(mercury, '_emit');
+      const closeEvent = {code, reason};
+
+      nativeSockets[0].close(code, reason);
+
+      assert.calledOnce(establishedClose);
+      assert.include(establishedClose.firstCall.args[0], closeEvent);
+      assert.deepEqual(emit.args, [
+        ['offline', closeEvent],
+        ['offline.permanent', closeEvent],
+      ]);
+      assert.notCalled(reconnect);
     });
   });
 
