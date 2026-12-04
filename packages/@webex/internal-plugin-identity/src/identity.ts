@@ -189,8 +189,8 @@ class Identity extends WebexPlugin {
   private async requestUserIdentityProviderCredentials(
     contactId: string
   ): Promise<IdentityCredentials> {
-    const user = await this.webex.internal.user.get();
-    const email = user?.email || user?.emailAddress || user?.entryEmail;
+    const user = await this.webex.people.get('me');
+    const email = user?.emails?.[0];
 
     if (!email) {
       throw new Error('Current user email is required for customer identity certificate issuance');

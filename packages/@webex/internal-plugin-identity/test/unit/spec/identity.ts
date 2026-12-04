@@ -76,13 +76,13 @@ describe('plugin-identity', () => {
       sinon.restore();
     });
 
-    /** Registers a customer provider, customer roots, and a current user with an email. */
+    /** Registers a customer provider, customer roots, and a Hydra current user with an email. */
     function setUpCustomProvider() {
       const provider = {
         issueCertificate: sinon.stub().resolves({certificateChainPem: CUSTOM_CHAIN_PEM}),
       };
 
-      webex.internal.user = {get: sinon.stub().resolves({email: USER_EMAIL})};
+      webex.people = {get: sinon.stub().resolves({emails: [USER_EMAIL]})};
       sinon.stub(identityUtils, 'verifyIdentityCredentials').resolves();
       sinon.stub(identityUtils, 'verifyIdentityCertificateChain').resolves();
       identity.setUserIdentityRoots({userIdentityRootsPem: CUSTOMER_ROOTS_PEM});
@@ -113,11 +113,11 @@ describe('plugin-identity', () => {
       webexRequest.onFirstCall().rejects(new Error('Webex CA down'));
     }
 
-    /** Holds `webex.internal.user.get()` pending until the returned function is called. */
+    /** Holds `webex.people.get('me')` pending until the returned function is called. */
     function deferCurrentUser(): (user: object) => void {
       let resolveUser;
 
-      webex.internal.user.get.returns(
+      webex.people.get.returns(
         new Promise((resolve) => {
           resolveUser = resolve;
         })
@@ -388,7 +388,7 @@ describe('plugin-identity', () => {
         const credentials = await identity.getCredentials('user-1');
 
         assert.deepEqual(generateCsrStub.args, [['user-1'], ['user-1']]);
-        assert.calledOnceWithExactly(webex.internal.user.get);
+        assert.calledOnceWithExactly(webex.people.get, 'me');
         assert.calledOnceWithExactly(provider.issueCertificate, {
           contactId: 'user-1',
           identity: {email: USER_EMAIL},
@@ -429,20 +429,10 @@ describe('plugin-identity', () => {
       });
 
       [
-        {user: {email: 'a@example.com'}, expectedEmail: 'a@example.com'},
-        {user: {emailAddress: 'b@example.com'}, expectedEmail: 'b@example.com'},
-        {user: {entryEmail: 'c@example.com'}, expectedEmail: 'c@example.com'},
+        {user: {emails: ['a@example.com']}, expectedEmail: 'a@example.com'},
         {
-          user: {
-            email: 'a@example.com',
-            emailAddress: 'b@example.com',
-            entryEmail: 'c@example.com',
-          },
+          user: {emails: ['a@example.com', 'b@example.com']},
           expectedEmail: 'a@example.com',
-        },
-        {
-          user: {emailAddress: 'b@example.com', entryEmail: 'c@example.com'},
-          expectedEmail: 'b@example.com',
         },
       ].forEach(({user, expectedEmail}) => {
         it(`issues for ${expectedEmail} when the current user has ${Object.keys(user).join(
@@ -450,7 +440,7 @@ describe('plugin-identity', () => {
         )}`, async () => {
           const provider = setUpCustomProvider();
 
-          webex.internal.user.get.resolves(user);
+          webex.people.get.resolves(user);
           await identity.getCredentials('user-1');
 
           assert.calledOnceWithMatch(provider.issueCertificate, {identity: {email: expectedEmail}});
@@ -466,7 +456,7 @@ describe('plugin-identity', () => {
       it('rejects custom issuance when the current user has no email and retries on the next call', async () => {
         const provider = setUpCustomProvider();
 
-        webex.internal.user.get.onFirstCall().resolves({id: 'user-1'});
+        webex.people.get.onFirstCall().resolves({id: 'user-1'});
         rejectWebexRequestThenSucceed();
 
         await assert.isRejected(
@@ -660,7 +650,7 @@ describe('plugin-identity', () => {
 
         const pendingCredentials = identity.getCredentials('user-1');
         identity.setUserIdentityCertificateProvider(secondProvider);
-        resolveUser({email: USER_EMAIL});
+        resolveUser({emails: [USER_EMAIL]});
 
         assert.deepEqual(sourcesOf(await pendingCredentials), ['new custom', 'webex']);
         assert.notCalled(firstProvider.issueCertificate);
@@ -769,7 +759,7 @@ describe('plugin-identity', () => {
 
         const pendingCredentials = identity.getCredentials('user-1');
         webex.trigger('client:logout');
-        resolveUser({email: USER_EMAIL});
+        resolveUser({emails: [USER_EMAIL]});
 
         assert.deepEqual(sourcesOf(await pendingCredentials), ['webex']);
         assert.notCalled(provider.issueCertificate);
