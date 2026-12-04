@@ -28,35 +28,66 @@ export const CERTIFICATE_RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const CERTIFICATE_PEM_BLOCK_REGEX = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
+type CertificateLogger = {
+  info: (...args: unknown[]) => void;
+  warn: (...args: unknown[]) => void;
+};
+
 /**
  * Returns whether an X.509 certificate is valid now and remains valid beyond the given threshold.
+ * When a logger is provided, the validity window and the comparison details are logged.
  * @param {Uint8Array} certificateDer
  * @param {number} [minimumRemainingValidityMs]
  * @param {number} [now]
+ * @param {CertificateLogger} [logger]
  * @returns {boolean}
  */
 export function isCertificateValid(
   certificateDer: Uint8Array,
   minimumRemainingValidityMs = 0,
-  now = Date.now()
+  now = Date.now(),
+  logger: CertificateLogger | undefined = undefined
 ): boolean {
   try {
     const {offset, result} = asn1js.fromBER(certificateDer);
 
     if (offset === -1) {
+      logger?.warn('identity: isCertificateValid: failed to parse certificate DER (BER offset -1)');
+
       return false;
     }
 
     const certificate = new pkijs.Certificate({schema: result});
 
+    const notBefore = certificate.notBefore.value.getTime();
     const notAfter = certificate.notAfter.value.getTime();
 
-    return (
-      certificate.notBefore.value.getTime() <= now &&
-      notAfter > now &&
-      notAfter - now >= minimumRemainingValidityMs
-    );
-  } catch (_error) {
+    const isNotYetValid = notBefore > now;
+    const isExpired = notAfter <= now;
+    const remainingValidityMs = notAfter - now;
+    const isRemainingValidityTooShort = remainingValidityMs < minimumRemainingValidityMs;
+    const isValid = !isNotYetValid && !isExpired && !isRemainingValidityTooShort;
+
+    const details = [
+      `valid=${isValid}`,
+      `now=${new Date(now).toISOString()} (${now})`,
+      `notBefore=${new Date(notBefore).toISOString()} (${notBefore})`,
+      `notAfter=${new Date(notAfter).toISOString()} (${notAfter})`,
+      `remainingValidityMs=${remainingValidityMs}`,
+      `minimumRemainingValidityMs=${minimumRemainingValidityMs}`,
+      `notYetValid=${isNotYetValid}`,
+      `expired=${isExpired}`,
+      `remainingValidityTooShort=${isRemainingValidityTooShort}`,
+    ].join(', ');
+
+    if (!isValid) {
+      logger?.warn(`identity: isCertificateValid: ${details}`);
+    }
+
+    return isValid;
+  } catch (error) {
+    logger?.warn(`identity: isCertificateValid: failed to parse certificate: ${error}`);
+
     return false;
   }
 }

@@ -216,7 +216,7 @@ class Identity extends WebexPlugin {
 
     const credentials = this.parseCredentials(privKeyDer, certificateChainPem, 'custom');
 
-    if (!isCertificateValid(credentials.certChain[0])) {
+    if (!isCertificateValid(credentials.certChain[0], 0, Date.now(), this.logger)) {
       throw new Error('Customer certificate is not currently valid');
     }
 
@@ -391,7 +391,7 @@ class Identity extends WebexPlugin {
 
     const credentials = this.parseCredentials(privKeyDer, response.body, 'webex');
 
-    if (!isCertificateValid(credentials.certChain[0])) {
+    if (!isCertificateValid(credentials.certChain[0], 0, Date.now(), this.logger)) {
       throw new Error('Webex certificate is not currently valid');
     }
 
