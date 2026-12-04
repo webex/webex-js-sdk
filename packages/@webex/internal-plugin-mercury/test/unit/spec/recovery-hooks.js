@@ -192,6 +192,8 @@ describe('Mercury recovery hooks', () => {
     {description: 'a non-string return', select: () => 123},
     {description: 'a blank return', select: () => '   '},
     {description: 'a non-WebSocket URL', select: () => 'https://next.example.com/'},
+    {description: 'a URL with an empty fragment', select: () => `${updatedUrl}#`},
+    {description: 'a URL with a nonempty fragment', select: () => `${updatedUrl}#fragment`},
     {
       description: 'a synchronous exception',
       select: () => {
@@ -207,9 +209,8 @@ describe('Mercury recovery hooks', () => {
       const connection = assert.isRejected(mercury.connect(originalUrl));
 
       await clock.tickAsync(backoffDelay * 3);
-      await connection;
-
       assert.isEmpty(nativeSockets);
+      await connection;
       assert.calledOnce(resolveUrl);
       assert.calledOnce(outcome);
       assert.include(outcome.firstCall.args[0], {phase: 'preparation', status: 'failed'});
@@ -274,22 +275,25 @@ describe('Mercury recovery hooks', () => {
   [true, false].forEach((haEnabled) => {
     it(`accepts a trusted override with HA ${haEnabled ? 'on' : 'off'}`, async () => {
       const {feature, services} = webex.internal;
-      const priorityUrl = new URL(updatedUrl);
+      const selectedUrl = `${updatedUrl}?channel=%23caption`;
+      const priorityUrl = new URL(selectedUrl);
 
       priorityUrl.hostname = new URL(originalUrl).hostname;
 
       // The alternate route is selected by HA catalog routing when enabled.
       feature.getFeature.withArgs('developer', 'web-high-availability').resolves(haEnabled);
-      services.convertUrlToPriorityHostUrl.withArgs(updatedUrl).returns(priorityUrl.href);
-      resolveUrl.returns(updatedUrl);
+      services.convertUrlToPriorityHostUrl.withArgs(selectedUrl).returns(priorityUrl.href);
+      resolveUrl.returns(selectedUrl);
       const connection = mercury.connect(originalUrl);
 
       await clock.tickAsync(0);
       const [socket] = nativeSockets;
       const expectedHost = new URL(haEnabled ? priorityUrl.href : updatedUrl).host;
+      const socketUrl = new URL(socket.url);
 
-      assert.equal(new URL(socket.url).host, expectedHost);
-      assert.equal(new URL(socket.url).pathname, priorityUrl.pathname);
+      assert.equal(socketUrl.host, expectedHost);
+      assert.equal(socketUrl.pathname, priorityUrl.pathname);
+      assert.equal(socketUrl.searchParams.get('channel'), '#caption');
       assert.calledWithExactly(services.isValidHost, expectedHost);
       socket.open();
       await connection;
@@ -313,6 +317,22 @@ describe('Mercury recovery hooks', () => {
       assert.calledOnce(outcome);
       assert.include(outcome.firstCall.args[0], {phase: 'preparation', status: 'failed'});
     });
+  });
+
+  it('rejects an empty fragment introduced by HA routing', async () => {
+    const {feature, services} = webex.internal;
+
+    feature.getFeature.withArgs('developer', 'web-high-availability').resolves(true);
+    services.convertUrlToPriorityHostUrl.withArgs(updatedUrl).returns(`${updatedUrl}#`);
+    resolveUrl.returns(updatedUrl);
+    const connection = assert.isRejected(mercury.connect(originalUrl));
+
+    await clock.tickAsync(backoffDelay * 3);
+    assert.isEmpty(nativeSockets);
+    await connection;
+    assert.calledOnce(resolveUrl);
+    assert.calledOnce(outcome);
+    assert.include(outcome.firstCall.args[0], {phase: 'preparation', status: 'failed'});
   });
 
   it('keeps existing route handling when the URL hook returns undefined', async () => {
@@ -562,6 +582,41 @@ describe('Mercury recovery hooks', () => {
     assert.isTrue(mercury.connected);
     await mercury.disconnect();
     assert.notCalled(establishedClose);
+  });
+
+  it('cancels a pending shutdown replacement when the close hook handles recovery', async () => {
+    await connect();
+    establishedClose.restore();
+    establishedClose = sinon.stub(mercury, '_onEstablishedSocketClose').returns(true);
+    const reconnect = sinon.spy(mercury, '_reconnect');
+    const online = sinon.spy();
+    const offlineTransient = sinon.spy();
+
+    mercury.on('online', online);
+    mercury.on('offline.transient', offlineTransient);
+    mercury._handleImminentShutdown();
+    await clock.tickAsync(0);
+    const [activeSocket, replacementSocket] = nativeSockets;
+    const {attemptId} = resolveUrl.secondCall.args[0];
+
+    open(replacementSocket);
+    await clock.tickAsync(0);
+    assert.calledOnce(outcome);
+
+    activeSocket.close(1006, '');
+    authorize(replacementSocket);
+    await clock.tickAsync(backoffDelay);
+
+    assert.calledOnce(establishedClose);
+    assert.calledOnce(offlineTransient);
+    assert.calledOnce(replacementSocket.close);
+    assert.calledTwice(outcome);
+    assert.include(outcome.secondCall.args[0], {attemptId, kind: 'shutdown', status: 'cancelled'});
+    assert.notCalled(reconnect);
+    assert.notCalled(online);
+    assert.isFalse(mercury.connected);
+    assert.isUndefined(mercury.getSocket());
+    assert.lengthOf(nativeSockets, 2);
   });
 
   it('retains the working socket when the shutdown outcome callback starts reconnecting', async () => {

@@ -38,7 +38,7 @@ function parseHookUrl(value) {
     destination?.protocol !== 'wss:' ||
     destination.username ||
     destination.password ||
-    destination.hash
+    destination.href.includes('#')
   ) {
     throw new ConnectionUrlHookError('Mercury URL hook must select an absolute wss URL');
   }
@@ -1039,6 +1039,7 @@ const Mercury = WebexPlugin.extend({
       const isActiveSocket = sourceSocket === this.socket;
       const wasEstablished = isActiveSocket && sourceSocket && this.connected;
       const attemptId = this._activeSocketAttemptId;
+      const pendingSwitchover = this._shutdownSwitchoverBackoffCall;
       const reason = event.reason && event.reason.toLowerCase();
 
       if (isActiveSocket) {
@@ -1170,6 +1171,12 @@ const Mercury = WebexPlugin.extend({
         } catch {
           this.logger.warn(`${this.namespace}: established socket close hook failed`);
         }
+      }
+
+      // The owner can now choose when to connect. Stop only the replacement that
+      // was already pending when the socket closed.
+      if (recoveryHandled && pendingSwitchover === this._shutdownSwitchoverBackoffCall) {
+        pendingSwitchover?.abort();
       }
 
       if (recoveryHandled || reconnectByDefault) {
