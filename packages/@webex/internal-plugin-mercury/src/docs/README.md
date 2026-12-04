@@ -67,13 +67,21 @@ The defaults preserve existing routing, retry, and close behavior.
 
 | Hook | Contract |
 | --- | --- |
-| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind` (`initial`, `reconnect`, or `shutdown`), the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury validates changed URLs through its usual route preparation. An already prepared route is reused on the first attempt only when the candidate is unchanged. |
-| `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in the `preparation` phase. Opening and authorizing the socket make up the `setup` phase. Only successful authorization reports `authorized`, before `online`. Error and close for one socket setup produce one failure. Cancellation and supersession have their own statuses. |
-| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL when the active, authorized socket closes outside local teardown. This hook runs synchronously after Mercury clears the socket and emits `offline`. Returning `true` handles the close. Otherwise Mercury runs its existing close policy. |
+| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind`, the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury trims surrounding whitespace. A changed URL must use `wss`, omit user information and fragments, and resolve through the usual routing to a catalog host in both HA modes. A prepared route is reused only on the first attempt with an unchanged candidate. |
+| `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in `preparation`. Opening and authorizing the socket make up `setup`. Successful authorization reports `authorized` before promotion of a shutdown replacement and before `online`. Mercury checks ownership again before promotion. Error and close for one setup produce one failure. Cancellation and supersession have their own statuses. |
+| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL for an eligible close of the active, authorized socket. It runs after Mercury clears the socket and emits `offline`. Returning `true` lets the owner schedule recovery and Mercury emits `offline.transient`. Returning `false` or throwing keeps the default behavior. Mercury retains ownership of offline events, `4000` metrics, and terminal closes. See `INV-003`. |
 
-The URL hook's abort signal belongs to one attempt. A late result cannot open a socket after that
-attempt has stopped. The outcome and close hooks receive no credentials. The usual device
-registration still runs before Mercury starts socket attempts.
+The URL hook has a 30-second deadline for asynchronous selection. Timeout aborts selection,
+reports one preparation failure, and lets backoff continue. Asynchronous rejections also follow
+backoff. Invalid returns, synchronous resolver exceptions, and untrusted destinations fail the
+connection without another attempt. Teardown aborts selection, and a late result cannot open a
+socket. Recovery policy delays such as a Data Channel cooldown belong outside URL selection.
+
+The entry point sets `kind`: `connect()` is `initial`, the normal recovery path is `reconnect`,
+and graceful replacement is `shutdown`. The outcome and close hooks receive no credentials.
+The usual device registration still runs before Mercury starts socket attempts.
+
+Hook regression coverage is in `test/unit/spec/recovery-hooks.js`.
 
 ## Metadata
 
@@ -467,7 +475,7 @@ classDiagram
 | -- | --------- | --- | ------------------ | ------------- |
 | `INV-001` | The default session id is `mercury-default-session`. Its events have no suffix; every other session's events end in `:<sessionId>`. | Existing listeners keep their event names while new sessions stay separate. | `src/mercury.js` `_emit`, `disconnect` | Gap: no unit test listens for a suffixed event |
 | `INV-002` | Normal reconnect reasons, compared lower-cased, are `idle`, `done (forced)`, `pong not received`, and `pong mismatch`. | These closes are expected and must not end the session. | `src/mercury.js` `normalReconnectReasons` | `test/unit/spec/mercury-events.js` `when a CloseEvent is received` |
-| `INV-003` | Close policy: 1000 or 3050 with a normal reason, and 1001, 1005, 1006, 1011 reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` and does not reconnect; other 4000 reasons reconnect. 1003, other 1000 or 3050 reasons, and unknown codes emit `offline.permanent`. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Only the active socket reconnects or emits transient and permanent events. | Reconnect only when the server expects the client back. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table (no 3050 row); `test/unit/spec/mercury.js` 4000 and 4001 cases |
+| `INV-003` | Default close policy: 1000 or 3050 with a normal reason, 1001, 1005, 1006, 1011, and 4000 with a reason other than `replaced` reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` and does not reconnect. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Other closes emit `offline.permanent` on the active socket. Only active sockets reconnect or emit transient and permanent events. The established close hook may take over the default reconnect cases and `4401`, `4404`, and `1008`. A handled close emits `offline.transient`. Protected closes and `4000` metrics remain under Mercury control. | Reconnect only when the server expects the client back. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table; `test/unit/spec/mercury.js` 4000 and 4001 cases; `test/unit/spec/recovery-hooks.js` protected and handled closes |
 | `INV-004` | `connection_failed` is emitted only when the failure code is not 1006 and the backoff call has retried at least once. | Avoid noise for network drops and first attempts. | `src/mercury.js` `_attemptConnection` | Gap: no test asserts the 1006 suppression |
 | `INV-005` | Config defaults: `pingInterval` 15000, `pongTimeout` 14000, `backoffTimeMax` 32000, `backoffTimeReset` 1000, `forceCloseDelay` 2000 (ms), `beforeLogoutOptionsCloseReason` `done (forced)`. Each can be overridden by the environment variable named in `src/config.js`. | Stable keepalive and retry timing. | `src/config.js` | Gap: the unit spec loads these values but asserts none of them |
 | `INV-006` | Logout with a custom reason closes with code 3050. | 3050 plus a non-normal reason is permanent under `INV-003`. | `src/mercury.js` `logout` | `test/unit/spec/mercury.js` `#logout()` |
