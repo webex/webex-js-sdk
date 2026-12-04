@@ -49,6 +49,8 @@ const Mercury = WebexPlugin.extend({
     backoffCall: 'object',
     _connectPromise: 'object',
     _disconnectingSocket: 'object',
+    _connectionAttemptSequence: {type: 'number', default: 0},
+    _activeSocketAttemptId: 'number',
     _shutdownSwitchoverBackoffCall: 'object',
     _shutdownSwitchoverClosePromise: 'object',
     _shutdownSwitchoverId: 'string',
@@ -245,7 +247,10 @@ const Mercury = WebexPlugin.extend({
         }
         this.logger.info(`${this.namespace}: connecting`);
 
-        return this._connectWithBackoff(webSocketUrl, {preparedUrl});
+        return this._connectWithBackoff(webSocketUrl, {
+          preparedUrl,
+          kind: isReconnect ? 'reconnect' : 'initial',
+        });
       })
       .finally(() => {
         if (this._connectPromise === connectPromise) {
@@ -396,8 +401,24 @@ const Mercury = WebexPlugin.extend({
       });
   },
 
+  // Internal hooks. An undefined URL keeps the caller's existing route.
+  _resolveConnectionAttemptUrl() {
+    return undefined;
+  },
+
+  _onConnectionAttemptOutcome() {},
+
+  _onEstablishedSocketClose() {
+    return false;
+  },
+
   _attemptConnection(socketUrl, callback, options = {}) {
-    const {isShutdownSwitchover = false, onSuccess = null, preparedUrl} = options;
+    const {
+      isShutdownSwitchover = false,
+      kind = isShutdownSwitchover ? 'shutdown' : 'initial',
+      onSuccess = null,
+      preparedUrl,
+    } = options;
 
     const socket = new Socket();
     let newWSUrl;
@@ -433,11 +454,40 @@ const Mercury = WebexPlugin.extend({
     const backoffCall = isShutdownSwitchover
       ? this._shutdownSwitchoverBackoffCall
       : this.backoffCall;
+    const attemptId = this._connectionAttemptSequence + 1;
+
+    this._connectionAttemptSequence = attemptId;
+    const controller = new AbortController();
+    const {signal} = controller;
+    let phase = 'preparation';
+    let outcomeReported = false;
+    const reportOutcome = (status, error) => {
+      if (outcomeReported) return;
+      outcomeReported = true;
+      const closeDetails =
+        phase === 'setup' && error instanceof ConnectionError ? error : undefined;
+
+      try {
+        this._onConnectionAttemptOutcome({
+          attemptId,
+          kind,
+          phase,
+          status,
+          code: closeDetails?.code,
+          reason: closeDetails?.reason,
+        });
+      } catch {
+        this.logger.warn(`${this.namespace}: connection attempt outcome hook failed`);
+      }
+    };
     const isCurrentAttempt = () =>
+      !signal.aborted &&
       backoffCall ===
-      (isShutdownSwitchover ? this._shutdownSwitchoverBackoffCall : this.backoffCall);
+        (isShutdownSwitchover ? this._shutdownSwitchoverBackoffCall : this.backoffCall);
     let closePromise;
     const closeSupersededSocket = () => {
+      controller.abort();
+      reportOutcome('superseded');
       if (!closePromise) {
         socket.removeAllListeners();
         closePromise = socket.close({code: 1000, reason: 'Connection superseded'});
@@ -446,6 +496,10 @@ const Mercury = WebexPlugin.extend({
       return closePromise;
     };
     const onAbort = () => {
+      controller.abort();
+      reportOutcome('cancelled');
+      if (!isShutdownSwitchover) return;
+
       // Do not wait for authorization (and therefore open()) to settle before
       // stopping a speculative socket. It must no longer forward any messages.
       this._shutdownSwitchoverClosePromise = Promise.all([
@@ -457,7 +511,7 @@ const Mercury = WebexPlugin.extend({
           this.logger.warn(`${this.namespace}: failed to close cancelled shutdown socket`, error);
         });
     };
-    if (isShutdownSwitchover) backoffCall.once('abort', onAbort);
+    backoffCall.once('abort', onAbort);
 
     // For shutdown switchover, don't set socket yet (make-before-break)
     // For normal connection, set socket before opening to allow disconnect() to close it
@@ -465,7 +519,41 @@ const Mercury = WebexPlugin.extend({
       this.socket = socket;
     }
 
-    return this._prepareAndOpenSocket(socket, socketUrl, isShutdownSwitchover, {preparedUrl})
+    const openWithSelectedUrl = (selectedUrl) => {
+      if (!isCurrentAttempt()) return Promise.resolve();
+      if (selectedUrl !== undefined && (typeof selectedUrl !== 'string' || !selectedUrl.trim())) {
+        throw new TypeError('Mercury URL hook must return a nonempty URL or undefined');
+      }
+      const attemptUrl = selectedUrl ?? socketUrl;
+
+      return this._prepareAndOpenSocket(socket, attemptUrl, isShutdownSwitchover, {
+        preparedUrl: attemptUrl === socketUrl ? preparedUrl : undefined,
+        onSetup: () => {
+          phase = 'setup';
+        },
+      });
+    };
+
+    let openPromise;
+
+    try {
+      const selectedUrl = this._resolveConnectionAttemptUrl({
+        attemptId,
+        kind,
+        webSocketUrl: socketUrl,
+        signal,
+      });
+
+      // Keep existing timing for default routing and synchronous hooks.
+      openPromise =
+        typeof selectedUrl?.then === 'function'
+          ? Promise.resolve(selectedUrl).then(openWithSelectedUrl)
+          : openWithSelectedUrl(selectedUrl);
+    } catch (error) {
+      openPromise = Promise.reject(error);
+    }
+
+    return openPromise
       .then((webSocketUrl) => {
         if (!isCurrentAttempt()) {
           return closeSupersededSocket();
@@ -477,17 +565,18 @@ const Mercury = WebexPlugin.extend({
           } connected to mercury, success, action: connected, url: ${newWSUrl}`
         );
 
-        // Custom success handler for shutdown switchover
+        // Promote a shutdown replacement before reporting its authorization.
         if (onSuccess) {
           onSuccess(socket, webSocketUrl);
-          callback();
-
-          return Promise.resolve();
         }
-
-        // Default behavior for normal connection
+        if (this.socket === socket) this._activeSocketAttemptId = attemptId;
         connectionEstablished = true;
+        phase = 'authorized';
+        reportOutcome('authorized');
+        if (!isCurrentAttempt()) return closeSupersededSocket();
         callback();
+
+        if (onSuccess) return undefined;
 
         return this.webex.internal.feature
           .getFeature('developer', 'web-high-availability')
@@ -508,6 +597,9 @@ const Mercury = WebexPlugin.extend({
         if (!isCurrentAttempt()) {
           return closeSupersededSocket();
         }
+        reportOutcome('failed', reason);
+        if (!isCurrentAttempt()) return closeSupersededSocket();
+
         // For shutdown, simpler error handling - just callback for retry
         if (isShutdownSwitchover) {
           this.logger.info(`${this.namespace}: [shutdown] switchover attempt failed`, reason);
@@ -595,11 +687,16 @@ const Mercury = WebexPlugin.extend({
         callback(reason);
       })
       .finally(() => {
-        if (isShutdownSwitchover) backoffCall.removeListener('abort', onAbort);
+        backoffCall.removeListener('abort', onAbort);
       });
   },
 
-  _prepareAndOpenSocket(socket, socketUrl, isShutdownSwitchover = false, {preparedUrl} = {}) {
+  _prepareAndOpenSocket(
+    socket,
+    socketUrl,
+    isShutdownSwitchover = false,
+    {preparedUrl, onSetup} = {}
+  ) {
     const logPrefix = isShutdownSwitchover ? '[shutdown] switchover' : 'connection';
     const backoffCall = isShutdownSwitchover
       ? this._shutdownSwitchoverBackoffCall
@@ -642,6 +739,8 @@ const Mercury = WebexPlugin.extend({
           this.resolvedWebSocketUrl = webSocketUrl;
         }
 
+        if (webSocketUrl) onSetup?.();
+
         return socket
           .open(webSocketUrl, options)
           .then(() => webSocketUrl)
@@ -655,7 +754,12 @@ const Mercury = WebexPlugin.extend({
   },
 
   _connectWithBackoff(webSocketUrl, context = {}) {
-    const {isShutdownSwitchover = false, attemptOptions = {}, preparedUrl} = context;
+    const {
+      isShutdownSwitchover = false,
+      kind = isShutdownSwitchover ? 'shutdown' : 'initial',
+      attemptOptions = {},
+      preparedUrl,
+    } = context;
 
     return new Promise((resolve, reject) => {
       // eslint gets confused about whether or not call is actually used
@@ -705,6 +809,7 @@ const Mercury = WebexPlugin.extend({
         // the catalog again so a changed assignment can take effect.
         this._attemptConnection(webSocketUrl, callback, {
           ...attemptOptions,
+          kind,
           preparedUrl: attemptNum === 0 ? preparedUrl : undefined,
         });
       }, onComplete);
@@ -836,6 +941,8 @@ const Mercury = WebexPlugin.extend({
 
     try {
       const isActiveSocket = sourceSocket === this.socket;
+      const wasEstablished = isActiveSocket && sourceSocket && this.connected;
+      const attemptId = this._activeSocketAttemptId;
       const reason = event.reason && event.reason.toLowerCase();
 
       if (isActiveSocket) {
@@ -844,6 +951,7 @@ const Mercury = WebexPlugin.extend({
           this.socket.removeAllListeners();
         }
         this.unset('socket');
+        this.unset('_activeSocketAttemptId');
         this.connected = false;
         this._emit('offline', event);
         this._setCallDiagnosticMercuryConnectedStatus(false);
@@ -868,6 +976,26 @@ const Mercury = WebexPlugin.extend({
 
       // Use the catalog-valid URL rather than an interceptor-rewritten native URL.
       const socketUrl = this.resolvedWebSocketUrl || (sourceSocket && sourceSocket.url);
+
+      if (wasEstablished) {
+        try {
+          const {code, reason: closeReason, wasClean} = event;
+
+          if (
+            this._onEstablishedSocketClose({
+              attemptId,
+              code,
+              reason: closeReason,
+              wasClean,
+              webSocketUrl: socketUrl,
+            }) === true
+          ) {
+            return;
+          }
+        } catch {
+          this.logger.warn(`${this.namespace}: established socket close hook failed`);
+        }
+      }
 
       switch (event.code) {
         case 1003:

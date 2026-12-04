@@ -60,6 +60,21 @@ Evidence: `src/mercury.js`; `test/unit/spec/mercury.js`, `mercury-events.js`, an
 `../../internal-plugin-llm/test/unit/spec/mercury-lifecycle.js` (real lifecycle with fake socket I/O
 and timers). This change preserves close-code policy, retry defaults, and event payloads.
 
+### Internal recovery hooks
+
+Mercury subclasses can override these hooks to provide channel-specific recovery behavior.
+The defaults preserve existing routing, retry, and close behavior.
+
+| Hook | Contract |
+| --- | --- |
+| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind` (`initial`, `reconnect`, or `shutdown`), the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury validates changed URLs through its usual route preparation. An already prepared route is reused on the first attempt only when the candidate is unchanged. |
+| `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in the `preparation` phase. Opening and authorizing the socket make up the `setup` phase. Only successful authorization reports `authorized`, before `online`. Error and close for one socket setup produce one failure. Cancellation and supersession have their own statuses. |
+| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL when the active, authorized socket closes outside local teardown. This hook runs synchronously after Mercury clears the socket and emits `offline`. Returning `true` handles the close. Otherwise Mercury runs its existing close policy. |
+
+The URL hook's abort signal belongs to one attempt. A late result cannot open a socket after that
+attempt has stopped. The outcome and close hooks receive no credentials. The usual device
+registration still runs before Mercury starts socket attempts.
+
 ## Metadata
 
 | Field             | Value |

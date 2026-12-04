@@ -1,0 +1,316 @@
+/*!
+ * Copyright (c) 2026 Cisco Systems, Inc. See LICENSE file.
+ */
+
+import Mercury, {config as mercuryConfig, Socket} from '@webex/internal-plugin-mercury';
+import {assert} from '@webex/test-helper-chai';
+import MockWebex from '@webex/test-helper-mock-webex';
+import MockWebSocket from '@webex/test-helper-mock-web-socket';
+import sinon from 'sinon';
+
+describe('Mercury recovery hooks', () => {
+  const originalUrl = 'ws://example.com/registrations/assignment-a/messages';
+  const updatedUrl = 'ws://example.com/registrations/assignment-b/messages';
+  const backoffDelay = 100;
+  let clock;
+  let mercury;
+  let nativeSockets;
+  let outcome;
+  let establishedClose;
+  let resolveUrl;
+
+  const open = (socket) => {
+    socket.readyState = 1;
+    socket.emit('open');
+  };
+
+  const authorize = (socket) => {
+    socket.emit('message', {
+      data: JSON.stringify({
+        id: 'authorization-status',
+        data: {eventType: 'mercury.buffer_state'},
+      }),
+    });
+  };
+
+  const connect = async () => {
+    const connection = mercury.connect(originalUrl);
+
+    await clock.tickAsync(0);
+    nativeSockets[0].open();
+    await connection;
+  };
+
+  beforeEach(() => {
+    clock = sinon.useFakeTimers();
+    nativeSockets = [];
+    const webex = new MockWebex({children: {mercury: Mercury}});
+    webex.config.mercury = {...mercuryConfig.mercury, backoffTimeReset: backoffDelay};
+    webex.internal.newMetrics.callDiagnosticMetrics.setMercuryConnectedStatus = sinon.stub();
+
+    /** Records each transport opened by Mercury. */
+    class TestSocket extends MockWebSocket {
+      /**
+       * @param {...*} args Arguments for the native WebSocket constructor.
+       */
+      constructor(...args) {
+        super(...args);
+        this.readyState = 0;
+        nativeSockets.push(this);
+      }
+    }
+
+    sinon.stub(Socket, 'getWebSocketConstructor').returns(TestSocket);
+    mercury = webex.internal.mercury;
+    outcome = sinon.spy(mercury, '_onConnectionAttemptOutcome');
+    establishedClose = sinon.spy(mercury, '_onEstablishedSocketClose');
+    resolveUrl = sinon.stub(mercury, '_resolveConnectionAttemptUrl');
+    resolveUrl.callsFake(({webSocketUrl}) => webSocketUrl);
+  });
+
+  afterEach(async () => {
+    try {
+      await mercury.disconnect();
+    } finally {
+      sinon.restore();
+    }
+  });
+
+  [
+    {description: 'a close only', code: 4404, reason: 'Registration not found'},
+    {description: 'an error followed by a close', code: 1006, reason: '', emitsError: true},
+  ].forEach(({description, code, reason, emitsError}) => {
+    it(`reports one failed setup from ${description} and resolves the retry URL afresh`, async () => {
+      resolveUrl.onSecondCall().resolves(updatedUrl);
+      const online = sinon.spy();
+
+      mercury.on('online', online);
+      const connection = mercury.connect(originalUrl);
+
+      await clock.tickAsync(0);
+      const [firstSocket] = nativeSockets;
+
+      assert.equal(new URL(firstSocket.url).pathname, new URL(originalUrl).pathname);
+      if (emitsError) {
+        firstSocket.emit('error', new Error('WebSocket setup error'));
+        await clock.tickAsync(0);
+        assert.notCalled(outcome);
+      }
+      firstSocket.close(code, reason);
+      await clock.tickAsync(0);
+
+      assert.calledOnce(outcome);
+      assert.include(outcome.firstCall.args[0], {
+        attemptId: resolveUrl.firstCall.args[0].attemptId,
+        kind: 'initial',
+        status: 'failed',
+        phase: 'setup',
+        code,
+        reason,
+      });
+      assert.notCalled(establishedClose);
+
+      await clock.tickAsync(backoffDelay);
+      const [, secondSocket] = nativeSockets;
+
+      assert.calledTwice(resolveUrl);
+      assert.notEqual(
+        resolveUrl.firstCall.args[0].attemptId,
+        resolveUrl.secondCall.args[0].attemptId
+      );
+      assert.equal(new URL(secondSocket.url).pathname, new URL(updatedUrl).pathname);
+
+      open(secondSocket);
+      await clock.tickAsync(0);
+      assert.calledOnce(outcome);
+
+      authorize(secondSocket);
+      await connection;
+      assert.calledTwice(outcome);
+      assert.include(outcome.secondCall.args[0], {
+        attemptId: resolveUrl.secondCall.args[0].attemptId,
+        kind: 'initial',
+        status: 'authorized',
+        phase: 'authorized',
+      });
+      assert.isTrue(outcome.secondCall.calledBefore(online.firstCall));
+    });
+  });
+
+  it('uses the resolved override instead of the prepared URL for the original assignment', async () => {
+    resolveUrl.resolves(updatedUrl);
+    const connection = mercury._connect(originalUrl, false, {preparedUrl: originalUrl});
+
+    await clock.tickAsync(0);
+    const [socket] = nativeSockets;
+
+    assert.equal(new URL(socket.url).pathname, new URL(updatedUrl).pathname);
+    socket.open();
+    await connection;
+  });
+
+  it('reports preparation errors before any WebSocket opens', async () => {
+    const preparationError = Object.assign(new Error('Route unavailable'), {
+      code: 404,
+      reason: 'Catalog route unavailable',
+    });
+
+    resolveUrl.onFirstCall().rejects(preparationError);
+    const connection = mercury.connect(originalUrl);
+
+    await clock.tickAsync(0);
+
+    assert.isEmpty(nativeSockets);
+    assert.calledOnce(outcome);
+    assert.include(outcome.firstCall.args[0], {
+      status: 'failed',
+      phase: 'preparation',
+      code: undefined,
+      reason: undefined,
+    });
+    assert.notCalled(establishedClose);
+
+    await clock.tickAsync(backoffDelay);
+    nativeSockets[0].open();
+    await connection;
+    assert.calledTwice(outcome);
+  });
+
+  it('ignores a URL that resolves after disconnect', async () => {
+    let finishUrlSelection;
+    let wasAbortedAtReport;
+
+    resolveUrl.onFirstCall().returns(
+      new Promise((resolve) => {
+        finishUrlSelection = resolve;
+      })
+    );
+    const connectionAborted = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+    await clock.tickAsync(0);
+    assert.calledOnce(resolveUrl);
+    const {attemptId, signal} = resolveUrl.firstCall.args[0];
+
+    outcome.restore();
+    outcome = sinon.stub(mercury, '_onConnectionAttemptOutcome').callsFake(() => {
+      wasAbortedAtReport = signal.aborted;
+    });
+    assert.isFalse(signal.aborted);
+
+    await mercury.disconnect();
+    await connectionAborted;
+    assert.isTrue(signal.aborted);
+    assert.isTrue(wasAbortedAtReport);
+    finishUrlSelection(updatedUrl);
+    await clock.tickAsync(backoffDelay);
+
+    assert.isEmpty(nativeSockets);
+    assert.calledOnce(outcome);
+    assert.include(outcome.firstCall.args[0], {
+      attemptId,
+      status: 'cancelled',
+    });
+    assert.notCalled(establishedClose);
+  });
+
+  it('does not authorize an attempt after disconnect closes its pending socket', async () => {
+    const online = sinon.spy();
+
+    mercury.on('online', online);
+    const connectionAborted = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+    await clock.tickAsync(0);
+    const [socket] = nativeSockets;
+
+    open(socket);
+    await mercury.disconnect();
+    await connectionAborted;
+    authorize(socket);
+    await clock.tickAsync(backoffDelay);
+
+    assert.calledOnce(outcome);
+    assert.include(outcome.firstCall.args[0], {phase: 'setup', status: 'cancelled'});
+    assert.lengthOf(nativeSockets, 1);
+    assert.isFalse(mercury.connected);
+    assert.notCalled(online);
+    assert.notCalled(establishedClose);
+  });
+
+  [
+    {
+      description: 'runs the existing recovery when the hook leaves the close unhandled',
+      retries: 1,
+    },
+    {
+      description: 'leaves the recovery to the hook when it handles the close',
+      hook: () => true,
+      retries: 0,
+    },
+    {
+      description: 'runs the existing recovery when the close hook throws',
+      hook: () => {
+        throw new Error('Recovery handler failed');
+      },
+      retries: 1,
+    },
+  ].forEach(({description, hook, retries}) => {
+    it(description, async () => {
+      await connect();
+      if (hook) {
+        establishedClose.restore();
+        establishedClose = sinon.stub(mercury, '_onEstablishedSocketClose').callsFake(hook);
+      }
+      const reconnect = sinon.stub(mercury, '_reconnect');
+
+      nativeSockets[0].close(1001, 'Server shutdown');
+
+      assert.calledOnce(establishedClose);
+      assert.include(establishedClose.firstCall.args[0], {
+        attemptId: outcome.firstCall.args[0].attemptId,
+        code: 1001,
+        reason: 'Server shutdown',
+      });
+      assert.calledOnce(outcome);
+      assert.callCount(reconnect, retries);
+    });
+  });
+
+  it('identifies an automatic reconnect when resolving the route and reporting its result', async () => {
+    await connect();
+
+    nativeSockets[0].close(1001, 'Server shutdown');
+    await clock.tickAsync(0);
+    const [, reconnectSocket] = nativeSockets;
+
+    reconnectSocket.open();
+    await clock.tickAsync(0);
+
+    assert.calledTwice(resolveUrl);
+    assert.include(resolveUrl.secondCall.args[0], {kind: 'reconnect'});
+    assert.calledTwice(outcome);
+    assert.include(outcome.secondCall.args[0], {
+      attemptId: resolveUrl.secondCall.args[0].attemptId,
+      kind: 'reconnect',
+      status: 'authorized',
+    });
+  });
+
+  it('ignores a retired socket close and a local disconnect', async () => {
+    await connect();
+    const [previousSocket] = nativeSockets;
+
+    mercury._handleImminentShutdown();
+    await clock.tickAsync(0);
+    const [, replacementSocket] = nativeSockets;
+
+    replacementSocket.open();
+    await clock.tickAsync(0);
+    assert.calledTwice(outcome);
+    assert.include(outcome.secondCall.args[0], {kind: 'shutdown', status: 'authorized'});
+
+    previousSocket.close(4001, 'Replaced during shutdown');
+    assert.isTrue(mercury.connected);
+    await mercury.disconnect();
+    assert.notCalled(establishedClose);
+  });
+});
