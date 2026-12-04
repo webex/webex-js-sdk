@@ -1967,6 +1967,9 @@ describe('webex.cc', () => {
 
       webex.cc.agentConfig = {
         agentId: 'agentId',
+        currentTeamId: 'previous-team',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
         webRtcEnabled: true,
         loginVoiceOptions: ['BROWSER', 'EXTENSION', 'AGENT_DN'],
       };
@@ -1974,7 +1977,9 @@ describe('webex.cc', () => {
       const registerWebCallingLineSpy = jest.spyOn(
         webex.cc.webCallingService,
         'registerWebCallingLine'
-      );
+      ).mockImplementation(async () => {
+        expect(webex.cc.agentConfig.currentTeamId).toBe('previous-team');
+      });
 
       const mockData = {
         data: {
@@ -2047,6 +2052,11 @@ describe('webex.cc', () => {
       ]);
       expect(result).toEqual(responseMock);
       expect(webex.cc.agentConfig.deviceType).toBe(LoginOption.BROWSER);
+      expect(webex.cc.agentConfig).toMatchObject({
+        currentTeamId: 'teamId',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
+      });
 
       const onSpy = jest.spyOn(mockTaskManager, 'on');
       const emitSpy = jest.spyOn(webex.cc, 'trigger');
@@ -4358,7 +4368,33 @@ describe('webex.cc', () => {
     it('should set up connectionLost and message event listener', () => {
       webex.cc.setupEventListeners();
 
-      expect(connectionServiceOnSpy).toHaveBeenCalledWith('connectionLost', expect.any(Function));
+      expect(connectionServiceOnSpy).toHaveBeenCalledWith(
+        'connectionLost',
+        webex.cc['handleConnectionLost']
+      );
+    });
+  });
+
+  describe('connectionLost listener', () => {
+    it.each([
+      {title: 'connection loss', isConnectionLost: true, allowRelogin: true, reloads: 0},
+      {title: 'reconnected socket', isSocketReconnected: true, allowRelogin: true, reloads: 1},
+      {title: 'disabled relogin', isSocketReconnected: true, allowRelogin: false, reloads: 0},
+      {title: 'missing config', isSocketReconnected: true, allowRelogin: undefined, reloads: 0},
+      {title: 'ordinary keepalive', allowRelogin: true, reloads: 0},
+    ])('handles $title', async ({isConnectionLost, isSocketReconnected, allowRelogin, reloads}) => {
+      webex.cc.$config = allowRelogin === undefined
+        ? undefined
+        : {...webex.cc.$config, allowAutomatedRelogin: allowRelogin};
+      const relogin = jest.spyOn(webex.cc as any, 'silentRelogin').mockResolvedValue(undefined);
+      webex.cc.setupEventListeners();
+      const [, listener] = webex.cc.services.connectionService.on.mock.calls.find(
+        ([event]) => event === 'connectionLost'
+      );
+
+      await listener({isConnectionLost, isSocketReconnected});
+
+      expect(relogin).toHaveBeenCalledTimes(reloads);
     });
   });
 
