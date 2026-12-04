@@ -981,6 +981,139 @@ describe('WebCallingService', () => {
     });
   });
 
+  describe('per-call state scoping', () => {
+    const createMockCall = (callId: string) => ({
+      on: jest.fn(),
+      off: jest.fn(),
+      answer: jest.fn(),
+      end: jest.fn(),
+      getCallId: jest.fn().mockReturnValue(callId),
+    });
+    const localAudioStream = {stop: jest.fn()} as unknown as LocalMicrophoneStream;
+    let callA;
+    let callB;
+
+    beforeEach(() => {
+      callA = createMockCall('call-a');
+      callB = createMockCall('call-b');
+    });
+
+    it('stale disconnect from a previous call does not end or clear the current call', () => {
+      (webRTCCalling as any).call = callA;
+      webRTCCalling.mapCallToTask('call-a', 't1');
+      webRTCCalling.answerCall(localAudioStream, 't1');
+      const staleDisconnect = getHandler(callA, CALL_EVENT_KEYS.DISCONNECT);
+      (webRTCCalling as any).call = callB;
+      webRTCCalling.mapCallToTask('call-b', 't2');
+
+      staleDisconnect();
+
+      expect(callA.end).toHaveBeenCalledTimes(1);
+      expect(callB.end).not.toHaveBeenCalled();
+      expect((webRTCCalling as any).call).toBe(callB);
+      expect(webRTCCalling.getTaskIdForCall('call-a')).toBeUndefined();
+      expect(webRTCCalling.getTaskIdForCall('call-b')).toBe('t2');
+    });
+
+    it('disconnect after cleanUpCall does not throw', () => {
+      (webRTCCalling as any).call = callA;
+      webRTCCalling.answerCall(localAudioStream, 't1');
+      const disconnect = getHandler(callA, CALL_EVENT_KEYS.DISCONNECT);
+      webRTCCalling.cleanUpCall();
+
+      expect(() => disconnect()).not.toThrow();
+      expect((webRTCCalling as any).call).toBeNull();
+    });
+
+    it('cleanUpCall is a no-op when there is no current call', () => {
+      (webRTCCalling as any).call = null;
+
+      expect(() => webRTCCalling.cleanUpCall()).not.toThrow();
+    });
+
+    it("replacing the current call detaches the previous call's listeners", async () => {
+      registerLineImmediately();
+      await webRTCCalling.registerWebCallingLine();
+      const incoming = getHandler(line, LINE_EVENTS.INCOMING_CALL);
+      incoming(callA);
+      webRTCCalling.answerCall(localAudioStream, 't1');
+
+      incoming(callB);
+
+      expect((webRTCCalling as any).call).toBe(callB);
+      expect(callA.off).toHaveBeenCalledTimes(2);
+      expect(callA.off).toHaveBeenCalledWith(
+        CALL_EVENT_KEYS.REMOTE_MEDIA,
+        getHandler(callA, CALL_EVENT_KEYS.REMOTE_MEDIA)
+      );
+      expect(callA.off).toHaveBeenCalledWith(
+        CALL_EVENT_KEYS.DISCONNECT,
+        getHandler(callA, CALL_EVENT_KEYS.DISCONNECT)
+      );
+      expect(callB.off).not.toHaveBeenCalled();
+    });
+
+    it('cleanUpCall removes the mapping and listeners for the current call', () => {
+      (webRTCCalling as any).call = callA;
+      webRTCCalling.mapCallToTask('call-a', 't1');
+      webRTCCalling.answerCall(localAudioStream, 't1');
+
+      webRTCCalling.cleanUpCall();
+
+      expect(callA.off).toHaveBeenCalledWith(
+        CALL_EVENT_KEYS.REMOTE_MEDIA,
+        getHandler(callA, CALL_EVENT_KEYS.REMOTE_MEDIA)
+      );
+      expect(callA.off).toHaveBeenCalledWith(
+        CALL_EVENT_KEYS.DISCONNECT,
+        getHandler(callA, CALL_EVENT_KEYS.DISCONNECT)
+      );
+      expect((webRTCCalling as any).call).toBeNull();
+      expect(webRTCCalling.getTaskIdForCall('call-a')).toBeUndefined();
+    });
+
+    it('answerCall does not answer a current call mapped to a different task', () => {
+      (webRTCCalling as any).call = callB;
+      webRTCCalling.mapCallToTask('call-b', 't2');
+
+      webRTCCalling.answerCall(localAudioStream, 't1');
+
+      expect(callB.answer).not.toHaveBeenCalled();
+      expect(callB.on).not.toHaveBeenCalled();
+      expect(LoggerProxy.log).toHaveBeenCalledWith(
+        'Not answering t1: the current call is mapped to a different task',
+        {module: WEB_CALLING_SERVICE_FILE, method: 'answerCall'}
+      );
+    });
+
+    it('declineCall does not end a current call mapped to a different task', () => {
+      (webRTCCalling as any).call = callB;
+      webRTCCalling.mapCallToTask('call-b', 't2');
+
+      webRTCCalling.declineCall('t1');
+
+      expect(callB.end).not.toHaveBeenCalled();
+      expect((webRTCCalling as any).call).toBe(callB);
+      expect(webRTCCalling.getTaskIdForCall('call-b')).toBe('t2');
+      expect(LoggerProxy.log).toHaveBeenCalledWith(
+        'Not ending t1: the current call is mapped to a different task',
+        {module: WEB_CALLING_SERVICE_FILE, method: 'declineCall'}
+      );
+    });
+
+    it('answerCall answers the current call when it is mapped to the same task', () => {
+      (webRTCCalling as any).call = callA;
+      webRTCCalling.mapCallToTask('call-a', 't1');
+
+      webRTCCalling.answerCall(localAudioStream, 't1');
+
+      expect(callA.answer).toHaveBeenCalledTimes(1);
+      expect(callA.answer).toHaveBeenCalledWith(localAudioStream);
+      expect(callA.on).toHaveBeenCalledWith(CALL_EVENT_KEYS.REMOTE_MEDIA, expect.any(Function));
+      expect(callA.on).toHaveBeenCalledWith(CALL_EVENT_KEYS.DISCONNECT, expect.any(Function));
+    });
+  });
+
   describe('mapCallToTask', () => {
     it('should map a call ID to a task ID', () => {
       const callId = 'call-id-123';
