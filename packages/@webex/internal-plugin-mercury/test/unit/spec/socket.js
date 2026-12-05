@@ -445,6 +445,123 @@ describe('plugin-mercury', () => {
       });
     });
 
+    describe('heartbeat during delayed close', () => {
+      const withDelayedClose = async (checkWhileClosing) => {
+        const options = {code: 3050, reason: 'done (permanent)'};
+        mockWebSocket.close.restore();
+        const nativeClose = sinon.stub(mockWebSocket, 'close').callsFake(() => {
+          mockWebSocket.readyState = 2;
+        });
+        const closing = socket.close(options);
+
+        try {
+          await checkWhileClosing();
+        } finally {
+          mockWebSocket.readyState = 3;
+          mockWebSocket.emit('close', options);
+          await closing;
+          nativeClose.restore();
+        }
+      };
+
+      it('does not send a pending ping while the native close event is delayed', async () => {
+        await clock.tickAsync(mockoptions.pingInterval - 1);
+        const send = sinon.stub(socket, 'send').resolves();
+
+        try {
+          await withDelayedClose(async () => {
+            await clock.tickAsync(1);
+            assert.notCalled(send);
+          });
+        } finally {
+          send.restore();
+        }
+      });
+
+      it('does not request another close when a pending pong deadline passes', async () => {
+        await clock.tickAsync(0);
+        const send = sinon.stub(socket, 'send').resolves();
+        await socket._ping('pending-pong');
+        await clock.tickAsync(mockoptions.pongTimeout - 1);
+        const close = sinon.spy(socket, 'close');
+
+        try {
+          await withDelayedClose(async () => {
+            await clock.tickAsync(1);
+            assert.calledOnce(close);
+          });
+        } finally {
+          close.restore();
+          send.restore();
+        }
+      });
+
+      it('does not let a late pong restart heartbeat during a slow close', async () => {
+        await socket.close();
+        socket = new Socket();
+        const opening = socket.open('ws://example.com', {
+          ...mockoptions,
+          forceCloseDelay: mockoptions.pingInterval * 2,
+        });
+        mockWebSocket.open();
+        await opening;
+        await clock.tickAsync(0);
+        const send = sinon.stub(socket, 'send').resolves();
+        await socket._ping('late-pong');
+        send.resetHistory();
+
+        try {
+          await withDelayedClose(async () => {
+            socket.emit('pong', {data: {id: 'late-pong'}});
+            await clock.tickAsync(mockoptions.pingInterval + 1);
+            assert.notCalled(send);
+          });
+        } finally {
+          send.restore();
+        }
+      });
+
+      [2, 3].forEach((readyState) => {
+        it(`does not send a ping when native readyState is ${readyState}`, async () => {
+          await clock.tickAsync(0);
+          mockWebSocket.readyState = readyState;
+          const send = sinon.spy(socket, 'send');
+
+          try {
+            await socket._ping();
+            assert.notCalled(send);
+          } finally {
+            mockWebSocket.readyState = 3;
+            socket.onclose({code: 3050, reason: 'done (permanent)'});
+            send.restore();
+          }
+        });
+      });
+
+      it('reports a ping send failure and retains the missed-pong close behavior', async () => {
+        await clock.tickAsync(0);
+        const error = new Error('Ping transport failed');
+        const send = sinon.stub(socket, 'send').rejects(error);
+        const warn = sinon.stub(console, 'warn');
+
+        try {
+          await socket._ping('failed-ping');
+          assert.calledOnceWithExactly(warn, 'socket,example.com: failed to send ping', error);
+          await clock.tickAsync(mockoptions.pongTimeout);
+          assert.calledWith(mockWebSocket.close, 1000, 'Pong not received');
+        } finally {
+          warn.restore();
+          send.restore();
+        }
+      });
+
+      it('keeps heartbeat running after a close request is rejected', async () => {
+        await assert.isRejected(socket.close({code: 1001}));
+        await clock.tickAsync(mockoptions.pingInterval);
+        assert.calledTwice(socket._ping);
+      });
+    });
+
     describe('#close()', () => {
       it('closes the socket', () => socket.close().then(() => assert.called(mockWebSocket.close)));
 
