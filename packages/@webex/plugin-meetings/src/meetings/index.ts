@@ -60,8 +60,6 @@ import MeetingCollection from './collection';
 import {
   FetchSitePreferencesMeViaSiteOptions,
   MEETING_KEY,
-  INoiseReductionEffect,
-  IVirtualBackgroundEffect,
   MeetingRegistrationStatus,
   SitePreferencesResponse,
 } from './meetings.types';
@@ -1282,32 +1280,29 @@ export default class Meetings extends WebexPlugin {
   /**
    * Creates a noise reduction effect
    *
-   * @param {INoiseReductionEffect} options optional custom effect options
+   * @param {NoiseReductionEffectOptions} options optional custom effect options
    * @returns {Promise<effect>} noise reduction effect.
    * @public
    * @memberof Meetings
    */
-  createNoiseReductionEffect = async (options?: INoiseReductionEffect) => {
-    // @ts-ignore
-    const authToken = this.webex.credentials.supertoken.access_token;
-
-    return new mediaHelpersModule.NoiseReductionEffect({authToken, ...options});
-  };
+  createNoiseReductionEffect = async (
+    options?: Omit<
+      mediaHelpersModule.NoiseReductionEffectOptions,
+      'workletProcessorUrl' | 'legacyProcessorUrl'
+    >
+  ) => new mediaHelpersModule.NoiseReductionEffect(options);
 
   /**
    * Creates a virtual background effect
    *
-   * @param {IVirtualBackgroundEffect} options optional custom effect options
+   * @param {VirtualBackgroundEffectOptions} options optional custom effect options
    * @returns {Promise<effect>} virtual background effect.
    * @public
    * @memberof Meetings
    */
-  createVirtualBackgroundEffect = async (options?: IVirtualBackgroundEffect) => {
-    // @ts-ignore
-    const authToken = this.webex.credentials.supertoken.access_token;
-
-    return new mediaHelpersModule.VirtualBackgroundEffect({authToken, ...options});
-  };
+  createVirtualBackgroundEffect = async (
+    options?: mediaHelpersModule.VirtualBackgroundEffectOptions
+  ) => new mediaHelpersModule.VirtualBackgroundEffect(options);
 
   /**
    * Uploads logs to the webex services for tracking
