@@ -1208,6 +1208,11 @@ button[aria-pressed="true"] {
   max-width: 100%;
 }
 
+.granular-state-waiting {
+  margin: 0.5rem 0;
+  color: #121212;
+}
+
 .granular-agent-state-container {
   position: relative;
   display: flex;

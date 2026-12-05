@@ -364,6 +364,7 @@ const granularStateContainerElm = document.getElementById('granular-agent-state-
 
 // Granular Agent State — mutable state
 let isGranularAgentStateActive = false;
+let granularSessionEnabled = false;
 // Every profile idle code (names for display) and the agent-selectable subset (menu).
 let granularAllIdleCodes = [];
 let granularIdleCodes = [];
@@ -4911,6 +4912,9 @@ function register() {
         enableUserPreferenceButtons(true);
         updateUnregisterButtonState();
         console.log('Event subscription successful: ', agentProfile);
+        granularSessionEnabled = agentProfile.manageChannelAvailability === true;
+        updateAgentStateModeLabel();
+        if (granularSessionEnabled) switchAgentStateUI(true);
         teamsDropdown.innerHTML = ''; // Clear previously selected option on teamsDropdown
         const listTeams = agentProfile.teams;
         agentId = agentProfile.agentId;
@@ -5112,6 +5116,7 @@ function resetDeregisteredSampleState() {
 
     // Hide logout button if visible
     logoutAgentElm.classList.add('hidden');
+    granularSessionEnabled = false;
     handleGranularStateLogout();
 }
 
@@ -6309,8 +6314,17 @@ async function deleteUserPreference() {
 /**
  * Switches between V1 (simple dropdown) and V2 (widget-like) agent state UI.
  */
+function updateAgentStateModeLabel() {
+  const modeElm = document.getElementById('agent-state-mode');
+  if (!modeElm) return;
+  modeElm.textContent = granularSessionEnabled
+    ? 'Agent state mode: V2 granular (manageChannelAvailability)'
+    : 'Agent state mode: V1 (manageChannelAvailability is not true)';
+}
+
 function switchAgentStateUI(isGranular) {
   isGranularAgentStateActive = isGranular;
+  updateAgentStateModeLabel();
   if (legacyAgentStateElm) legacyAgentStateElm.style.display = isGranular ? 'none' : '';
   if (granularAgentStateElm) granularAgentStateElm.style.display = isGranular ? '' : 'none';
 }
@@ -6509,7 +6523,8 @@ function renderGranularAgentState() {
 
   let pillElm = granularStateContainerElm.querySelector('#granular-pill-btn');
   if (!primary) {
-    granularStateContainerElm.innerHTML = '';
+    granularStateContainerElm.innerHTML =
+      '<p class="granular-state-waiting">V2 session. Station login fills each channel here. Use the buttons below after the channels appear.</p>';
     return;
   }
   if (!pillElm) {
@@ -6926,8 +6941,9 @@ function updateGranularUI() {
  */
 function handleGranularStateLogin(data) {
   const channelStates = data?.channelStates || {};
-  const isGranular = Object.keys(channelStates).length > 0;
-  granularAgentState.channelStates = isGranular ? channelStates : {};
+  const hasChannels = Object.keys(channelStates).length > 0;
+  if (hasChannels) granularAgentState.channelStates = channelStates;
+  const isGranular = granularSessionEnabled || hasChannels;
   switchAgentStateUI(isGranular);
   if (isGranular) {
     updateGranularUI();
@@ -6945,7 +6961,8 @@ function handleGranularStateLogout() {
   isSettingAgentState = false;
   hasGranularStateChangeError = false;
   if (granularStateContainerElm) granularStateContainerElm.innerHTML = '';
-  switchAgentStateUI(false);
+  switchAgentStateUI(granularSessionEnabled);
+  if (granularSessionEnabled) updateGranularUI();
 }
 
 /**
@@ -6960,15 +6977,18 @@ function registerChannelStateEventListeners() {
   handleGranularStateLogout();
   channelStateListenersClient = cc;
 
-  // V2: one event per change (the SDK batches channel notifications by trackingId);
-  // `channelStates` is the full map, so it replaces the local copy. Changes of other
-  // agents (supervisor sessions) carry no channelStates and are ignored here.
-  cc.on('agent:stateChange', (data) => {
-    console.log('agent:stateChange', data);
-    if (!data?.channelStates || !isGranularAgentStateActive) return;
+  // V2 emits agent:stateChangeSuccess once per channel. It does not emit agent:stateChange.
+  // channelStates is the full map, so each event replaces the local copy.
+  const applyChannelStates = (data) => {
+    console.log('agent state event', data);
+    if (!data?.channelStates) return;
+    granularSessionEnabled = true;
+    if (!isGranularAgentStateActive) switchAgentStateUI(true);
     granularAgentState.channelStates = data.channelStates;
     updateGranularUI();
-  });
+  };
+  cc.on('agent:stateChangeSuccess', applyChannelStates);
+  cc.on('agent:stateChange', applyChannelStates);
 
   // V2 adds channelType. The UI reports failures from the rejected setAgentState promise.
   cc.on('agent:stateChangeFailed', (data) => {

@@ -245,15 +245,15 @@ Events (`AGENT_EVENTS`) that ContactCenter emits:
 
 | Event | Type | Description |
 |-------|------|-------------|
-| `agent:stationLoginSuccess` | `StationLoginSuccessResponse` | Login succeeded. V2 sessions add optional `channelStates`. |
+| `agent:stationLoginSuccess` | `StationLoginSuccessResponse` | Login succeeded |
 | `agent:stationLoginFailed` | Failure notification data | Login failed |
 | `agent:logoutSuccess` | `LogoutSuccess` | Logout succeeded |
 | `agent:logoutFailed` | Failure notification data | Logout failed |
-| `agent:stateChange` | `StateChangeSuccess` | State changed (any source). V2 sessions add optional `channelType` (primary channel), `changedChannels`, `channelStates`, and `isClientInitiated`; one event per `data.trackingId` (see V2 batching rules). |
+| `agent:stateChange` | `StateChangeSuccess` | State changed (any source) |
 | `agent:stateChangeSuccess` | `StateChangeSuccess` | State change succeeded |
-| `agent:stateChangeFailed` | Failure notification data | State change failed. V2 sessions add `channelType`. |
+| `agent:stateChangeFailed` | Failure notification data | State change failed |
 | `agent:multiLogin` | Object | Multi-login detected |
-| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId` in place of `channelsMap` | Silent relogin succeeded. V2 sessions add optional `channelStates`. |
+| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId` in place of `channelsMap` | Silent relogin succeeded |
 | `agent:dnRegistered` | Object | DN registration complete |
 
 ```typescript
@@ -595,7 +595,7 @@ For example, station login defines the real outer and nested event binds shown i
 | `PUT /v1/agents/session/state` with `StateChange` | v1 path | `stateChange` | WCC API gateway | Completes on outer `AgentStateChange` with nested `AgentStateChangeSuccess` or `AgentStateChangeFailed` |
 | `POST /v1/agents/buddyList` with `BuddyAgents` | v1 path | `buddyAgents` | WCC API gateway | Completes on outer and nested `BuddyAgents`, or nested `BuddyAgentsRetrieveFailed` |
 | `POST /v1/agents/reload` with an empty body | v1 path | `reload` | WCC API gateway | Completes on outer and nested `AgentReloginSuccess` or `AgentReloginFailed` |
-| `POST /v2/agents/login`, `POST /v2/agents/logout`, `PUT /v2/agents/session/state` with `ChannelStateChangeRequest`, `POST /v2/agents/reload` | v2 path | `stationLoginV2`, `logoutV2`, `stateChangeV2`, `reloadV2` | WCC API gateway | Login and logout reuse the V1 notifications; state change completes on outer `AgentChannelStateChange` (or `AgentRequestEvent` / `RoutingMessage`) with nested `AgentChannelStateChanged` or `AgentChannelStateChangeFailed`, one notification per channel sharing `data.trackingId`; reload completes on `AgentReloginSuccess` or `AgentChannelReloginSuccess` |
+| `POST /v2/agents/login`, `POST /v2/agents/logout`, `PUT /v2/agents/session/state` with `ChannelStateChangeRequest`, `POST /v2/agents/reload` | v2 path | `stationLoginV2`, `logoutV2`, `stateChangeV2`, `reloadV2` | WCC API gateway | Login and logout reuse the V1 notifications; state change completes on the first outer `AgentChannelStateChange` (or `AgentRequestEvent` / `RoutingMessage`) with nested `AgentChannelStateChanged`, or rejects on `AgentChannelStateChangeFailed`; the backend sends one notification per channel sharing `data.trackingId`, and each `AgentChannelStateChanged` is mapped to the V1 `StateChangeSuccess` shape (lifting `subStatus` and the flat state fields from `agentChannelStateDetail`, defaulting `auxCodeId`/`stateChangeReason` to an empty string when absent, passing every other wire field through, storing the detail on `channelStates[channelType]`, and adding the envelope id as `notifsTrackingId`) and emitted as `agent:stateChangeSuccess`; reload completes on `AgentReloginSuccess` or `AgentChannelReloginSuccess` |
 
 Each agent method defines a `routing.req` (or, for `reload`, `routing.reqEmpty`) callback returning `url`,
 `host: WCC_API_GATEWAY`, `data: p.data`, an `err` transformer, an optional `method`, `notifSuccess` with
@@ -672,5 +672,4 @@ Use `test/unit/spec/services/agent/index.ts` for the factory and `test/unit/spec
 | `AGENT-R-007` | Unit | `test/unit/spec/services/core/Utils.ts` isValidDialNumber and getStationLoginErrorData cases | none found | No wrapper-level AGENT_DN rejection case |
 | `AGENT-R-008` | Unit | `test/unit/spec/cc.ts` setAgentStatus Idle and non-browser cases | `test/unit/spec/cc.ts` browser-voice rejection case | None |
 | `AGENT-R-010`, `INV-002` | Unit | `test/unit/spec/cc.ts` stationLogin and handleWebsocketMessage events mapped-payload cases | none found | None |
-
 | `INV-001` | None | none found | none found | No test asserts the agent bind values |

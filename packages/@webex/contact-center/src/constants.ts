@@ -5,7 +5,7 @@ import {
   VoiceMobiusSocketStatus,
 } from './types';
 import {MEDIA_CHANNEL} from './services/task/types';
-import type {ChannelType} from './services/agent/types';
+import {ChannelType} from './services/agent/types';
 
 export const EVENT = 'event';
 export const READY = 'ready';
@@ -116,15 +116,6 @@ export const PRIMARY_CHANNEL_PRIORITY: ChannelType[] = [
   MEDIA_CHANNEL.EMAIL,
   MEDIA_CHANNEL.SOCIAL,
 ];
-
-/** V2: quiet gap after the last notification before a batch of unknown size is emitted. */
-export const CHANNEL_BATCH_QUIET_MS = 200;
-
-/** V2: hard cap from the first notification of a batch; a batch is never held longer. */
-export const CHANNEL_BATCH_MAX_WAIT_MS = 500;
-
-/** Rejection reason of a V2 `setAgentState` request replaced by a newer one before it completed. */
-export const CHANNEL_STATE_CHANGE_SUPERSEDED = 'STATE_CHANGE_SUPERSEDED';
 
 /** State change reason the backend sets when it idles the agent after socket loss. */
 export const WSS_DISCONNECT_REASON = 'agent-wss-disconnect';

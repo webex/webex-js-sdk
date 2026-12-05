@@ -37,7 +37,6 @@ import {
   OUTBOUND_TYPE,
   ATTRIBUTES,
   OUTDIAL_MEDIA_TYPE,
-  METHODS,
 } from '../../../src/constants';
 
 // Mock the Worker API
@@ -5258,59 +5257,6 @@ describe('webex.cc', () => {
       expect(triggerSpy).toHaveBeenCalledWith(VOICE_CONNECTION_EVENTS.STATE_CHANGE, state);
     });
 
-    describe('getChannelStates', () => {
-      it('returns an empty object before login', () => {
-        expect(webex.cc.getChannelStates()).toEqual({});
-      });
-
-      it('returns the current channel map after a V2 login seeds it', async () => {
-        webex.cc.agentConfig = {
-          agentId: 'agent-1',
-          manageChannelAvailability: true,
-          loginVoiceOptions: [],
-        } as any;
-        (webex.cc.services.agent.stationLogin as jest.Mock).mockResolvedValue({
-          trackingId: 'notifs_login',
-          data: {
-            agentId: 'agent-1',
-            agentSessionId: 'sess-1',
-            subStatus: 'Idle',
-            auxCodeId: 'idle-1',
-            channelsMap: {telephony: ['t1'], chat: ['c1', 'c2'], email: [], social: []},
-          },
-        });
-
-        await webex.cc.stationLogin({teamId: 'team', loginOption: 'BROWSER' as any});
-
-        const states = webex.cc.getChannelStates();
-        expect(states).toEqual({
-          telephony: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 1},
-          chat: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 2},
-        });
-      });
-
-      it('returns a shallow copy so callers cannot mutate the SDK state', () => {
-        webex.cc['channelStates'] = {
-          telephony: {agentState: 'Available', pendingIdle: false},
-        } as any;
-
-        const snapshot = webex.cc.getChannelStates();
-        snapshot.telephony = undefined;
-
-        expect(webex.cc.getChannelStates().telephony).toBeDefined();
-      });
-
-      it('returns an empty object after the channel states are cleared', () => {
-        webex.cc['channelStates'] = {
-          telephony: {agentState: 'Available', pendingIdle: false},
-        } as any;
-
-        webex.cc['channelStates'] = {};
-
-        expect(webex.cc.getChannelStates()).toEqual({});
-      });
-    });
-
     it('should provide getEntryPoints wrapper that delegates to EntryPoint', async () => {
       const spy = jest
         .spyOn(EntryPoint.prototype, 'getEntryPoints')
@@ -6363,7 +6309,8 @@ describe('webex.cc', () => {
       webex.cc.agentConfig = {agentId: AGENT_ID, teams: [], manageChannelAvailability: true} as unknown as Profile;
       emitSpy = jest.spyOn(webex.cc, 'emit');
       stateChangeV2 = webex.cc.services.agent.stateChangeV2 as jest.Mock;
-      stateChangeV2.mockResolvedValue({});
+      // AQM resolves stateChangeV2 with the first channel notification envelope.
+      stateChangeV2.mockResolvedValue(channelNotification('chat', 'Available', 'req-1'));
       jest.spyOn(webex.cc.webCallingService, 'isBrowserVoiceRequired').mockReturnValue(false);
     });
 
@@ -6381,178 +6328,108 @@ describe('webex.cc', () => {
         );
       });
 
-      it('emits the channels of one trackingId as a single agent:stateChange in the V1 shape', () => {
+      it('emits each channel notification as agent:stateChangeSuccess in the V1 shape', () => {
         sendLogin();
         send(channelNotification('chat', 'Available', 'req-1'));
 
-        // Still waiting for the other channel with capacity.
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
-
-        send(channelNotification('telephony', 'Idle', 'req-1'));
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
-          {
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
             type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
-            eventType: 'AgentDesktopMessage',
             agentId: AGENT_ID,
             agentSessionId: SESSION_ID,
-            orgId: 'org-v2',
-            status: 'LoggedIn',
-            subStatus: 'Idle',
-            auxCodeId: 'idle-1',
+            subStatus: 'Available',
+            auxCodeId: '',
             lastStateChangeTimestamp: 1795607774776,
             lastIdleCodeChangeTimestamp: 1795607685916,
             lastStateChangeReason: '',
-            changedBy: 'SELF',
-            changedById: AGENT_ID,
-            changedByName: 'Agent',
-            isClientInitiated: true,
             trackingId: 'req-1',
-            channelType: 'telephony',
-            changedChannels: ['chat', 'telephony'],
+            channelType: 'chat',
+            isClientInitiated: true,
             channelStates: {
-              telephony: channelDetail('Idle'),
+              telephony: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 1},
               chat: channelDetail('Available'),
             },
-          },
-        ]);
-        expect(emitSpy).not.toHaveBeenCalledWith('AgentChannelStateChanged', expect.anything());
-      });
-
-      it('emits a system change on some channels once the quiet gap passes', () => {
-        jest.useFakeTimers();
-        try {
-          sendLogin();
-          send(channelNotification('chat', 'Idle', 'rona', {isClientInitiated: false}));
-          jest.advanceTimersByTime(199);
-          expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
-
-          jest.advanceTimersByTime(1);
-
-          expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
-            expect.objectContaining({
-              trackingId: 'rona',
-              channelType: 'chat',
-              changedChannels: ['chat'],
-              isClientInitiated: false,
-            }),
-          ]);
-          expect(jest.getTimerCount()).toBe(0);
-        } finally {
-          jest.useRealTimers();
-        }
-      });
-
-      it('emits a notification without a trackingId alone and at once, after an open batch on its channel', () => {
-        sendLogin();
-        send(channelNotification('chat', 'Idle', 'rona', {isClientInitiated: false}));
-        send(channelNotification('chat', 'Available', 'unused', {trackingId: undefined}));
-
-        expect(
-          emitted(AGENT_EVENTS.AGENT_STATE_CHANGE).map((e) => [e.trackingId, e.changedChannels])
-        ).toEqual([
-          ['rona', ['chat']],
-          [undefined, ['chat']],
-        ]);
-        expect(LoggerProxy.warn).toHaveBeenCalledWith(
-          'Channel state notification without trackingId for chat; emitting it alone',
-          {module: CC_FILE, method: METHODS.HANDLE_WEBSOCKET_MESSAGE}
+          })
         );
+        expect(event).not.toHaveProperty('agentChannelStateDetail');
+        expect(event.channelStates.chat).toEqual(channelDetail('Available'));
+        expect(emitSpy).not.toHaveBeenCalledWith('AgentChannelStateChanged', expect.anything());
+        // V2 does not emit the generic agent:stateChange event.
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
+      });
+
+      it('keeps every V2 wire field and uses the channel agentState as subStatus', () => {
+        sendLogin();
+        const detail = channelDetail('Idle', {
+          availableChannelCount: 4,
+          totalChannelCount: 4,
+          manuallyAssignedChannelCount: 0,
+          totalManuallyAssignedChannelCount: 0,
+        });
+        send(
+          channelNotification('chat', 'Idle', '40ce637d-4c84-4394-939c-1e0d223fe8a4', {
+            agentChannelStateDetail: detail,
+            subStatus: 'Available',
+            agentSystemId: '83cdc5bc-9fad-4e94-8c30-e4a5f5aadbc2',
+            connectedChannels: [],
+            eventTime: 1795607774791,
+            isAgentLogin: null,
+            isNoOpResponse: false,
+            queueId: null,
+          })
+        );
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
+            subStatus: 'Idle',
+            auxCodeId: 'idle-1',
+            channelType: 'chat',
+            trackingId: '40ce637d-4c84-4394-939c-1e0d223fe8a4',
+            notifsTrackingId: 'notifs_chat_40ce637d-4c84-4394-939c-1e0d223fe8a4',
+            eventType: 'AgentDesktopMessage',
+            agentSystemId: '83cdc5bc-9fad-4e94-8c30-e4a5f5aadbc2',
+            connectedChannels: [],
+            eventTime: 1795607774791,
+            isAgentLogin: null,
+            isClientInitiated: true,
+            isNoOpResponse: false,
+            queueId: null,
+          })
+        );
+        expect(event.channelStates.chat).toEqual(detail);
+        expect(event).not.toHaveProperty('agentChannelStateDetail');
+      });
+
+      it('defaults auxCodeId and lastStateChangeReason to an empty string when the backend omits them', () => {
+        sendLogin();
+        send(
+          channelNotification('chat', 'Available', 'req-1', {
+            agentChannelStateDetail: {
+              agentState: 'Available',
+              pendingIdle: false,
+              totalChannelCount: 1,
+              lastIdleCodeChangeTimestamp: 1795607685916,
+              stateChangeTimestamp: 1795607774776,
+            },
+          })
+        );
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event.auxCodeId).toBe('');
+        expect(event.lastStateChangeReason).toBe('');
+        expect(event.channelStates.chat.auxCodeId).toBe(event.auxCodeId);
+        expect(event.channelStates.chat.stateChangeReason).toBe(event.lastStateChangeReason);
+        expect(event.channelStates.chat.agentState).toBe(event.subStatus);
       });
 
       it('ignores channel notifications for other agents', () => {
         sendLogin();
         send(channelNotification('chat', 'Available', 'req-1', {agentId: 'other-agent'}));
 
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
-      });
-
-      it('ignores channel notifications of an ended session of the same agent', () => {
-        sendLogin();
-        const seeded = webex.cc['channelStates'];
-        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: 'ended-session'}));
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
-        expect(webex.cc['channelStates']).toBe(seeded);
-        expect(webex.cc['channelBatches'].size).toBe(0);
-      });
-
-      it('applies channel notifications without agentSessionId', () => {
-        sendLogin();
-        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: undefined}));
-
-        expect(webex.cc['channelStates'].chat).toEqual(channelDetail('Available'));
-      });
-
-      it('applies channel notifications with null agentSessionId (fail-open)', () => {
-        // The backend may omit agentSessionId entirely or send null; both must be accepted
-        // so the notification is not silently dropped.
-        sendLogin();
-        send(channelNotification('chat', 'Available', 'req-1', {agentSessionId: null}));
-
-        expect(webex.cc['channelStates'].chat).toEqual(channelDetail('Available'));
-      });
-
-      it('after a station replacement login, stale notifications from the old session are ignored while the new session processes normally', () => {
-        // Simulates the exact scenario from the review: agent logs into session s1, then
-        // accepts a replacement station login that creates session s2. A delayed or
-        // redelivered notification from s1 must not update the new session's channel map
-        // or contribute to a batch that could settle a new request.
-        const SESSION_S1 = 'session-s1';
-
-        // Step 1: Login with session s1
-        send({
-          type: CC_EVENTS.AGENT_STATION_LOGIN,
-          trackingId: 'notifs_login_s1',
-          data: {
-            type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS,
-            agentId: AGENT_ID,
-            agentSessionId: SESSION_S1,
-            subStatus: 'Available',
-            auxCodeId: '0',
-            channelsMap: LOGIN_CHANNELS,
-          },
-        });
-
-        // Step 2: Station replacement — new login with session SESSION_ID ('session-v2')
-        sendLogin();
-        emitSpy.mockClear();
-        const seeded = webex.cc['channelStates'];
-
-        // Step 3: Late notification from old session s1 arrives
-        send(channelNotification('chat', 'Available', 'old-req', {agentSessionId: SESSION_S1}));
-
-        // The stale notification must not update channelStates or create a batch.
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
-        expect(webex.cc['channelStates']).toBe(seeded);
-        expect(webex.cc['channelBatches'].size).toBe(0);
-
-        // Step 4: Notifications from the current session process normally
-        send(channelNotification('telephony', 'Available', 'req-new'));
-        send(channelNotification('chat', 'Available', 'req-new'));
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
-          expect.objectContaining({
-            trackingId: 'req-new',
-            changedChannels: ['telephony', 'chat'],
-            agentSessionId: SESSION_ID,
-          }),
-        ]);
-      });
-
-      it('a channel failure without agentSessionId is processed (fail-open)', () => {
-        // The failure path uses the same isCurrentAgentSession guard; when agentSessionId
-        // is absent the failure must still be emitted so the pending request can be rejected.
-        sendLogin();
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {type: 'AgentChannelStateChangeFailed', channelType: 'chat', reason: 'NOT_ALLOWED'},
-        });
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([
-          {type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED, channelType: 'chat', reason: 'NOT_ALLOWED'},
-        ]);
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
       });
 
       it('emits a channel failure as agent:stateChangeFailed with channelType', () => {
@@ -6563,7 +6440,12 @@ describe('webex.cc', () => {
         });
 
         expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([
-          {type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED, channelType: 'chat', reason: 'NOT_ALLOWED'},
+          {
+            type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED,
+            channelType: 'chat',
+            reason: 'NOT_ALLOWED',
+            notifsTrackingId: 'notifs_fail',
+          },
         ]);
         expect(emitSpy).not.toHaveBeenCalledWith('AgentChannelStateChangeFailed', expect.anything());
       });
@@ -6607,304 +6489,11 @@ describe('webex.cc', () => {
           'agent:multiLogin',
           {type: CC_EVENTS.AGENT_MULTI_LOGIN, data: {type: 'AgentMultiLoginCloseSession'}},
         ],
-      ])('emits open batches, then clears the channel states on %s', (_name, message) => {
+      ])('clears the channel states on %s', (_name, message) => {
         sendLogin();
-        send(channelNotification('chat', 'Available', 'req-1'));
         send(message);
 
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
-          expect.objectContaining({trackingId: 'req-1', changedChannels: ['chat']}),
-        ]);
         expect(webex.cc['channelStates']).toEqual({});
-        expect(webex.cc['channelBatches'].size).toBe(0);
-      });
-
-      it('emits open batches before a channel relogin replaces the channel states', () => {
-        sendLogin();
-        send(channelNotification('chat', 'Available', 'req-1'));
-        send({
-          type: 'AgentChannelReloginSuccess',
-          data: {
-            type: 'AgentChannelReloginSuccess',
-            agentId: AGENT_ID,
-            channelsMap: LOGIN_CHANNELS,
-            agentChannelStateDetailMap: {chat: channelDetail('Idle')},
-          },
-        });
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([
-          expect.objectContaining({trackingId: 'req-1', changedChannels: ['chat']}),
-        ]);
-        expect(webex.cc['channelStates']).toEqual({chat: channelDetail('Idle')});
-        expect(webex.cc['channelBatches'].size).toBe(0);
-      });
-
-    });
-
-    describe('batching by trackingId', () => {
-      const ALL_CHANNELS = {telephony: ['t1'], chat: ['c1'], email: ['e1'], social: ['s1']};
-      const OWN_THREE = ['telephony', 'chat', 'email'];
-      type Arrival = [number, string, string];
-      type Batch = {at: number; trackingId: string; changedChannels: string[]};
-
-      let start: number;
-      // Feeds `[time, trackingId, channel]` arrivals, then lets every timer run.
-      const run = (schedule: Arrival[]) => {
-        schedule.forEach(([at, trackingId, channel]) => {
-          jest.advanceTimersByTime(at - (Date.now() - start));
-          send(
-            channelNotification(channel, 'Available', trackingId, {
-              isClientInitiated: trackingId === 'T',
-            })
-          );
-        });
-        jest.advanceTimersByTime(1000);
-      };
-
-      beforeEach(() => {
-        jest.useFakeTimers('modern');
-        start = Date.now();
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, (event) => {
-          batches.push({
-            at: Date.now() - start,
-            trackingId: event.trackingId,
-            changedChannels: event.changedChannels,
-          });
-        });
-      });
-
-      it('emits agent:stateChangeSuccess alongside agent:stateChange for V2 batches', () => {
-        const changes = [];
-        const successes = [];
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, (event) => changes.push(event));
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS, (event) => successes.push(event));
-
-        run([
-          [0, 'S', 'telephony'],
-          [50, 'S', 'chat'],
-        ]);
-
-        // One success event per emitted batch, with the same payload (batch sizing is
-        // covered by the batching tests).
-        expect(changes.length).toBeGreaterThan(0);
-        expect(successes).toEqual(changes);
-        expect(successes.flatMap((event) => event.changedChannels)).toEqual(['telephony', 'chat']);
-        expect(successes.every((event) => event.type === CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toBe(
-          true
-        );
-      });
-
-      afterEach(() => {
-        jest.useRealTimers();
-      });
-
-      let batches: Batch[];
-      beforeEach(() => {
-        batches = [];
-      });
-
-      // Starts an own request (trackingId T once it locks) for the given channels.
-      const startOwnRequest = async (channelType: string[]) => {
-        webex.cc.setAgentState({state: 'Available', auxCodeId: '0', channelType} as any).catch(
-          () => undefined
-        );
-        await Promise.resolve();
-      };
-
-      it.each([
-        ['one system event, 4 channels: quiet gap', ALL_CHANNELS, null, [[0, 'S', 'chat']], [{at: 200, trackingId: 'S', changedChannels: ['chat']}]],
-        ['one system event, 1 channel: complete at once', {chat: ['c1']}, null, [[0, 'S', 'chat']], [{at: 0, trackingId: 'S', changedChannels: ['chat']}]],
-        [
-          'system change on all 4 channels at 20 ms spacing: complete on the last',
-          ALL_CHANNELS,
-          null,
-          [[0, 'S', 'telephony'], [20, 'S', 'chat'], [40, 'S', 'email'], [60, 'S', 'social']],
-          [{at: 60, trackingId: 'S', changedChannels: ['telephony', 'chat', 'email', 'social']}],
-        ],
-        [
-          'own request on 4 channels at 20 ms spacing: complete on the last',
-          ALL_CHANNELS,
-          ['telephony', 'chat', 'email', 'social'],
-          [[0, 'T', 'telephony'], [20, 'T', 'chat'], [40, 'T', 'email'], [60, 'T', 'social']],
-          [{at: 60, trackingId: 'T', changedChannels: ['telephony', 'chat', 'email', 'social']}],
-        ],
-        ['one own event, request targets it only', ALL_CHANNELS, ['chat'], [[0, 'T', 'chat']], [{at: 0, trackingId: 'T', changedChannels: ['chat']}]],
-        [
-          'several events within 20 ms',
-          ALL_CHANNELS,
-          null,
-          [[0, 'S', 'telephony'], [5, 'S', 'chat'], [10, 'S', 'email'], [20, 'S', 'social']],
-          [{at: 20, trackingId: 'S', changedChannels: ['telephony', 'chat', 'email', 'social']}],
-        ],
-        ['system, 20 ms gap: grouped, quiet after the last', ALL_CHANNELS, null, [[0, 'S', 'telephony'], [20, 'S', 'chat']], [{at: 220, trackingId: 'S', changedChannels: ['telephony', 'chat']}]],
-        ['system, 40 ms gap: grouped', ALL_CHANNELS, null, [[0, 'S', 'telephony'], [40, 'S', 'chat']], [{at: 240, trackingId: 'S', changedChannels: ['telephony', 'chat']}]],
-        [
-          'system, 210 ms gap: split by the quiet gap',
-          ALL_CHANNELS,
-          null,
-          [[0, 'S', 'telephony'], [210, 'S', 'chat']],
-          [
-            {at: 200, trackingId: 'S', changedChannels: ['telephony']},
-            {at: 410, trackingId: 'S', changedChannels: ['chat']},
-          ],
-        ],
-        [
-          'own request, 210 ms gap: no quiet gap, grouped',
-          ALL_CHANNELS,
-          OWN_THREE,
-          [[0, 'T', 'telephony'], [210, 'T', 'chat'], [400, 'T', 'email']],
-          [{at: 400, trackingId: 'T', changedChannels: OWN_THREE}],
-        ],
-        ['own request, 450 ms gap, incomplete: max wait', ALL_CHANNELS, OWN_THREE, [[0, 'T', 'telephony'], [450, 'T', 'chat']], [{at: 500, trackingId: 'T', changedChannels: ['telephony', 'chat']}]],
-        ['own request, event at 499 ms: grouped', ALL_CHANNELS, OWN_THREE, [[0, 'T', 'telephony'], [499, 'T', 'chat']], [{at: 500, trackingId: 'T', changedChannels: ['telephony', 'chat']}]],
-        [
-          'own request, event at exactly 500 ms: next batch',
-          ALL_CHANNELS,
-          OWN_THREE,
-          [[0, 'T', 'telephony'], [500, 'T', 'chat']],
-          [
-            {at: 500, trackingId: 'T', changedChannels: ['telephony']},
-            {at: 1000, trackingId: 'T', changedChannels: ['chat']},
-          ],
-        ],
-        [
-          'own request, event at 501 ms: next batch',
-          ALL_CHANNELS,
-          OWN_THREE,
-          [[0, 'T', 'telephony'], [501, 'T', 'chat']],
-          [
-            {at: 500, trackingId: 'T', changedChannels: ['telephony']},
-            {at: 1001, trackingId: 'T', changedChannels: ['chat']},
-          ],
-        ],
-        [
-          'continuous stream beyond 500 ms: capped, never postponed',
-          ALL_CHANNELS,
-          null,
-          [[0, 'S', 'telephony'], [200, 'S', 'chat'], [400, 'S', 'email'], [600, 'S', 'social']],
-          [
-            {at: 500, trackingId: 'S', changedChannels: ['telephony', 'chat', 'email']},
-            {at: 800, trackingId: 'S', changedChannels: ['social']},
-          ],
-        ],
-        [
-          'event after the batch was emitted: separate event',
-          ALL_CHANNELS,
-          ['chat'],
-          [[0, 'T', 'chat'], [30, 'T', 'email']],
-          [
-            {at: 0, trackingId: 'T', changedChannels: ['chat']},
-            {at: 230, trackingId: 'T', changedChannels: ['email']},
-          ],
-        ],
-        [
-          'interleaved trackingIds on different channels: not interrupted',
-          ALL_CHANNELS,
-          null,
-          [[0, 'A', 'telephony'], [10, 'B', 'email'], [20, 'A', 'chat'], [30, 'B', 'social']],
-          [
-            {at: 220, trackingId: 'A', changedChannels: ['telephony', 'chat']},
-            {at: 230, trackingId: 'B', changedChannels: ['email', 'social']},
-          ],
-        ],
-        [
-          'several trackingIds at once: independent',
-          ALL_CHANNELS,
-          ['telephony', 'chat'],
-          [[0, 'T', 'telephony'], [0, 'S', 'email'], [0, 'T', 'chat']],
-          [
-            {at: 0, trackingId: 'T', changedChannels: ['telephony', 'chat']},
-            {at: 200, trackingId: 'S', changedChannels: ['email']},
-          ],
-        ],
-        [
-          'same channel under another trackingId: older batch first',
-          ALL_CHANNELS,
-          null,
-          [[0, 'S', 'chat'], [0, 'S', 'email'], [10, 'R', 'chat']],
-          [
-            {at: 10, trackingId: 'S', changedChannels: ['chat', 'email']},
-            {at: 210, trackingId: 'R', changedChannels: ['chat']},
-          ],
-        ],
-      ] as Array<[string, Record<string, string[]>, string[] | null, Arrival[], Batch[]]>)(
-        '%s',
-        async (_name, channelsMap, ownChannels, schedule, expected) => {
-          sendLogin(channelsMap as any);
-          if (ownChannels) {
-            await startOwnRequest(ownChannels);
-          }
-          start = Date.now();
-
-          run(schedule);
-
-          expect(batches).toEqual(expected);
-          // No notification lost or emitted twice.
-          expect(batches.flatMap((b) => b.changedChannels)).toHaveLength(schedule.length);
-          expect(webex.cc['channelBatches'].size).toBe(0);
-        }
-      );
-
-      it('emits the open batch and starts a new one on a new update for the same channel', () => {
-        sendLogin(ALL_CHANNELS as any);
-        send(channelNotification('chat', 'Idle', 'S', {isClientInitiated: false}));
-        send(
-          channelNotification('chat', 'Available', 'S', {
-            isClientInitiated: false,
-            agentChannelStateDetail: channelDetail('Available', {stateChangeTimestamp: 2}),
-          })
-        );
-        jest.advanceTimersByTime(1000);
-
-        expect(batches).toEqual([
-          {at: 0, trackingId: 'S', changedChannels: ['chat']},
-          {at: 200, trackingId: 'S', changedChannels: ['chat']},
-        ]);
-      });
-
-      it('drops an identical redelivery inside the open batch', () => {
-        sendLogin(ALL_CHANNELS as any);
-        send(channelNotification('chat', 'Idle', 'S'));
-        send(channelNotification('chat', 'Idle', 'S'));
-        jest.advanceTimersByTime(1000);
-
-        expect(batches).toEqual([{at: 200, trackingId: 'S', changedChannels: ['chat']}]);
-      });
-
-      it('flushes an expired batch on arrival when the max-wait timer has not run yet', () => {
-        sendLogin(ALL_CHANNELS as any);
-        const nowSpy = jest.spyOn(Date, 'now');
-        nowSpy.mockReturnValue(start);
-        send(channelNotification('telephony', 'Available', 'S'));
-        nowSpy.mockReturnValue(start + 500);
-        send(channelNotification('chat', 'Available', 'S'));
-        nowSpy.mockRestore();
-
-        expect(batches.map((b) => b.changedChannels)).toEqual([['telephony']]);
-        expect(webex.cc['channelBatches'].size).toBe(1);
-      });
-
-      it('handles a re-entrant notification from a listener without losing events', () => {
-        sendLogin(ALL_CHANNELS as any);
-        let reentered = false;
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, (event: any) => {
-          if (event.trackingId === 'A' && !reentered) {
-            reentered = true;
-            send(channelNotification('email', 'Available', 'B', {isClientInitiated: false}));
-          }
-        });
-
-        send(channelNotification('telephony', 'Idle', 'A', {isClientInitiated: false}));
-        send(channelNotification('chat', 'Idle', 'A', {isClientInitiated: false}));
-        jest.advanceTimersByTime(1000);
-
-        const trackingIds = batches.map((b) => b.trackingId);
-        expect(trackingIds).toContain('A');
-        expect(trackingIds).toContain('B');
-        expect(batches.flatMap((b) => b.changedChannels)).toEqual(
-          expect.arrayContaining(['telephony', 'chat', 'email'])
-        );
-        expect(webex.cc['channelBatches'].size).toBe(0);
       });
     });
 
@@ -6940,14 +6529,11 @@ describe('webex.cc', () => {
     });
 
     describe('setAgentState', () => {
-      it('targets every channel with capacity and resolves once all of them reported', async () => {
+      it('targets every channel with capacity and sends the V2 request', async () => {
         sendLogin();
-        let settled = false;
-        const result = webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
-        result.then(() => {
-          settled = true;
-        });
-        await flush();
+        stateChangeV2.mockResolvedValue(channelNotification('telephony', 'Available', 'req-1'));
+
+        await webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
 
         expect(stateChangeV2).toHaveBeenCalledWith({
           data: {
@@ -6958,377 +6544,37 @@ describe('webex.cc', () => {
             agentId: AGENT_ID,
           },
         });
+      });
 
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        await flush();
-        expect(settled).toBe(false);
+      it('resolves on the first channel notification with the V1-shaped response', async () => {
+        sendLogin();
+        stateChangeV2.mockResolvedValue(channelNotification('chat', 'Available', 'req-1'));
 
-        send(channelNotification('chat', 'Available', 'req-1'));
-        const response = (await result) as any;
+        const response = (await webex.cc.setAgentState({
+          state: 'Available',
+          auxCodeId: '0',
+          channelType: ['chat'],
+        })) as any;
 
-        const events = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE);
-        expect(events).toHaveLength(1);
-        expect(response.data).toBe(events[0]);
         expect(response.data).toEqual(
           expect.objectContaining({
             type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
-            channelType: 'telephony',
-            changedChannels: ['telephony', 'chat'],
-            trackingId: 'req-1',
-            channelStates: {
-              telephony: channelDetail('Available'),
-              chat: channelDetail('Available'),
-            },
-          })
-        );
-      });
-
-      it.each([
-        ['a system change with its own trackingId', {isClientInitiated: false, trackingId: 'rona'}],
-        ['an untargeted channel', {channelType: 'email'}],
-        ['a late notification of an ended session', {agentSessionId: 'ended-session'}],
-      ])('does not settle the request on %s', async (_name, overrides) => {
-        sendLogin();
-        let settled = false;
-        const result = webex.cc.setAgentState({
-          state: 'Idle',
-          auxCodeId: 'idle-1',
-          channelType: ['chat'],
-        });
-        result.then(() => {
-          settled = true;
-        });
-        await flush();
-
-        send(channelNotification('chat', 'Idle', 'req-1', overrides));
-        await flush();
-        expect(settled).toBe(false);
-
-        send(channelNotification('chat', 'Idle', 'req-1'));
-        await expect(result).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-1'})})
-        );
-      });
-
-      it('resolves sequential requests with their own notifications', async () => {
-        sendLogin();
-        const first = webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1'});
-        await flush();
-        send(channelNotification('telephony', 'Idle', 'req-1'));
-        send(channelNotification('chat', 'Idle', 'req-1'));
-        await first;
-
-        const second = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-          channelType: ['chat'],
-        });
-        await flush();
-        send(channelNotification('chat', 'Available', 'req-2'));
-
-        await expect(second).resolves.toEqual(
-          expect.objectContaining({
-            data: expect.objectContaining({trackingId: 'req-2', subStatus: 'Available'}),
-          })
-        );
-      });
-
-      it('ignores a channel failure of an ended session', async () => {
-        sendLogin();
-        const result = webex.cc.setAgentState({
-          state: 'Idle',
-          auxCodeId: 'idle-1',
-          channelType: ['chat'],
-        });
-        await flush();
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {
-            type: 'AgentChannelStateChangeFailed',
-            agentSessionId: 'ended-session',
             channelType: 'chat',
-            reason: 'NOT_ALLOWED',
-          },
-        });
-        send(channelNotification('chat', 'Idle', 'req-1'));
-
-        await expect(result).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-1'})})
-        );
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([]);
-      });
-
-      it('after session replacement, a stale notification does not lock pendingChannelStateChange trackingId or drain remaining', async () => {
-        // This is the core scenario from the review: a Chat Idle request in session s2
-        // must not be correlated with an Available notification carrying agentSessionId s1.
-        // Without the session guard, correlateChannelNotification would lock pending.trackingId
-        // to s1's tracking id and drain the chat channel from remaining.
-        const SESSION_S1 = 'session-s1';
-
-        // Login with s1, then replacement login with s2
-        send({
-          type: CC_EVENTS.AGENT_STATION_LOGIN,
-          trackingId: 'notifs_login_s1',
-          data: {
-            type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS,
-            agentId: AGENT_ID,
-            agentSessionId: SESSION_S1,
+            trackingId: 'req-1',
             subStatus: 'Available',
-            auxCodeId: '0',
-            channelsMap: LOGIN_CHANNELS,
-          },
-        });
-        sendLogin(); // SESSION_ID = 'session-v2'
-
-        // Start a Chat Idle request in s2
-        const result = webex.cc.setAgentState({
-          state: 'Idle',
-          auxCodeId: 'idle-1',
-          channelType: ['chat'],
-        });
-        await flush();
-
-        // Late s1 Available notification for chat arrives — must be fully ignored
-        send(channelNotification('chat', 'Available', 'old-s1-req', {agentSessionId: SESSION_S1}));
-        await flush();
-
-        // pending must not have been touched by the stale notification
-        const pending = webex.cc['pendingChannelStateChange'];
-        expect(pending).toBeDefined();
-        expect(pending.trackingId).toBeUndefined();
-        expect(pending.remaining.has('chat')).toBe(true);
-
-        // The correct s2 notification resolves the request
-        send(channelNotification('chat', 'Idle', 'req-s2'));
-
-        await expect(result).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-s2'})})
+            channelStates: expect.objectContaining({chat: channelDetail('Available')}),
+          })
         );
+        expect(response.data).not.toHaveProperty('agentChannelStateDetail');
       });
 
-      it('rejects when a channel fails after another channel succeeded', async () => {
-        sendLogin();
-        const result = webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
-        await flush();
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {type: 'AgentChannelStateChangeFailed', channelType: 'chat', reason: 'NOT_ALLOWED'},
-        });
-
-        await expect(result).rejects.toThrow('NOT_ALLOWED');
-        expect(webex.cc['channelStates'].telephony).toEqual(channelDetail('Available'));
-        // The request's successful channel is emitted before its failure.
-        expect(
-          emitSpy.mock.calls
-            .map(([name]) => name)
-            .filter(
-              (name) =>
-                name === AGENT_EVENTS.AGENT_STATE_CHANGE ||
-                name === AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED
-            )
-        ).toEqual([AGENT_EVENTS.AGENT_STATE_CHANGE, AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED]);
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)[0].changedChannels).toEqual(['telephony']);
-      });
-
-      it('a listener that retries on failure is not rejected by the original failure', async () => {
-        // Reproduces the settle-after-emit bug: without the fix, the emit() lets
-        // the listener install a new pendingChannelStateChange, then the subsequent
-        // settle examines that fresh (unlocked) request and rejects the retry.
-        sendLogin();
-        let retry: Promise<unknown>;
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED, () => {
-          retry ??= webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1', channelType: ['chat']});
-        });
-        const first = webex.cc.setAgentState({
-          state: 'Idle',
-          auxCodeId: 'idle-1',
-          channelType: ['chat'],
-        });
-        await flush();
-
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {type: 'AgentChannelStateChangeFailed', channelType: 'chat', reason: 'NOT_ALLOWED'},
-        });
-
-        await expect(first).rejects.toThrow('NOT_ALLOWED');
-        await flush();
-        // The retry must have its own pending request, not rejected by the first failure.
-        expect(retry).toBeDefined();
-        expect(webex.cc['pendingChannelStateChange']).toEqual(
-          expect.objectContaining({remaining: new Set(['chat'])})
-        );
-
-        send(channelNotification('chat', 'Idle', 'retry-req'));
-        await expect(retry).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'retry-req'})})
-        );
-      });
-
-      it('a listener that retries during the failure batch flush is not rejected by the original failure', async () => {
-        // The failure first flushes the request's successful channels as agent:stateChange;
-        // a listener of that emit may start a new request before the failure is settled.
-        sendLogin();
-        let retry: Promise<unknown>;
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, () => {
-          retry ??= webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1', channelType: ['chat']});
-        });
-        const first = webex.cc.setAgentState({
-          state: 'Idle',
-          auxCodeId: 'idle-1',
-          channelType: ['telephony', 'chat'],
-        });
-        await flush();
-
-        // Telephony succeeds and stays batched while chat is still outstanding.
-        send(channelNotification('telephony', 'Idle', 'req-1'));
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {
-            type: 'AgentChannelStateChangeFailed',
-            channelType: 'chat',
-            trackingId: 'req-1',
-            reason: 'NOT_ALLOWED',
-          },
-        });
-
-        await expect(first).rejects.toThrow();
-        await flush();
-        expect(retry).toBeDefined();
-        expect(webex.cc['pendingChannelStateChange']).toEqual(
-          expect.objectContaining({remaining: new Set(['chat'])})
-        );
-
-        send(channelNotification('chat', 'Idle', 'retry-req'));
-        await expect(retry).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'retry-req'})})
-        );
-      });
-
-      it('a listener that re-enters setAgentState on success does not corrupt the new pending via correlateChannelNotification', async () => {
-        // Reproduces the capture-ownership bug: without the fix, flushChannelBatch
-        // calls emitChannelStateBatch synchronously which calls emit(agent:stateChange);
-        // a listener that calls setAgentState() replaces pendingChannelStateChange.
-        // The subsequent correlateChannelNotification would then lock or drain the NEW
-        // request's pending with this notification's trackingId.
-        sendLogin();
-        let next: Promise<unknown>;
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, () => {
-          // Re-enter on the first emission only.
-          next ??= webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1', channelType: ['chat']});
-        });
-        const first = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-          channelType: ['telephony', 'chat'],
-        });
-        await flush();
-
-        // Both channels arrive — the batch completes synchronously.
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        send(channelNotification('chat', 'Available', 'req-1'));
-
-        await expect(first).resolves.toBeDefined();
-        await flush();
-
-        // The retry's pending must be intact and not locked to req-1.
-        expect(next).toBeDefined();
-        const retryPending = webex.cc['pendingChannelStateChange'];
-        expect(retryPending).toBeDefined();
-        expect(retryPending.trackingId).toBeUndefined();
-        expect(retryPending.remaining).toEqual(new Set(['chat']));
-
-        // Settle the retry with its own notification.
-        send(channelNotification('chat', 'Idle', 'req-2'));
-        await expect(next).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-2'})})
-        );
-      });
-
-      it('resolves the request before emitting, so a listener can start the next request', async () => {
-        sendLogin();
-        let next: Promise<unknown>;
-        webex.cc.on(AGENT_EVENTS.AGENT_STATE_CHANGE, () => {
-          next ??= webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1', channelType: ['chat']});
-        });
-        const first = webex.cc.setAgentState({state: 'Available', auxCodeId: '0', channelType: ['chat']});
-        await flush();
-
-        send(channelNotification('chat', 'Available', 'req-1'));
-
-        await expect(first).resolves.toEqual(
-          expect.objectContaining({data: expect.objectContaining({trackingId: 'req-1'})})
-        );
-        await flush();
-        expect(webex.cc['pendingChannelStateChange']).toEqual(
-          expect.objectContaining({remaining: new Set(['chat'])})
-        );
-        send(channelNotification('chat', 'Idle', 'req-2'));
-        await expect(next).resolves.toBeDefined();
-      });
-
-      it('rejects a pending request superseded by a newer one; the old timeout leaves the new one alone', async () => {
-        jest.useFakeTimers();
-        try {
-          sendLogin();
-          const first = webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
-          const firstAssertion = expect(first).rejects.toThrow('STATE_CHANGE_SUPERSEDED');
-          await Promise.resolve();
-          jest.advanceTimersByTime(10000);
-
-          let settled = false;
-          const second = webex.cc.setAgentState({state: 'Idle', auxCodeId: 'idle-1', channelType: ['chat']});
-          second.then(
-            () => {
-              settled = true;
-            },
-            () => {
-              settled = true;
-            }
-          );
-          await firstAssertion;
-
-          // Past the first request's 20 s deadline, before the second's.
-          jest.advanceTimersByTime(15000);
-          await Promise.resolve();
-          await Promise.resolve();
-          expect(settled).toBe(false);
-
-          send(channelNotification('chat', 'Idle', 'req-2'));
-          await expect(second).resolves.toBeDefined();
-        } finally {
-          jest.useRealTimers();
-        }
-      });
-
-      it('rejects when not every channel reports in time', async () => {
-        jest.useFakeTimers();
-        try {
-          sendLogin();
-          const result = webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
-          const assertion = expect(result).rejects.toThrow('Error while performing setAgentState');
-          await Promise.resolve();
-          await Promise.resolve();
-          send(channelNotification('telephony', 'Available', 'req-1'));
-          jest.advanceTimersByTime(20000);
-
-          await assertion;
-        } finally {
-          jest.useRealTimers();
-        }
-      });
-
-      it('rethrows a request error without waiting for notifications', async () => {
+      it('rejects when the state change request fails', async () => {
         sendLogin();
         stateChangeV2.mockRejectedValue(new Error('HTTP 400'));
 
-        await expect(webex.cc.setAgentState({state: 'Available', auxCodeId: '0'})).rejects.toThrow();
-        expect(webex.cc['pendingChannelStateChange']).toBeUndefined();
+        await expect(
+          webex.cc.setAgentState({state: 'Available', auxCodeId: '0'})
+        ).rejects.toThrow();
       });
 
       it.each([
@@ -7353,136 +6599,6 @@ describe('webex.cc', () => {
           send(channelNotification('chat', 'Available', 'req-1'));
           await result;
         }
-      });
-
-      it('does not settle the request when a notification has no trackingId', async () => {
-        sendLogin();
-        let settled = false;
-        const result = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-          channelType: ['chat'],
-        });
-        result.then(() => {
-          settled = true;
-        });
-        await flush();
-
-        send(channelNotification('chat', 'Available', 'req-1', {trackingId: undefined}));
-        await flush();
-        expect(settled).toBe(false);
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toHaveLength(1);
-
-        send(channelNotification('chat', 'Available', 'req-1'));
-        await expect(result).resolves.toBeDefined();
-      });
-
-      it('does not settle the request when a failure has a different trackingId', async () => {
-        sendLogin();
-        let settled = false;
-        const result = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-        });
-        result.then(() => {
-          settled = true;
-        });
-        await flush();
-
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        await flush();
-
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {
-            type: 'AgentChannelStateChangeFailed',
-            channelType: 'chat',
-            reason: 'NOT_ALLOWED',
-            trackingId: 'unrelated-req',
-          },
-        });
-        await flush();
-        expect(settled).toBe(false);
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toHaveLength(1);
-
-        send(channelNotification('chat', 'Available', 'req-1'));
-        await expect(result).resolves.toBeDefined();
-      });
-
-      it('rejects the pending request when a failure without trackingId arrives (conservative correlation)', async () => {
-        sendLogin();
-        const result = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-        });
-        await flush();
-
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        await flush();
-
-        send({
-          type: 'AgentChannelStateChange',
-          trackingId: 'notifs_fail',
-          data: {
-            type: 'AgentChannelStateChangeFailed',
-            channelType: 'chat',
-            reason: 'INTERNAL_ERROR',
-          },
-        });
-
-        await expect(result).rejects.toThrow('INTERNAL_ERROR');
-        expect(webex.cc['pendingChannelStateChange']).toBeUndefined();
-      });
-
-      it('drops a duplicate channel notification after the request resolved', async () => {
-        sendLogin();
-        const result = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-          channelType: ['chat'],
-        });
-        await flush();
-
-        send(channelNotification('chat', 'Available', 'req-1'));
-        const response = await result;
-
-        send(channelNotification('chat', 'Available', 'req-1'));
-        await flush();
-
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toHaveLength(1);
-        expect(response).toBeDefined();
-        expect(webex.cc['pendingChannelStateChange']).toBeUndefined();
-      });
-
-      it('does not settle on a system notification for a targeted channel', async () => {
-        sendLogin();
-        let settled = false;
-        const result = webex.cc.setAgentState({
-          state: 'Available',
-          auxCodeId: '0',
-          channelType: ['telephony'],
-        });
-        result.then(() => {
-          settled = true;
-        });
-        await flush();
-
-        send(
-          channelNotification('telephony', 'Idle', 'system-rona', {
-            isClientInitiated: false,
-          })
-        );
-        await flush();
-        expect(settled).toBe(false);
-
-        send(channelNotification('telephony', 'Available', 'req-1'));
-        await expect(result).resolves.toBeDefined();
-        // The system batch on the same channel is emitted before the request's batch.
-        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE).map((e) => e.trackingId)).toEqual([
-          'system-rona',
-          'req-1',
-        ]);
       });
     });
 
@@ -7591,97 +6707,6 @@ describe('webex.cc', () => {
         });
         expect(webex.cc.agentConfig.lastStateAuxCodeId).toBe('0');
         expect(webex.cc.agentConfig.isAgentLoggedIn).toBe(true);
-      });
-
-      it('recomputes disconnected channels after handleDeviceType so a concurrent notification is respected', async () => {
-        // Seed channelStates: both channels were idled by socket disconnect.
-        send({
-          type: 'AgentChannelReloginSuccess',
-          data: {
-            type: 'AgentChannelReloginSuccess',
-            agentId: AGENT_ID,
-            channelsMap: LOGIN_CHANNELS,
-            agentChannelStateDetailMap: {
-              telephony: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
-              chat: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
-            },
-          },
-        });
-
-        // During browser-line registration, a supervisor forces chat Idle (non-disconnect reason).
-        // We simulate this by making registerWebCallingLine update channelStates before resolving.
-        jest.spyOn(webex.cc.webCallingService, 'registerWebCallingLine').mockImplementation(async () => {
-          webex.cc['channelStates'].chat = {
-            ...webex.cc['channelStates'].chat,
-            stateChangeReason: 'supervisor-forced-idle',
-          };
-        });
-
-        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
-          data: {
-            type: 'AgentChannelReloginSuccess',
-            agentId: AGENT_ID,
-            deviceType: LoginOption.BROWSER,
-            dn: '',
-          },
-        });
-
-        const setAgentStateSpy = jest
-          .spyOn(webex.cc, 'setAgentState')
-          .mockResolvedValue({data: {}} as unknown as SetStateResponse);
-
-        await webex.cc['silentRelogin']();
-
-        // Only telephony should be recovered; chat was updated during the await
-        // and no longer has the disconnect reason.
-        expect(setAgentStateSpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            channelType: ['telephony'],
-          })
-        );
-        // chat must NOT be in the recovery list.
-        const callArg = setAgentStateSpy.mock.calls[0][0];
-        expect(callArg.channelType).not.toContain('chat');
-      });
-
-      it('does not recover any channel when every disconnected channel changed during handleDeviceType', async () => {
-        // The primary channel's pre-await reason is still the disconnect one; V2 must not
-        // fall back to an untargeted (all-channel) Available request.
-        send({
-          type: 'AgentChannelReloginSuccess',
-          data: {
-            type: 'AgentChannelReloginSuccess',
-            agentId: AGENT_ID,
-            channelsMap: LOGIN_CHANNELS,
-            agentChannelStateDetailMap: {
-              telephony: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
-              chat: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
-            },
-          },
-        });
-        jest.spyOn(webex.cc.webCallingService, 'registerWebCallingLine').mockImplementation(async () => {
-          (['telephony', 'chat'] as const).forEach((channel) => {
-            webex.cc['channelStates'][channel] = {
-              ...webex.cc['channelStates'][channel],
-              stateChangeReason: 'supervisor-forced-idle',
-            };
-          });
-        });
-        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
-          data: {
-            type: 'AgentChannelReloginSuccess',
-            agentId: AGENT_ID,
-            deviceType: LoginOption.BROWSER,
-            dn: '',
-          },
-        });
-        const setAgentStateSpy = jest
-          .spyOn(webex.cc, 'setAgentState')
-          .mockResolvedValue({data: {}} as unknown as SetStateResponse);
-
-        await webex.cc['silentRelogin']();
-
-        expect(setAgentStateSpy).not.toHaveBeenCalled();
       });
     });
   });
