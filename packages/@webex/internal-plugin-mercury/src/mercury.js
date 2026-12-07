@@ -90,7 +90,9 @@ const Mercury = WebexPlugin.extend({
         envelope &&
         envelope.data
       ) {
-        this.webex.internal.services.switchActiveClusterIds(envelope.data?.activeClusters);
+        Promise.resolve(
+          this.webex.internal.services.switchActiveClusterIds(envelope.data?.activeClusters)
+        ).catch(() => this.logger.warn(`${this.namespace}: active cluster update failed`));
       }
     });
     /*
@@ -103,7 +105,9 @@ const Mercury = WebexPlugin.extend({
         envelope &&
         envelope.data
       ) {
-        this.webex.internal.services.invalidateCache(envelope.data?.timestamp);
+        Promise.resolve(
+          this.webex.internal.services.invalidateCache(envelope.data?.timestamp)
+        ).catch(() => this.logger.warn(`${this.namespace}: catalog invalidation failed`));
       }
     });
   },

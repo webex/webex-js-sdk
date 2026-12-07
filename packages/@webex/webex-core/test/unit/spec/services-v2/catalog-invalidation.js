@@ -8,7 +8,11 @@ import sinon from 'sinon';
 import {createCatalogRefreshScheduler} from '@webex/webex-core/dist/lib/services-v2/resilience';
 
 describe('SE-502 catalog invalidation', () => {
-  let clock, webex, services, refresh, sample;
+  let clock;
+  let webex;
+  let services;
+  let refresh;
+  let sample;
   beforeEach(() => {
     clock = sinon.useFakeTimers();
     sample = 0.5;
@@ -59,7 +63,7 @@ describe('SE-502 catalog invalidation', () => {
       const scheduled = sinon.spy();
       services.on('services:catalog-refresh-scheduled', scheduled);
       await services.invalidateCache('101');
-      const delay = scheduled.firstCall.args[0].delay;
+      const {delay} = scheduled.firstCall.args[0];
       assert.equal(delay, Math.min(Math.floor(random * 60001), 60000));
       assert.notCalled(refresh);
       if (delay) await clock.tickAsync(delay - 1);
@@ -105,6 +109,7 @@ describe('SE-502 catalog invalidation', () => {
     services.on('services:catalog-refresh-scheduled', scheduled);
     await services.invalidateCache('101');
     for (const delay of [60000, 120000, 180000, 300000, 300000]) {
+      // eslint-disable-next-line no-await-in-loop -- Recovery attempts must advance sequentially.
       await clock.tickAsync(delay);
     }
     assert.equal(refresh.callCount, 5);
