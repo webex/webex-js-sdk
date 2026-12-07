@@ -282,6 +282,104 @@ const enableWxBetterTogetherCheckbox = document.querySelector('#enableWxBetterTo
 deregisterBtn.style.backgroundColor = 'red';
 let enableProd = true;
 
+// Granular Agent State (WXCC-15791) — constants, as in the cc-widgets GranularAgentState
+// (cc-components GranularAgentState/constant.ts and granular-agent-state.utils.ts).
+// Display order; the first present channel is the primary channel.
+const GRANULAR_CHANNEL_ORDER = ['telephony', 'chat', 'email', 'social'];
+const GRANULAR_CHANNEL_LABELS = {
+  telephony: 'Voice',
+  chat: 'Chat',
+  email: 'Email',
+  social: 'Social',
+};
+// Momentum Design icons used by the widget's channel avatars and Manage channel availability rows.
+const MD_ICON_BASE_URL = 'https://cdn.jsdelivr.net/npm/@momentum-design/icons@0.17.0/dist/svg/';
+const GRANULAR_CHANNEL_AVATAR_ICONS = {
+  telephony: 'handset-filled',
+  chat: 'chat-filled',
+  email: 'email-filled',
+  social: 'sms-message-filled',
+};
+const GRANULAR_CHANNEL_MANAGE_ICONS = {
+  telephony: 'handset-regular',
+  chat: 'chat-regular',
+  email: 'email-regular',
+  social: 'sms-message-regular',
+};
+// Widget ChannelPresence -> Momentum presence badge icon (md-avatar presence).
+const GRANULAR_PRESENCE_ICONS = {
+  active: 'active-presence-small-filled',
+  away: 'recents-presence-badge-filled',
+  busy: 'busy-presence-bold',
+};
+const GRANULAR_LABELS = {
+  stateSelector: 'State Selector',
+  search: 'Search',
+  noMatchFound: 'No matches found',
+  available: 'Available',
+  idle: 'Idle',
+  pending: 'Pending',
+  setAvailableAllChannels: 'Set as Available (all channels)',
+  manageChannelAvailability: 'Manage Channel Availability',
+  setIdleAllChannels: 'Set as Idle (all channels)',
+  selectReason: 'Select a reason:',
+  manageChannelAvailabilityTitle: 'Manage channel availability',
+  goBack: 'Go back',
+  all: 'All',
+  availableOnAllChannels: 'Available on all channels',
+  stateLabel: 'State',
+  totalIdleDuration: 'Total Idle Duration',
+  cancel: 'Cancel',
+  apply: 'Apply',
+  stateChangeError: 'Unable to change agent state. Try again.',
+};
+
+/** Momentum icon drawn as a CSS mask so `color` sets its fill. */
+function mdIcon(name, cls = '') {
+  return `<span class="md-icon ${cls}" style="--md-icon: url('${MD_ICON_BASE_URL}${name}.svg')" aria-hidden="true"></span>`;
+}
+
+/**
+ * Escapes HTML special characters to prevent XSS when inserting server-sourced
+ * strings (e.g. idle code names) into innerHTML / attribute values.
+ */
+function escapeHTML(str) {
+  const div = document.createElement('div');
+  div.appendChild(document.createTextNode(str ?? ''));
+  return div.innerHTML.replace(/"/g, '&quot;');
+}
+const GRANULAR_AVAILABLE_AUX_CODE_ID = '0';
+const GRANULAR_AGENT_STATE_AVAILABLE = 'Available';
+const GRANULAR_AGENT_STATE_IDLE = 'Idle';
+// cc-store ERROR_TRIGGERING_IDLE_CODES: system codes an agent cannot pick.
+const GRANULAR_SYSTEM_IDLE_CODE_NAMES = [
+  'Invalid_Number', 'Agent_Unavailable', 'Agent_Declined',
+  'Agent_Busy', 'Channel_Failure', 'RONA',
+];
+
+// Granular Agent State — DOM element refs
+const legacyAgentStateElm = document.getElementById('legacy-agent-state');
+const granularAgentStateElm = document.getElementById('granular-agent-state');
+const granularStateContainerElm = document.getElementById('granular-agent-state-container');
+
+// Granular Agent State — mutable state
+let isGranularAgentStateActive = false;
+let granularSessionEnabled = false;
+// Every profile idle code (names for display) and the agent-selectable subset (menu).
+let granularAllIdleCodes = [];
+let granularIdleCodes = [];
+const granularAgentState = {channelStates: {}};
+let channelStateListenersClient;
+let isSettingAgentState = false;
+let hasGranularStateChangeError = false;
+let granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
+let granularTimerInterval = null;
+let granularPanelView = null; // null = closed, 'menu', 'manage'
+let granularHoverVisible = false;
+// Manage-panel draft: toggles the agent has changed but not applied yet.
+let granularManageDraft = null;
+let granularManageInitialKey = null;
+
 function changeEnv() {
   enableProd = !enableProd;
   changeEnvBtn.innerHTML = enableProd ? 'In Production' : 'In Integration';
@@ -3083,6 +3181,7 @@ function registerTaskListeners(task) {
   task.on('task:rejected', (reason) => {
     updateTaskList();
     console.info('Task is rejected with reason:', reason);
+    // V1 and V2: setAgentState without channelType targets every channel, as in the widget sample.
     showAgentStatePopup(reason);
   });
 
@@ -4151,7 +4250,17 @@ function captureWellnessSession(event) {
     wellnessState.legacyAuxCodeId = undefined;
   }
   wellnessState.agentSessionId = event.agentSessionId;
-  if (Object.prototype.hasOwnProperty.call(event, 'auxCodeId')) {
+
+  if (event.channelStates) {
+    const wellnessCodeId = wellnessState.idleCode?.id;
+    wellnessState.legacyStateKnown = Boolean(wellnessCodeId);
+    wellnessState.legacyAuxCodeId = wellnessCodeId && (
+      GRANULAR_CHANNEL_ORDER.some(
+        (channelType) => event.channelStates[channelType]?.auxCodeId === wellnessCodeId
+      ) ? wellnessCodeId : '0'
+    );
+  } else if (Object.prototype.hasOwnProperty.call(event, 'auxCodeId')) {
+    // V1: auxCodeId comes directly from the backend.
     wellnessState.legacyStateKnown = true;
     wellnessState.legacyAuxCodeId = event.auxCodeId?.trim() || '0';
   }
@@ -4212,6 +4321,13 @@ async function initializeWellnessProfile(agentProfile) {
   wellnessCodeStatusElm.textContent = 'Loading…';
   try {
     wellnessState.idleCode = await webex.cc.getWellbeingBreakIdleCode();
+    const channelStates = granularAgentState.channelStates;
+    if (Object.keys(channelStates).length > 0) {
+      wellnessState.legacyStateKnown = true;
+      wellnessState.legacyAuxCodeId = GRANULAR_CHANNEL_ORDER.some(
+        (channelType) => channelStates[channelType]?.auxCodeId === wellnessState.idleCode.id
+      ) ? wellnessState.idleCode.id : '0';
+    }
     if (!WELLNESS_OWNED_LIFECYCLES.has(wellnessState.lifecycle)) {
       wellnessState.lifecycle = wellnessState.agentSessionId ? 'Ready' : 'Unavailable';
     }
@@ -4272,6 +4388,19 @@ function handleWellnessBreak(event) {
 }
 
 function handleWellnessLegacyStateChanged(event, nextAuxCodeId) {
+  if (event.channelStates) {
+    if (!wellnessState.idleCode) {
+      wellnessState.legacyStateKnown = false;
+      return;
+    }
+    // Keep the break owned until every channel has left the wellness code.
+    if (GRANULAR_CHANNEL_ORDER.some(
+      (channelType) => event.channelStates[channelType]?.auxCodeId === wellnessState.idleCode.id
+    )) {
+      nextAuxCodeId = wellnessState.idleCode.id;
+    }
+  }
+  const wasDeferred = !wellnessState.legacyStateKnown;
   wellnessState.legacyStateKnown = true;
   wellnessState.legacyAuxCodeId = nextAuxCodeId;
   const stateName = nextAuxCodeId === '0' ? 'Available' : event.subStatus || 'another state';
@@ -4291,6 +4420,11 @@ function handleWellnessLegacyStateChanged(event, nextAuxCodeId) {
     completeWellnessExternalTransition(
       `Wellness break ended because the authoritative agent state changed to ${stateName}.`
     );
+    return;
+  }
+  // A refreshed V2 session can arrive before the wellness code is loaded.
+  if (wasDeferred) {
+    void recoverWellnessBreakIfNeeded();
   }
 }
 
@@ -4334,13 +4468,27 @@ async function requestWellnessBreak() {
 }
 
 async function setWellnessAgentState(state, options = {}) {
+  const auxCodeId = state === 'Idle' ? options.auxCodeId || wellnessState.idleCode?.id || '0' : '0';
+  const channelTypes = isGranularAgentStateActive
+    ? options.channelType || getSelectableChannelTypes().filter((channelType) =>
+      state !== 'Available' ||
+      granularAgentState.channelStates[channelType]?.auxCodeId === wellnessState.idleCode?.id
+    )
+    : undefined;
+  if (channelTypes?.length === 0) {
+    if (state === 'Available') return;
+    throw new Error('No selectable channels are available for the wellness break.');
+  }
+  // V2: the SDK resolves on the first channel confirmation; per-channel results
+  // arrive on agent:stateChange.
   return webex.cc.setAgentState({
     state,
-    auxCodeId: state === 'Idle' ? options.auxCodeId || wellnessState.idleCode.id : '0',
+    auxCodeId,
     lastStateChangeReason:
       options.reason ||
       (state === 'Idle' ? 'wellness-break' : 'wellness-break-complete'),
     agentId,
+    ...(channelTypes ? {channelType: channelTypes} : {}),
   });
 }
 
@@ -4443,13 +4591,15 @@ async function enterWellnessBreak(sendAccepted) {
     `${areAllTasksSafe(getWellnessTaskList()) ? WELLNESS_COPY.acceptedNotEngaged : WELLNESS_COPY.acceptedEngaged} Requesting Idle / WellbeingBreak.`
   );
   renderWellnessState();
+  let targetChannels;
   try {
-    await setWellnessAgentState('Idle');
+    targetChannels = isGranularAgentStateActive ? getSelectableChannelTypes() : undefined;
+    await setWellnessAgentState('Idle', {channelType: targetChannels});
   } catch (error) {
     if (wellnessState.operationGeneration !== operationGeneration) return;
     setWellnessMessage(`${WELLNESS_COPY.startFailure} Starting safe cleanup.`, true);
     await restoreWellnessState({
-      forceAvailableChannels: true,
+      channelTypes: targetChannels,
       completionMessage: 'The failed wellness transition was cleaned up.',
     });
     return;
@@ -4551,9 +4701,10 @@ function waitForWellnessRestoreRetry(delay, operationGeneration) {
   });
 }
 
-async function performSingleWellnessRestore() {
+async function performSingleWellnessRestore(channelTypes) {
   await setWellnessAgentState('Available', {
     reason: 'wellness-break-complete',
+    channelType: channelTypes,
   });
 }
 
@@ -4614,7 +4765,7 @@ async function restoreWellnessState(options = {}) {
         return false;
       }
       try {
-        await performSingleWellnessRestore();
+        await performSingleWellnessRestore(options.channelTypes);
         if (
           wellnessState.operationGeneration !== operationGeneration ||
           wellnessState.agentSessionId !== sessionId
@@ -4751,6 +4902,7 @@ wellnessRestoreBtn.addEventListener('click', restoreWellnessState);
 renderWellnessState();
 
 function register() {
+    registerChannelStateEventListeners();
     attachWellnessSdkListeners();
     webex.cc.register().then((agentProfile) => {
         registerStatus.innerHTML = 'Subscribed';
@@ -4761,10 +4913,16 @@ function register() {
         enableUserPreferenceButtons(true);
         updateUnregisterButtonState();
         console.log('Event subscription successful: ', agentProfile);
+        granularSessionEnabled = agentProfile.manageChannelAvailability === true;
+        updateAgentStateModeLabel();
+        if (granularSessionEnabled) switchAgentStateUI(true);
         teamsDropdown.innerHTML = ''; // Clear previously selected option on teamsDropdown
         const listTeams = agentProfile.teams;
         agentId = agentProfile.agentId;
         agentName = agentProfile.agentName;
+        // A restored V2 session arrives via agent:reloginSuccess before register() resolves.
+        if (!agentProfile.isAgentLoggedIn) handleGranularStateLogout();
+        else restoreGranularStateFromSdk();
         if (agentProfile.isAgentLoggedIn && agentProfile.agentSessionId && !wellnessState.agentSessionId) {
           captureWellnessSession({
             agentSessionId: agentProfile.agentSessionId,
@@ -4830,7 +4988,9 @@ function register() {
             }
             idleCodesDropdown.add(option);
         });
+        storeGranularIdleCodes(idleCodesList);
         entryPointId = agentProfile.outDialEp;
+        updateGranularUI();
         webex.cc.on('task:incoming', (task) => {
           console.log('Incoming task received: ', task);
           updateTaskList();
@@ -4868,6 +5028,7 @@ function register() {
       if (data && typeof data === 'object' && data.type === 'AgentMultiLoginCloseSession') {
         if (shouldResetForSessionEvent(data.agentSessionId, wellnessState.agentSessionId)) {
           resetWellnessSession();
+          handleGranularStateLogout();
         }
         agentMultiLoginAlert.innerHTML = 'Multiple Agent Login Session Detected!';
         agentMultiLoginAlert.style.color = 'red';``
@@ -4920,6 +5081,7 @@ function register() {
     }).catch((error) => {
         detachWellnessSdkListeners();
         resetWellnessSession({clearEnablement: true});
+        registerStatus.innerHTML = `Registration failed: ${error?.message || 'unknown error'}`;
         console.error('Event subscription failed', error);
     })
 }
@@ -4956,6 +5118,8 @@ function resetDeregisteredSampleState() {
 
     // Hide logout button if visible
     logoutAgentElm.classList.add('hidden');
+    granularSessionEnabled = false;
+    handleGranularStateLogout();
 }
 
 // New function to handle unregistration
@@ -5033,6 +5197,7 @@ function doAgentLogin() {
   .then((response) => {
     console.log('Agent Logged in successfully', response);
     console.log('[Contact Center] Voice state after station login:', webex.cc.getVoiceConnectionState());
+    handleGranularStateLogin(response);
     captureWellnessSession(response);
     loginAgentElm.disabled = true;
     logoutAgentElm.classList.remove('hidden');
@@ -5048,11 +5213,12 @@ function doAgentLogin() {
     
   }).catch((error) => {
     console.log('Agent Login failed', error);
-    if(['EXTENSION', 'AGENT_DN'].includes(error.data.fieldName))  {
-      agentLoginInputError.innerText = error.data.message;
+    const message = error?.data?.message || error?.message || 'Agent login failed';
+    if(['EXTENSION', 'AGENT_DN'].includes(error?.data?.fieldName))  {
+      agentLoginInputError.innerText = message;
       agentLoginInputError.style.display = 'block';
     } else {
-      agentLoginGenericError.innerText = error.data.message;
+      agentLoginGenericError.innerText = message;
       agentLoginGenericError.style.display = 'block';
     }
   });
@@ -5111,6 +5277,7 @@ function logoutAgent() {
     
     // Add an immediate call to update button state
     updateUnregisterButtonState();
+    handleGranularStateLogout();
   }
   ).catch((error) => {
     console.log('Agent logout failed', error);
@@ -6138,3 +6305,745 @@ async function deleteUserPreference() {
     console.error('deleteUserPreference error:', error);
   }
 }
+
+
+// ============================================================================
+// Granular Agent State — Widget-like UI (WXCC-15791)
+// Mirrors the cc-widgets GranularAgentState component (cc-components
+// GranularAgentState + user-state useGranularAgentState): pill, hover preview,
+// state menu, Manage channel availability panel and inline error.
+// ============================================================================
+
+/**
+ * Switches between V1 (simple dropdown) and V2 (widget-like) agent state UI.
+ */
+function updateAgentStateModeLabel() {
+  const modeElm = document.getElementById('agent-state-mode');
+  if (!modeElm) return;
+  modeElm.textContent = granularSessionEnabled
+    ? 'Agent state mode: V2 granular (manageChannelAvailability)'
+    : 'Agent state mode: V1 (manageChannelAvailability is not true)';
+}
+
+function switchAgentStateUI(isGranular) {
+  isGranularAgentStateActive = isGranular;
+  updateAgentStateModeLabel();
+  if (legacyAgentStateElm) legacyAgentStateElm.style.display = isGranular ? 'none' : '';
+  if (granularAgentStateElm) granularAgentStateElm.style.display = isGranular ? '' : 'none';
+}
+
+/**
+ * Channels in the current map, in display order; the first is the primary channel.
+ * The SDK only reports channels with capacity.
+ */
+function getSelectableChannelTypes() {
+  return GRANULAR_CHANNEL_ORDER.filter((channelType) => granularAgentState.channelStates[channelType]);
+}
+
+/** Looks the code up in every profile idle code, including system codes such as RONA. */
+function getIdleCodeName(auxCodeId) {
+  return auxCodeId ? granularAllIdleCodes.find((code) => code.id === auxCodeId)?.name : undefined;
+}
+
+function isGranularIdle(state) {
+  return state.agentState === GRANULAR_AGENT_STATE_IDLE;
+}
+
+/** Idle-code name when Idle, "Pending <code>" when Idle is pending, else the raw SDK state. */
+function getGranularDisplayState(state) {
+  const idleCodeName = getIdleCodeName(state.auxCodeId);
+  if (state.pendingIdle) return `${GRANULAR_LABELS.pending} ${idleCodeName ?? GRANULAR_LABELS.idle}`;
+  if (isGranularIdle(state)) return idleCodeName ?? GRANULAR_LABELS.idle;
+  return state.agentState;
+}
+
+/** Momentum presence on the channel avatar. */
+function getGranularPresence(state) {
+  if (state.agentState === GRANULAR_AGENT_STATE_AVAILABLE) return 'active';
+  if (isGranularIdle(state)) return 'away';
+  return 'busy';
+}
+
+/** Display model of every present channel, in display order (widget buildChannelViews). */
+function buildChannelStates() {
+  const channelStatesMap = granularAgentState.channelStates;
+  return getSelectableChannelTypes().map((channelType) => {
+    const state = channelStatesMap[channelType];
+    return {
+      channelType,
+      label: GRANULAR_CHANNEL_LABELS[channelType],
+      agentState: state.agentState,
+      displayState: getGranularDisplayState(state),
+      // Toggle position in Manage channel availability.
+      isAvailable: !isGranularIdle(state) && !state.pendingIdle,
+      presence: getGranularPresence(state),
+      stateChangeTimestamp: state.stateChangeTimestamp,
+      lastIdleCodeChangeTimestamp: state.lastIdleCodeChangeTimestamp,
+      // Idle and the idle code changed after the channel went Idle: idle-code time / total idle time.
+      hasIdleCodeTimer:
+        isGranularIdle(state) &&
+        Boolean(state.lastIdleCodeChangeTimestamp) &&
+        state.lastIdleCodeChangeTimestamp !== state.stateChangeTimestamp,
+    };
+  });
+}
+
+/** Channels not already in the requested state, so no request is sent for them. */
+function getGranularChannelsToChange(channelTypes, targetState, auxCodeId) {
+  const channelStatesMap = granularAgentState.channelStates;
+  return channelTypes.filter((channelType) => {
+    const current = channelStatesMap[channelType];
+    if (!current) return false;
+    if (targetState === GRANULAR_AGENT_STATE_AVAILABLE) {
+      return current.agentState !== GRANULAR_AGENT_STATE_AVAILABLE;
+    }
+    return !isGranularIdle(current) || current.pendingIdle || current.auxCodeId !== auxCodeId;
+  });
+}
+
+/** Idle codes the agent can pick: Available and system codes (RONA, etc.) excluded. */
+function storeGranularIdleCodes(idleCodesList) {
+  granularAllIdleCodes = idleCodesList || [];
+  granularIdleCodes = granularAllIdleCodes.filter(
+    (code) =>
+      code.id !== GRANULAR_AVAILABLE_AUX_CODE_ID &&
+      code.name !== GRANULAR_AGENT_STATE_AVAILABLE &&
+      !code.isSystem &&
+      !GRANULAR_SYSTEM_IDLE_CODE_NAMES.includes(code.name)
+  );
+}
+
+/**
+ * Idle code used when Manage channel availability switches a channel off: the last idle
+ * channel's selectable code, then the default idle code, then the first selectable code.
+ */
+function findLastUsedIdleCode() {
+  const channelStatesMap = granularAgentState.channelStates;
+  const lastIdleCode = GRANULAR_CHANNEL_ORDER.map((channelType) => channelStatesMap[channelType])
+    .filter((state) => state && (isGranularIdle(state) || state.pendingIdle))
+    .map((state) => granularIdleCodes.find((code) => code.id === state.auxCodeId))
+    .filter(Boolean)
+    .pop();
+  return lastIdleCode ?? granularIdleCodes.find((code) => code.isDefault) ?? granularIdleCodes[0];
+}
+
+// --- Timers ---
+
+/** Whole seconds elapsed since the timestamp (ms), never negative; 0 when unknown. */
+function getGranularElapsedSeconds(timestamp, now = Date.now()) {
+  return timestamp ? Math.max(0, Math.floor((now - timestamp) / 1000)) : 0;
+}
+
+/** `hoursFormat` always shows hh:mm:ss (preview); otherwise mm:ss under an hour (pill). */
+function formatGranularDuration(seconds, hoursFormat = true) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  const parts = hoursFormat || h > 0 ? [h, m, s] : [m, s];
+  return parts.map((part) => part.toString().padStart(2, '0')).join(':');
+}
+
+/** A timer span the 1 s tick updates in place from its start timestamp. */
+function granularTimerHTML(timestamp, hoursFormat) {
+  return `<span class="granular-timer" data-ts="${timestamp || ''}" data-hours="${hoursFormat ? '1' : '0'}">` +
+    `${formatGranularDuration(getGranularElapsedSeconds(timestamp), hoursFormat)}</span>`;
+}
+
+function updateGranularTimers() {
+  if (!granularStateContainerElm) return;
+  const now = Date.now();
+  granularStateContainerElm.querySelectorAll('.granular-timer').forEach((el) => {
+    el.textContent = formatGranularDuration(
+      getGranularElapsedSeconds(Number(el.dataset.ts), now),
+      el.dataset.hours === '1'
+    );
+  });
+}
+
+function startGranularTimer() {
+  stopGranularTimer();
+  granularTimerInterval = setInterval(updateGranularTimers, 1000);
+}
+
+function stopGranularTimer() {
+  if (granularTimerInterval) {
+    clearInterval(granularTimerInterval);
+    granularTimerInterval = null;
+  }
+}
+
+// --- Rendering ---
+
+/** Channel avatar (Momentum md-avatar size 32) with its presence badge. */
+function createChannelAvatarHTML(channel) {
+  return `<span class="granular-channel-avatar ${escapeHTML(channel.channelType)}" title="${escapeHTML(channel.label)}: ${escapeHTML(channel.displayState)}">` +
+    mdIcon(GRANULAR_CHANNEL_AVATAR_ICONS[channel.channelType], 'granular-channel-avatar-icon') +
+    `<span class="presence-badge presence-${channel.presence}">${mdIcon(GRANULAR_PRESENCE_ICONS[channel.presence])}</span>` +
+  `</span>`;
+}
+
+/** Keeps an overlay in the viewport, below the pill when it fits, else above. */
+function getGranularOverlayPosition({anchorRect, overlayRect, viewport, gap, margin = 16}) {
+  const left = Math.max(margin, Math.min(anchorRect.left, viewport.width - overlayRect.width - margin));
+  const belowTop = anchorRect.bottom + gap;
+  const top = belowTop + overlayRect.height <= viewport.height - margin
+    ? belowTop
+    : Math.max(margin, anchorRect.top - overlayRect.height - gap);
+  const arrowLeft = Math.max(16, Math.min(
+    anchorRect.left + anchorRect.width / 2 - left - 6,
+    overlayRect.width - 28
+  ));
+
+  return {left, top, arrowLeft};
+}
+
+/**
+ * Overlays use fixed positioning so the sample's nested, scrollable fieldsets
+ * cannot clip them.
+ */
+function positionGranularOverlay(overlayElm, gap) {
+  const pillElm = granularStateContainerElm?.querySelector('#granular-pill-btn');
+  if (!pillElm) return;
+  overlayElm.style.visibility = 'hidden';
+  const position = getGranularOverlayPosition({
+    anchorRect: pillElm.getBoundingClientRect(),
+    overlayRect: overlayElm.getBoundingClientRect(),
+    viewport: {width: window.innerWidth, height: window.innerHeight},
+    gap,
+  });
+  overlayElm.style.left = `${position.left}px`;
+  overlayElm.style.top = `${position.top}px`;
+  overlayElm.style.setProperty('--preview-arrow-left', `${position.arrowLeft}px`);
+  overlayElm.style.visibility = '';
+}
+
+/**
+ * Pill: primary avatar, "<state> - <time>", divider and the other channels'
+ * avatars (multi-channel only), chevron. Narrow containers hide the label (CSS).
+ */
+function renderGranularAgentState() {
+  if (!granularStateContainerElm) return;
+  const channels = buildChannelStates();
+  const [primary, ...others] = channels;
+
+  let pillElm = granularStateContainerElm.querySelector('#granular-pill-btn');
+  if (!primary) {
+    granularStateContainerElm.innerHTML =
+      '<p class="granular-state-waiting">V2 session. Station login fills each channel here. Use the buttons below after the channels appear.</p>';
+    return;
+  }
+  if (!pillElm) {
+    pillElm = document.createElement('button');
+    pillElm.type = 'button';
+    pillElm.id = 'granular-pill-btn';
+    pillElm.setAttribute('aria-label', GRANULAR_LABELS.stateSelector);
+    pillElm.setAttribute('aria-haspopup', 'menu');
+    granularStateContainerElm.prepend(pillElm);
+    pillElm.addEventListener('click', () => {
+      if (granularPanelView) {
+        closeGranularStateMenu();
+      } else {
+        openGranularStateMenu('menu');
+      }
+    });
+  }
+
+  const stateTime = formatGranularDuration(getGranularElapsedSeconds(primary.stateChangeTimestamp), false);
+  const pillTimers = primary.hasIdleCodeTimer
+    ? granularTimerHTML(primary.lastIdleCodeChangeTimestamp, false) +
+      `<span class="granular-state-pill-time-divider">/</span>` +
+      granularTimerHTML(primary.stateChangeTimestamp, false)
+    : granularTimerHTML(primary.stateChangeTimestamp, false);
+  const isMultiChannel = others.length > 0;
+  pillElm.className = `granular-state-pill${isMultiChannel ? ' multi-channel' : ''}${granularPanelView ? ' open' : ''}`;
+  pillElm.title = `${primary.displayState} - ${stateTime}`;
+  pillElm.setAttribute('aria-expanded', granularPanelView ? 'true' : 'false');
+  pillElm.innerHTML =
+    `<span class="granular-state-pill-primary">` +
+      createChannelAvatarHTML(primary) +
+      `<span class="granular-state-pill-label">` +
+        `<span class="granular-state-pill-name">${escapeHTML(primary.displayState)} -</span>` +
+        `<span class="granular-state-pill-time" id="granular-pill-timer">${pillTimers}</span>` +
+      `</span>` +
+    `</span>` +
+    (isMultiChannel
+      ? `<span class="granular-state-pill-channels">` +
+          `<span class="granular-state-pill-separator"></span>` +
+          others.map((channel) => createChannelAvatarHTML(channel)).join('') +
+        `</span>`
+      : '') +
+    mdIcon(granularPanelView ? 'arrow-up-bold' : 'arrow-down-bold', 'granular-state-pill-chevron');
+
+  renderGranularStateError();
+  renderChannelStatePreview();
+}
+
+/** Inline alert while the last request failed; cleared when the next request starts. */
+function renderGranularStateError() {
+  let errorElm = granularStateContainerElm.querySelector('.granular-state-error');
+  if (!hasGranularStateChangeError) {
+    if (errorElm) errorElm.remove();
+    return;
+  }
+  if (!errorElm) {
+    errorElm = document.createElement('div');
+    errorElm.className = 'granular-state-error';
+    errorElm.setAttribute('role', 'alert');
+    errorElm.setAttribute('aria-live', 'assertive');
+    granularStateContainerElm.querySelector('#granular-pill-btn')?.after(errorElm);
+  }
+  errorElm.innerHTML = `<small>${escapeHTML(granularStateErrorMessage)}</small>`;
+}
+
+/** Hover preview: one row per channel; Idle channels add "Total Idle Duration". */
+function renderChannelStatePreview() {
+  let previewElm = granularStateContainerElm.querySelector('.granular-state-preview');
+  if (!granularHoverVisible || granularPanelView) {
+    if (previewElm) previewElm.remove();
+    return;
+  }
+  if (!previewElm) {
+    previewElm = document.createElement('ul');
+    previewElm.className = 'granular-state-preview';
+    previewElm.setAttribute('role', 'tooltip');
+    granularStateContainerElm.appendChild(previewElm);
+  }
+  previewElm.innerHTML = buildChannelStates().map((channel) =>
+    `<li class="granular-state-preview-item">` +
+      createChannelAvatarHTML(channel) +
+      `<div class="granular-state-preview-text">` +
+        `<div class="granular-state-preview-row">` +
+          `<span class="granular-state-preview-label"><b>${escapeHTML(channel.label)}</b> : ${escapeHTML(channel.displayState)}</span>` +
+          granularTimerHTML(
+            channel.hasIdleCodeTimer ? channel.lastIdleCodeChangeTimestamp : channel.stateChangeTimestamp,
+            true
+          ) +
+        `</div>` +
+        (channel.agentState === GRANULAR_AGENT_STATE_IDLE
+          ? `<div class="granular-state-preview-row sub">` +
+              `<span>${escapeHTML(GRANULAR_LABELS.totalIdleDuration)}</span>` +
+              granularTimerHTML(channel.stateChangeTimestamp, true) +
+            `</div>`
+          : '') +
+      `</div>` +
+    `</li>`
+  ).join('');
+  positionGranularOverlay(previewElm, 12);
+}
+
+/** Widget container-query breakpoints (21rem / 18rem), applied as classes. */
+function applyGranularWidthClasses(width) {
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  granularStateContainerElm.classList.toggle('narrow', width <= 21 * rem);
+  granularStateContainerElm.classList.toggle('compact', width <= 18 * rem);
+}
+
+if (granularStateContainerElm && typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(([entry]) => applyGranularWidthClasses(entry.contentRect.width))
+    .observe(granularStateContainerElm);
+}
+
+if (granularStateContainerElm) {
+  granularStateContainerElm.addEventListener('mouseenter', () => {
+    granularHoverVisible = true;
+    renderChannelStatePreview();
+  });
+  granularStateContainerElm.addEventListener('mouseleave', () => {
+    granularHoverVisible = false;
+    renderChannelStatePreview();
+  });
+}
+
+function openGranularStateMenu(view) {
+  const nextView = view || 'menu';
+  if (nextView !== granularPanelView) resetGranularManageDraft();
+  granularPanelView = nextView;
+  if (granularPanelView === 'menu') {
+    renderGranularStateMenuPanel();
+  } else {
+    renderManageChannelAvailability();
+  }
+  renderGranularAgentState();
+}
+
+function closeGranularStateMenu() {
+  granularPanelView = null;
+  resetGranularManageDraft();
+  granularStateContainerElm.querySelector('#granular-menu-panel')?.remove();
+  granularHoverVisible = granularStateContainerElm.matches(':hover');
+  renderGranularAgentState();
+}
+
+function getGranularPanel() {
+  let panel = granularStateContainerElm.querySelector('#granular-menu-panel');
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.id = 'granular-menu-panel';
+    panel.className = 'granular-state-panel';
+    granularStateContainerElm.appendChild(panel);
+  }
+  return panel;
+}
+
+function renderGranularStateMenuPanel() {
+  const panel = getGranularPanel();
+  // Re-renders keep the search input (and its text and focus).
+  const existingSearchInput = panel.querySelector('#granular-search-input');
+  if (existingSearchInput) {
+    renderGranularMenuBody(panel, existingSearchInput.value);
+    positionGranularOverlay(panel, 8);
+    return;
+  }
+
+  panel.innerHTML =
+    `<div class="granular-state-menu" role="menu">` +
+      `<div class="granular-state-search-wrapper">` +
+        mdIcon('search-bold', 'granular-state-search-icon') +
+        `<input type="text" id="granular-search-input" class="granular-state-search" placeholder="${GRANULAR_LABELS.search}" aria-label="${GRANULAR_LABELS.search}" />` +
+      `</div>` +
+      `<div id="granular-menu-body"></div>` +
+    `</div>`;
+
+  const searchInput = panel.querySelector('#granular-search-input');
+  searchInput.addEventListener('input', () => renderGranularMenuBody(panel, searchInput.value));
+  renderGranularMenuBody(panel, '');
+  searchInput.focus();
+  positionGranularOverlay(panel, 8);
+}
+
+/**
+ * Not searching: Available ("(all channels)" when multi-channel), then for
+ * multi-channel Manage channel availability and the "Set as Idle" heading.
+ * Searching: only the matching idle codes.
+ */
+function renderGranularMenuBody(panel, searchText) {
+  const bodyElm = panel.querySelector('#granular-menu-body');
+  if (!bodyElm) return;
+  const query = (searchText || '').trim().toLowerCase();
+  const isSearching = query.length > 0;
+  const filteredCodes = granularIdleCodes.filter((code) => code.name.toLowerCase().includes(query));
+  const isMultiChannel = buildChannelStates().length > 1;
+  const disabled = isSettingAgentState ? ' disabled' : '';
+
+  const headerHTML = isSearching
+    ? ''
+    : `<button type="button" role="menuitem" class="granular-state-menu-item available"${disabled} data-action="set-available">` +
+        mdIcon('active-presence-small-filled', 'granular-state-available-icon') +
+        `<span>${escapeHTML(isMultiChannel ? GRANULAR_LABELS.setAvailableAllChannels : GRANULAR_LABELS.available)}</span>` +
+      `</button>` +
+      (isMultiChannel
+        ? `<button type="button" role="menuitem" class="granular-state-menu-item manage"${disabled} data-action="manage-channels">` +
+            `<span>${escapeHTML(GRANULAR_LABELS.manageChannelAvailability)}</span>` +
+            mdIcon('arrow-right-bold', 'granular-state-chevron') +
+          `</button>` +
+          `<hr class="granular-state-divider" />` +
+          `<p class="granular-state-idle-title">${escapeHTML(GRANULAR_LABELS.setIdleAllChannels)}</p>` +
+          `<p class="granular-state-idle-subtitle">${escapeHTML(GRANULAR_LABELS.selectReason)}</p>`
+        : '');
+
+  bodyElm.innerHTML =
+    headerHTML +
+    `<div class="granular-state-idle-list">` +
+      filteredCodes.map((code) =>
+        `<button type="button" role="menuitem" class="granular-state-menu-item idle"${disabled} data-idle-id="${escapeHTML(code.id)}">` +
+          mdIcon('recents-presence-filled', 'granular-state-idle-icon') +
+          `<span>${escapeHTML(code.name)}</span>` +
+        `</button>`
+      ).join('') +
+      (isSearching && filteredCodes.length === 0
+        ? `<p class="granular-state-no-match">${escapeHTML(GRANULAR_LABELS.noMatchFound)}</p>`
+        : '') +
+    `</div>`;
+
+  bodyElm.querySelector('[data-action="set-available"]')?.addEventListener('click', setAllChannelsAvailable);
+  bodyElm.querySelector('[data-action="manage-channels"]')?.addEventListener('click', () => {
+    openGranularStateMenu('manage');
+  });
+  bodyElm.querySelectorAll('[data-idle-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setAllChannelsIdle(granularIdleCodes.find((code) => code.id === btn.dataset.idleId));
+    });
+  });
+}
+
+function renderManageChannelAvailability() {
+  const panel = getGranularPanel();
+  const channels = buildChannelStates();
+  const initial = Object.fromEntries(channels.map((channel) => [channel.channelType, channel.isAvailable]));
+  // Re-sync the toggles only when a channel's availability changes, not on every update.
+  const initialKey = JSON.stringify(initial);
+  if (!granularManageDraft || granularManageInitialKey !== initialKey) {
+    granularManageDraft = {...initial};
+    granularManageInitialKey = initialKey;
+  }
+
+  const toggleRow = (key, icon, title, subtitle) =>
+    `<div class="manage-channel-availability-row">` +
+      mdIcon(icon, 'manage-channel-availability-icon') +
+      `<div class="manage-channel-availability-text">` +
+        `<span class="manage-channel-availability-title">${escapeHTML(title)}</span>` +
+        `<span class="manage-channel-availability-subtitle">${escapeHTML(subtitle)}</span>` +
+      `</div>` +
+      `<label class="toggle-switch">` +
+        `<input type="checkbox" data-toggle="${escapeHTML(key)}" aria-label="${escapeHTML(title)}"${isSettingAgentState ? ' disabled' : ''} />` +
+        `<span class="toggle-slider"></span>` +
+      `</label>` +
+    `</div>`;
+
+  panel.innerHTML =
+    `<div class="manage-channel-availability">` +
+      `<div class="manage-channel-availability-header">` +
+        `<button type="button" id="granular-manage-back" aria-label="${GRANULAR_LABELS.goBack}" title="${GRANULAR_LABELS.goBack}">${mdIcon('back-bold')}</button>` +
+        `<h3>${escapeHTML(GRANULAR_LABELS.manageChannelAvailabilityTitle)}</h3>` +
+      `</div>` +
+      toggleRow('all', 'checkbox-group-regular', GRANULAR_LABELS.all, GRANULAR_LABELS.availableOnAllChannels) +
+      `<hr class="granular-state-divider" />` +
+      channels.map((channel) =>
+        toggleRow(
+          channel.channelType,
+          GRANULAR_CHANNEL_MANAGE_ICONS[channel.channelType],
+          channel.label,
+          `${GRANULAR_LABELS.stateLabel} : ${channel.displayState}`
+        )
+      ).join('') +
+      `<div class="manage-channel-availability-footer">` +
+        `<button type="button" class="btn-cancel" id="granular-manage-cancel">${GRANULAR_LABELS.cancel}</button>` +
+        `<button type="button" class="btn-apply" id="granular-manage-apply">${GRANULAR_LABELS.apply}</button>` +
+      `</div>` +
+    `</div>`;
+
+  const applyBtn = panel.querySelector('#granular-manage-apply');
+  const getChanges = () =>
+    Object.fromEntries(
+      Object.keys(initial)
+        .filter((channelType) => granularManageDraft[channelType] !== initial[channelType])
+        .map((channelType) => [channelType, granularManageDraft[channelType]])
+    );
+
+  function syncControls() {
+    panel.querySelectorAll('input[data-toggle]').forEach((toggle) => {
+      toggle.checked = toggle.dataset.toggle === 'all'
+        ? channels.every((channel) => granularManageDraft[channel.channelType])
+        : Boolean(granularManageDraft[toggle.dataset.toggle]);
+    });
+    applyBtn.disabled = Object.keys(getChanges()).length === 0 || isSettingAgentState;
+  }
+
+  panel.querySelectorAll('input[data-toggle]').forEach((toggle) => {
+    toggle.addEventListener('change', () => {
+      if (toggle.dataset.toggle === 'all') {
+        channels.forEach((channel) => { granularManageDraft[channel.channelType] = toggle.checked; });
+      } else {
+        granularManageDraft[toggle.dataset.toggle] = toggle.checked;
+      }
+      syncControls();
+    });
+  });
+
+  const backToMenu = () => openGranularStateMenu('menu');
+  panel.querySelector('#granular-manage-back').addEventListener('click', backToMenu);
+  panel.querySelector('#granular-manage-cancel').addEventListener('click', backToMenu);
+  applyBtn.addEventListener('click', () => {
+    const changes = getChanges();
+    closeGranularStateMenu();
+    applyChannelAvailability(changes);
+  });
+  syncControls();
+  positionGranularOverlay(panel, 8);
+}
+
+function resetGranularManageDraft() {
+  granularManageDraft = null;
+  granularManageInitialKey = null;
+}
+
+// --- State change requests (widget useGranularAgentState) ---
+
+/**
+ * Sends one V2 setAgentState request for the channels not already in the target state.
+ * Channel updates arrive through agent:stateChange, so nothing is updated here on success.
+ */
+async function requestGranularStateChange(state, idleCode, targetChannels) {
+  if (!targetChannels.length) {
+    throw new Error('Station login has not loaded any channels.');
+  }
+  const channelType = getGranularChannelsToChange(targetChannels, state, idleCode.id);
+  if (channelType.length === 0) {
+    console.log('Granular agent state: channels already in the requested state', state, targetChannels);
+    return;
+  }
+  const response = await webex.cc.setAgentState({
+    state,
+    auxCodeId: idleCode.id,
+    agentId,
+    lastStateChangeReason: '',
+    channelType,
+  });
+  const nextStates = response?.data?.channelStates;
+  if (nextStates && Object.keys(nextStates).length > 0) {
+    granularAgentState.channelStates = nextStates;
+  }
+  console.log(`Granular agent state set to ${state}`, channelType);
+}
+
+/** Runs the requests one after another with the controls disabled; a failure shows the inline alert. */
+async function runGranularStateChange(requests) {
+  isSettingAgentState = true;
+  hasGranularStateChangeError = false;
+  granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
+  updateGranularUI();
+  try {
+    await requests();
+  } catch (error) {
+    hasGranularStateChangeError = true;
+    granularStateErrorMessage = error?.data?.message || error?.message || GRANULAR_LABELS.stateChangeError;
+    console.error(`Granular agent state change failed: ${granularStateErrorMessage}`, error);
+  } finally {
+    isSettingAgentState = false;
+    updateGranularUI();
+  }
+}
+
+function getAvailableIdleCode() {
+  return granularAllIdleCodes.find((code) => code.id === GRANULAR_AVAILABLE_AUX_CODE_ID) ?? {
+    id: GRANULAR_AVAILABLE_AUX_CODE_ID,
+    name: GRANULAR_AGENT_STATE_AVAILABLE,
+  };
+}
+
+/** Sets every channel that is not Available to Available. */
+function setAllChannelsAvailable() {
+  if (isSettingAgentState) return;
+  closeGranularStateMenu();
+  runGranularStateChange(() =>
+    requestGranularStateChange(GRANULAR_AGENT_STATE_AVAILABLE, getAvailableIdleCode(), getSelectableChannelTypes())
+  );
+}
+
+/** Sets every channel that is not already on the idle code to Idle with that code. */
+function setAllChannelsIdle(idleCode) {
+  if (isSettingAgentState || !idleCode) return;
+  closeGranularStateMenu();
+  runGranularStateChange(() =>
+    requestGranularStateChange(GRANULAR_AGENT_STATE_IDLE, idleCode, getSelectableChannelTypes())
+  );
+}
+
+/** Manage channel availability: Available channels first, then Idle channels with the last-used idle code. */
+function applyChannelAvailability(changes) {
+  runGranularStateChange(async () => {
+    const channelTypes = getSelectableChannelTypes();
+    const toAvailable = channelTypes.filter((channelType) => changes[channelType] === true);
+    const toIdle = channelTypes.filter((channelType) => changes[channelType] === false);
+    await requestGranularStateChange(GRANULAR_AGENT_STATE_AVAILABLE, getAvailableIdleCode(), toAvailable);
+    if (toIdle.length === 0) return;
+    const idleCode = findLastUsedIdleCode();
+    if (!idleCode) throw new Error('No idle code available');
+    await requestGranularStateChange(GRANULAR_AGENT_STATE_IDLE, idleCode, toIdle);
+  });
+}
+
+function updateGranularUI() {
+  if (!isGranularAgentStateActive) return;
+  if (granularPanelView === 'menu') {
+    renderGranularStateMenuPanel();
+  } else if (granularPanelView === 'manage') {
+    renderManageChannelAvailability();
+  }
+  renderGranularAgentState();
+}
+
+// --- Session lifecycle ---
+
+/**
+ * Applies a login/relogin snapshot. Only V2 (granular) sessions carry `channelStates`,
+ * so the widget shows once a per-channel map is received (widget isGranularAgentStateActive).
+ */
+function handleGranularStateLogin(data) {
+  const channelStates = data?.channelStates || {};
+  const hasChannels = Object.keys(channelStates).length > 0;
+  if (hasChannels) granularAgentState.channelStates = channelStates;
+  const isGranular = granularSessionEnabled || hasChannels;
+  switchAgentStateUI(isGranular);
+  if (isGranular) {
+    updateGranularUI();
+    startGranularTimer();
+  }
+}
+
+/** Called on logout/deregister. Tears down the widget and restores the V1 UI. */
+function handleGranularStateLogout() {
+  granularAgentState.channelStates = {};
+  stopGranularTimer();
+  granularPanelView = null;
+  resetGranularManageDraft();
+  granularHoverVisible = false;
+  isSettingAgentState = false;
+  hasGranularStateChangeError = false;
+  if (granularStateContainerElm) granularStateContainerElm.innerHTML = '';
+  switchAgentStateUI(granularSessionEnabled);
+  if (granularSessionEnabled) updateGranularUI();
+}
+
+/**
+ * Registers SDK event listeners for channel state changes. Guarded by
+ * channelStateListenersClient to prevent duplicate registration on the
+ * same cc instance while re-attaching when the instance is replaced
+ * (e.g. initWebex / initOauth).
+ */
+function registerChannelStateEventListeners() {
+  const cc = webex?.cc;
+  if (!cc || channelStateListenersClient === cc) return;
+  handleGranularStateLogout();
+  channelStateListenersClient = cc;
+
+  // V2 emits agent:stateChangeSuccess once per channel. It does not emit agent:stateChange.
+  // channelStates is the full map, so each event replaces the local copy.
+  const applyChannelStates = (data) => {
+    console.log('agent state event', data);
+    if (!data?.channelStates) return;
+    granularSessionEnabled = true;
+    if (!isGranularAgentStateActive) switchAgentStateUI(true);
+    granularAgentState.channelStates = data.channelStates;
+    updateGranularUI();
+  };
+  cc.on('agent:stateChangeSuccess', applyChannelStates);
+  cc.on('agent:stateChange', applyChannelStates);
+
+  // V2 adds channelType. The UI reports failures from the rejected setAgentState promise.
+  cc.on('agent:stateChangeFailed', (data) => {
+    console.error('agent:stateChangeFailed', data);
+  });
+
+  cc.on('agent:reloginSuccess', handleGranularStateLogin);
+  cc.on('agent:stationLoginSuccess', handleGranularStateLogin);
+
+  // Covers remote logouts (supervisor, inactivity, another client). The SDK
+  // clears V2 session state before emitting when the logout is for this session.
+  cc.on('agent:logoutSuccess', (data) => {
+    if (shouldResetForSessionEvent(data?.agentSessionId, wellnessState.agentSessionId)) {
+      handleGranularStateLogout();
+    }
+  });
+}
+
+/** A restored session: seed the widget from the SDK's channel map if no relogin event did. */
+function restoreGranularStateFromSdk() {
+  if (isGranularAgentStateActive) return;
+  const channelStates = webex?.cc?.getChannelStates?.();
+  if (channelStates && Object.keys(channelStates).length > 0) handleGranularStateLogin({channelStates});
+}
+
+// Close the panel (discarding a manage draft) on any press outside it.
+// Capture phase, so elements that stop propagation still close it.
+document.addEventListener('pointerdown', (e) => {
+  if (!granularPanelView || !granularStateContainerElm) return;
+  // composedPath keeps the container even when the clicked node was re-rendered away.
+  if (!e.composedPath().includes(granularStateContainerElm)) {
+    closeGranularStateMenu();
+  }
+}, true);
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && granularPanelView) closeGranularStateMenu();
+});
