@@ -11,10 +11,13 @@ import WebexCore, {
   WebexPlugin,
   PayloadTransformerInterceptor,
   RequestTimingInterceptor,
+  ServicesV2,
+  config as defaultConfig,
 } from '@webex/webex-core';
 import {set} from 'lodash';
 import {version} from '@webex/webex-core/package';
 import {proxyEvents} from '@webex/common/src/events';
+import fedRampServices from '../../../src/lib/services/service-fed-ramp';
 // TODO:  fix circular dependency core->metrics->core https://jira-eng-gpk2.cisco.com/jira/browse/SPARK-515520
 require('@webex/internal-plugin-metrics');
 
@@ -34,9 +37,61 @@ describe('Webex', () => {
     });
   });
 
+  describe('#internal.services', () => {
+    it('is services v2 by default', () => {
+      assert.instanceOf(webex.internal.services, ServicesV2);
+    });
+  });
+
   describe('.config.fedramp', () => {
     it('exists', () => {
       assert.property(webex.config, 'fedramp');
+    });
+
+    it('selects government discovery without an application URL', () => {
+      const instance = new WebexCore({config: {fedramp: true}});
+
+      assert.strictEqual(instance.config.services.discovery.u2c, fedRampServices.u2c);
+      assert.strictEqual(instance.internal.services.get('u2c', 'discovery'), fedRampServices.u2c);
+    });
+
+    it.each([
+      'https://u2c.gov.ciscospark.com/u2c/api/v1',
+      'https://u2c.svc.webexgov.us/u2c/api/v1',
+      'https://custom.example.com/u2c/api/v1',
+    ])('preserves an explicitly configured U2C URL: %s', (u2c) => {
+      const instance = new WebexCore({
+        config: {fedramp: true, services: {discovery: {u2c}}},
+      });
+
+      assert.strictEqual(instance.config.services.discovery.u2c, u2c);
+      assert.strictEqual(instance.internal.services.get('u2c', 'discovery'), u2c);
+    });
+
+    it('uses government discovery when the SDK default enables FedRAMP', () => {
+      const originalFedramp = defaultConfig.fedramp;
+      try {
+        defaultConfig.fedramp = true;
+        const instance = new WebexCore();
+        assert.strictEqual(instance.internal.services.get('u2c', 'discovery'), fedRampServices.u2c);
+
+        const commercial = new WebexCore({config: {fedramp: false}});
+        assert.strictEqual(
+          commercial.internal.services.get('u2c', 'discovery'),
+          defaultConfig.services.discovery.u2c
+        );
+      } finally {
+        defaultConfig.fedramp = originalFedramp;
+      }
+    });
+
+    it('does not mutate shared discovery defaults', () => {
+      const discovery = {...defaultConfig.services.discovery};
+      new WebexCore({config: {fedramp: true}});
+      const commercial = new WebexCore({config: {fedramp: false}});
+
+      assert.deepEqual(defaultConfig.services.discovery, discovery);
+      assert.strictEqual(commercial.config.services.discovery.u2c, discovery.u2c);
     });
   });
 

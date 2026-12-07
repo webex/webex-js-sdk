@@ -16,7 +16,6 @@ const WorkerMessageType = {
 
 let keepaliveTimer;
 let keepAliveRetryCount = 0;
-let keepaliveInFlight = false;
 
 const clearKeepaliveTimer = () => {
   if (keepaliveTimer) {
@@ -33,11 +32,9 @@ const messageHandler = (event) => {
 
     clearKeepaliveTimer();
     keepAliveRetryCount = 0;
-    keepaliveInFlight = false;
 
     keepaliveTimer = setInterval(() => {
-      if (keepAliveRetryCount < retryCountThreshold && !keepaliveInFlight) {
-        keepaliveInFlight = true;
+      if (keepAliveRetryCount < retryCountThreshold) {
         self.postMessage({
           type: WorkerMessageType.SEND_KEEPALIVE,
         });
@@ -46,8 +43,6 @@ const messageHandler = (event) => {
   }
 
   if (type === WorkerMessageType.KEEPALIVE_RESULT) {
-    keepaliveInFlight = false;
-
     if (event.data.err === undefined) {
       if (keepAliveRetryCount > 0) {
         self.postMessage({
@@ -70,7 +65,6 @@ const messageHandler = (event) => {
   if (type === WorkerMessageType.CLEAR_KEEPALIVE) {
     clearKeepaliveTimer();
     keepAliveRetryCount = 0;
-    keepaliveInFlight = false;
   }
 };
 

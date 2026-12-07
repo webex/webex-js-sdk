@@ -35,6 +35,32 @@ export const WELCOME_TIMEOUT = 30000;
 export const RTD_PING_EVENT = 'rtd-online-status';
 
 /**
+ * Internal V2 (granular agent state) notification names. Kept out of `CC_EVENTS` so they
+ * are not re-emitted as public events; ContactCenter maps them onto the existing agent events.
+ * @ignore
+ */
+export const AGENT_CHANNEL_EVENTS = {
+  /** WebSocket envelope type of V2 channel state notifications */
+  AGENT_CHANNEL_STATE_CHANGE: 'AgentChannelStateChange',
+  /** One channel changed state (one notification per channel, sharing the request trackingId) */
+  AGENT_CHANNEL_STATE_CHANGED: 'AgentChannelStateChanged',
+  /** A channel state change failed */
+  AGENT_CHANNEL_STATE_CHANGE_FAILED: 'AgentChannelStateChangeFailed',
+  /** V2 session restored by reload */
+  AGENT_CHANNEL_RELOGIN_SUCCESS: 'AgentChannelReloginSuccess',
+} as const;
+
+/**
+ * Envelope types that can carry V2 channel state notifications.
+ * @ignore
+ */
+export const AGENT_CHANNEL_STATE_ENVELOPES = [
+  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE,
+  'AgentRequestEvent',
+  'RoutingMessage',
+];
+
+/**
  * Timeout in milliseconds for individual HTTP requests.
  * @ignore
  */

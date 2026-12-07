@@ -4,6 +4,7 @@ import * as Agent from './types';
 import AqmReqs from '../core/aqm-reqs';
 import {HTTP_METHODS} from '../../types';
 import {WCC_API_GATEWAY} from '../constants';
+import {AGENT_CHANNEL_EVENTS, AGENT_CHANNEL_STATE_ENVELOPES} from '../core/constants';
 import {CC_EVENTS} from '../config/types';
 
 /**
@@ -14,20 +15,31 @@ import {CC_EVENTS} from '../config/types';
 export default function routingAgent(routing: AqmReqs) {
   return {
     /**
-     * Reloads the agent session
+     * Reloads the agent session.
+     * @param p.useV2 - When true, uses the V2 endpoint and accepts both V1 and V2 relogin
+     *   success notifications; otherwise uses the V1 endpoint.
      * @public
      */
-    reload: routing.reqEmpty(() => ({
+    reload: routing.req((p: {useV2?: boolean}) => ({
       host: WCC_API_GATEWAY,
-      url: '/v1/agents/reload',
+      url: p.useV2 ? '/v2/agents/reload' : '/v1/agents/reload',
       data: {},
       err,
       notifSuccess: {
         bind: {
-          type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-          data: {type: CC_EVENTS.AGENT_RELOGIN_SUCCESS},
+          type: p.useV2
+            ? [CC_EVENTS.AGENT_RELOGIN_SUCCESS, AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS]
+            : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          data: {
+            type: p.useV2
+              ? [
+                  CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+                  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+                ]
+              : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          },
         },
-        msg: {} as Agent.ReloginSuccess,
+        msg: {} as Agent.ReloginSuccess | Agent.ChannelReloginSuccess,
       },
       notifFail: {
         bind: {
@@ -38,12 +50,13 @@ export default function routingAgent(routing: AqmReqs) {
       },
     })),
     /**
-     * Logs out the agent
+     * Logs out the agent.
      * @param p.data - Logout parameters
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses V1.
      * @public
      */
-    logout: routing.req((p: {data: Agent.Logout}) => ({
-      url: '/v1/agents/logout',
+    logout: routing.req((p: {data: Agent.Logout; useV2?: boolean}) => ({
+      url: p.useV2 ? '/v2/agents/logout' : '/v1/agents/logout',
       host: WCC_API_GATEWAY,
       data: p.data,
       err,
@@ -63,12 +76,13 @@ export default function routingAgent(routing: AqmReqs) {
       },
     })),
     /**
-     * Logs in the agent to a station
+     * Logs in the agent to a station.
      * @param p.data - Station login parameters
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses V1.
      * @public
      */
-    stationLogin: routing.req((p: {data: Agent.UserStationLogin}) => ({
-      url: '/v1/agents/login',
+    stationLogin: routing.req((p: {data: Agent.UserStationLogin; useV2?: boolean}) => ({
+      url: p.useV2 ? '/v2/agents/login' : '/v1/agents/login',
       host: WCC_API_GATEWAY,
       data: p.data,
       err: /* istanbul ignore next */ (e: any) => {
@@ -143,6 +157,34 @@ export default function routingAgent(routing: AqmReqs) {
           data: {type: CC_EVENTS.AGENT_BUDDY_AGENTS_RETRIEVE_FAILED},
         },
         errId: 'Service.aqm.agent.BuddyAgentsRetrieveFailed',
+      },
+    })),
+    /**
+     * V2: changes the agent's state on the given channels. The backend sends one
+     * `AgentChannelStateChanged` per channel; this resolves on the first one and
+     * ContactCenter waits for the rest.
+     * @param p.data - Channel state change parameters
+     * @public
+     */
+    stateChangeV2: routing.req((p: {data: Agent.ChannelStateChangeRequest}) => ({
+      url: '/v2/agents/session/state',
+      host: WCC_API_GATEWAY,
+      data: p.data,
+      err,
+      method: HTTP_METHODS.PUT,
+      notifSuccess: {
+        bind: {
+          type: AGENT_CHANNEL_STATE_ENVELOPES,
+          data: {type: AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGED},
+        },
+        msg: {} as Agent.ChannelStateChangeSuccess,
+      },
+      notifFail: {
+        bind: {
+          type: AGENT_CHANNEL_STATE_ENVELOPES,
+          data: {type: AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE_FAILED},
+        },
+        errId: 'Service.aqm.agent.stateChange',
       },
     })),
   };

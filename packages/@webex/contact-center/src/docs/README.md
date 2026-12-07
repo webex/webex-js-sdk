@@ -198,6 +198,7 @@ contracts are owned by the services modules that declare them; this module re-ex
 | CONTACT_CENTER-R-010 | Importing the package registers `ContactCenter` as public plugin `cc` with the `src/config.ts` defaults, and `src/index.ts` exports exactly the root barrel list pinned by `test/unit/spec/index.ts`, without the AI-summary internals (`AIAssistantEventName`, `AISummaryTimeoutCodeByInboundType`, `AI_SUMMARY_DURATION_MS`, `AI_SUMMARY_REQUEST_CANCELLED`, `AI_ASSISTANT_CLIENT_TYPE`). The npm `main` is the built `src/webex.js`, which imports authorization, Mercury, logger, and support and re-exports the barrel. | Applications reach the API as `webex.cc`; the barrel test fails on any added, removed, or leaked export so the published surface changes only deliberately. | `src/index.ts`, `src/webex.js`, `src/config.ts`, `package.json` | `test/unit/spec/index.ts` | No unit case loads `src/webex.js` itself. | PRESENT |
 | CONTACT_CENTER-R-011 | `enableWxBetterTogether` (default false) is an init-only flag read by `isWxBetterTogetherEnabled()`. After station login and silent relogin, ContactCenter applies the wxApp session hooks described under Design overview without failing the login, and `deregister()` clears the flag. | The private setter's JSDoc makes the init flag the Phase 1 host contract and keeps the runtime toggle internal; usersub state suppresses Webex App toasts, so a stale value must be cleared after a page refresh. | `src/cc.ts`, `src/config.ts`, `src/services/WebexCrossClientService.ts`, `src/services/WxAppTelephonyMercurySync.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/WebexCrossClientService.ts`, `test/unit/spec/services/WxAppTelephonyMercurySync.ts` | Compatibility with `allowMultiLogin: true` is stated by the design but has no dedicated case. | PRESENT |
 | CONTACT_CENTER-R-012 | At READY, ContactCenter throws `Invalid Contact Center configuration: disableWebRTCRegistration cannot be true when allowMultiLogin is false. …` when that combination is configured, before any collaborator is created. The subscribe request carries `force`, `isKeepAliveEnabled`, `clientType`, and `allowMultiLogin` from the plugin config. | The error text states the reason: an SDK instance can receive Mobius/WebRTC task events only when it registers WebRTC or allows multi-login. | `src/cc.ts`, `src/config.ts`, `src/types.ts` | `test/unit/spec/cc.ts` | `getConnectionConfig` falls back to `allowMultiLogin` true when no config is present, while the registered default is false. | PRESENT |
+| CONTACT_CENTER-R-013 | When `Profile.manageChannelAvailability` is `true` at login, `stationLogin`, `stationLogout`, `setAgentState`, and silent relogin use the V2 agent requests; the flag is never changed at runtime. `setAgentState({channelType})` targets the given channels (every channel with capacity when omitted), applies the browser-voice check only when telephony is targeted, and resolves on the first channel notification via the AQM `stateChangeV2` `notifSuccess`/`notifFail` binds (rejecting on `AgentChannelStateChangeFailed` or after `TIMEOUT_REQ`), matching the V1 and desktop plan-SDK resolution model. Each V2 channel notification is emitted as `agent:stateChangeSuccess`: `type` is `'AgentStateChangeSuccess'`, `subStatus` and the flat V1 state fields come from that channel's `agentChannelStateDetail`, every other wire field is passed through, the detail object is stored on `channelStates[channelType]`, and the envelope tracking id is added as `notifsTrackingId`. Failures are emitted as `agent:stateChangeFailed` with the wire failure fields plus `notifsTrackingId`; login and relogin payloads add `channelStates`, and a V2 relogin fills missing V1 state fields from the primary channel (first with capacity in telephony, chat, email, social). V2 wire event names are not re-emitted. Silent relogin returns only channels idled with `agent-wss-disconnect` to Available. | Granular agent state (WXCC-15791) is additive: V1 sessions are unchanged and V2 sessions keep the V1 event names, types, and required fields. Resolving on the first channel notification (like V1 and the desktop plan SDK) avoids custom request-correlation state; per-channel truth is still delivered through the `agent:stateChangeSuccess` emits. | `src/cc.ts`, `src/services/agent/types.ts`, `src/services/core/constants.ts` | `test/unit/spec/cc.ts` | An admin change of the flag applies only after re-login. Multi-channel partial failures surface through the per-channel events rather than the `setAgentState` promise, which resolves on the first channel. Telephony is not re-set to Available after voice registers when recovery could not include it. | PRESENT |
 
 ## Design overview
 
@@ -368,6 +369,14 @@ sequenceDiagram
 ```
 
 ### Station login, logout, and agent state
+
+`stationLoginInternal()` constructs and sends the station request. `configureStationCalling()`
+sets the selected login option and local voice requirement; `initializeWebCalling()` uses it for
+normal station-login Calling setup. `handleDeviceType()` retains the existing reload Calling setup.
+`updateWellnessSession()` accepts the backend session ID. `initializeRTDWebSocket()` owns RTD setup.
+`removeEventListeners()` groups deregistration cleanup. The connection-lost listener uses the same
+callback reference for subscription and removal, fixing the previous listener leak so reconnect
+events after deregistration no longer trigger silent relogin.
 
 ```mermaid
 sequenceDiagram
@@ -610,9 +619,9 @@ stateDiagram-v2
 - Guards: `allowAutomatedRelogin` decides the relogin; `isSocketReconnected` decides whether a
   `connectionLost` event triggers recovery.
 - Station login is a separate backend state; registration neither logs in nor logs out.
-- PartiallyTornDown: TaskManager, message, and connection listeners are removed (except the two
-  identity defects in Pitfalls and constraints) and wxApp state is torn down, but the sockets may stay
-  open and `agentConfig` may remain set. A later `register()` attaches the listeners again.
+- PartiallyTornDown: TaskManager, message, and connection listeners are removed (except the remaining
+  `TASK_MERGED` cleanup gap in Pitfalls and constraints) and wxApp state is torn down, but the sockets
+  may stay open and `agentConfig` may remain set. A later `register()` attaches the listeners again.
 - No terminal state except Unusable; register and deregister can repeat on one instance.
 
 ## Protocol and wire format
@@ -646,7 +655,7 @@ Authenticated REST initiates direct data/config operations and AQM agent/task op
 ## Pitfalls and constraints
 
 - READY-time construction and `register()` are different lifecycle boundaries; moving collaborator creation into `register()` can duplicate listeners and use uninitialized host services.
-- Listener cleanup must use the same bound function identities registered during setup or repeated register/deregister cycles will leak handlers. Known defects in current code: `setupEventListeners()` registers `handleConnectionLost.bind(this)` while `deregister()` removes the unbound method, so the `connectionLost` listener stays attached and each `register()` adds another; `deregister()` never removes the `TASK_MERGED` TaskManager listener. The deregister test asserts only the `off` arguments.
+- Listener cleanup must use the same callback identities registered during setup. `setupEventListeners()` and `removeEventListeners()` share the `handleConnectionLost` arrow callback, so deregistration removes that listener. Repeated `register()` calls without matching deregistration still add duplicate listeners. A separate cleanup gap remains: `deregister()` never removes the `TASK_MERGED` TaskManager listener.
 - `deregister()` reads `agentConfig.webRtcEnabled` without a guard, so a call with no agent configuration (registration never succeeded, or a second deregister) throws a TypeError after listener removal and wxApp teardown but before the sockets close.
 - `types` resolves to the declarations of `src/index.ts`, whose default export is `ContactCenter`, while `main` loads the built `src/webex.js`, whose default export is the `Webex` constructor; the named exports agree because `src/webex.js` re-exports the barrel.
 - The `startOutdial` JSDoc in `src/cc.ts` lists errors (agent not configured for outbound, invalid E.164 number, agent not Available) and an example that calls `task.on` on the result; the method performs none of those checks and resolves with the offer notification, not a `Task`.
@@ -708,8 +717,8 @@ All rows are unit level (Jest through `yarn workspace @webex/contact-center test
 | CONTACT_CENTER-R-001, `INV-001` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | READY-time ownership and initialization order are asserted; none |
 | CONTACT_CENTER-R-002 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | register success/failure and log-upload path are covered; none |
 | CONTACT_CENTER-R-003, `INV-003` | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/UserPreference.ts`, `test/unit/spec/services/task/dialer.ts`, `test/unit/spec/services/Queue.ts`, `test/unit/spec/services/EntryPoint.ts` | `test/unit/spec/cc.ts` | Add direct tests proving disabled skip/remove flags throw before dialer invocation |
-| CONTACT_CENTER-R-004 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | listener/resource cleanup and error propagation are covered; the test does not assert that the registered `connectionLost` and `TASK_MERGED` callbacks are the ones removed, nor a deregister without agent configuration |
-| CONTACT_CENTER-R-005, `INV-005` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | relogin policy is covered through `silentRelogin`; add a direct `handleConnectionLost` case |
+| CONTACT_CENTER-R-004 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | `connectionLost` registration/removal callback identities, listener/resource cleanup, and error propagation are asserted; a real EventEmitter deregistration cycle, `TASK_MERGED` cleanup, and deregistration without agent configuration remain uncovered |
+| CONTACT_CENTER-R-005, `INV-005` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | silent relogin and the registered `connectionLost` callback cover connection loss, reconnect, disabled relogin, missing config, and ordinary keepalive; none |
 | CONTACT_CENTER-R-006, `INV-008`, `INV-009` | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | Effective-gate and organization/agent/session validation, current-session multi-login invalidation, registration-generation idle-code cache ownership, identity-free public input, exact request body, action validation, and direct-HTTP failure paths are covered; none |
 | CONTACT_CENTER-R-007, `INV-010` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | Wellness normalization on primary and RTD notification sockets, notification-session mismatch acceptance, invalid agent/org filtering, and active-session outbound validation are covered; none |
 | CONTACT_CENTER-R-008 | Unit | `test/unit/spec/wellnessSampleUtils.ts` | `test/unit/spec/wellnessSampleUtils.ts` | Standalone browser constant exposure is checked through the sample surface guard; `src/webex.js` is not loaded by a unit case |
@@ -717,6 +726,7 @@ All rows are unit level (Jest through `yarn workspace @webex/contact-center test
 | CONTACT_CENTER-R-010, `INV-007` | Unit (TypeScript compiler) | `test/unit/spec/index.ts` | `test/unit/spec/index.ts` | no case loads `src/webex.js` |
 | CONTACT_CENTER-R-011 | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/WebexCrossClientService.ts` | `test/unit/spec/cc.ts` | no case for `allowMultiLogin: true` with the flag on |
 | CONTACT_CENTER-R-012 | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | none |
+| CONTACT_CENTER-R-013 | Unit | `test/unit/spec/cc.ts` (V2 granular agent state) | `test/unit/spec/cc.ts` (failure, timeout, other-agent and system notifications, V1 sessions unchanged) | Live V2 tenant behavior |
 | `INV-002` | Unit | `test/unit/spec/services/core/aqm-reqs.ts` | `test/unit/spec/services/core/aqm-reqs.ts` | owned by the services core module |
 | `INV-004` | Unit | `test/unit/spec/cc.ts` | `test/unit/spec/cc.ts` | none |
 | `INV-006` | Unit | `test/unit/spec/cc.ts` | None found | no case asserts that deregister sends no logout |
