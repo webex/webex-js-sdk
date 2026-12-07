@@ -389,6 +389,11 @@ export type AgentProfile = {
   accessBuddyTeam: CollaborationAccess;
 
   /**
+   * Whether the agent manages availability per channel (V2 granular agent state).
+   */
+  manageChannelAvailability?: boolean;
+
+  /**
    * Outdial enabled for the agent.
    */
   outdialEnabled: boolean;
@@ -1183,6 +1188,11 @@ export type Profile = {
    * Server-side rollout remains enforced by the backend configuration and notification delivery.
    */
   isWellnessBreakEnabled?: boolean;
+  /**
+   * When true, the agent logs in with V2 (granular, per-channel) agent state. Read at
+   * login; an admin change takes effect only after the agent logs in again.
+   */
+  manageChannelAvailability?: boolean;
 };
 
 /**
