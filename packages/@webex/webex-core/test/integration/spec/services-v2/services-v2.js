@@ -16,6 +16,7 @@ import WebexCore, {
   ServicesV2,
 } from '@webex/webex-core';
 import testUsers from '@webex/test-helper-test-users';
+import withoutClientMetrics from '../../../fixtures/without-client-metrics';
 import uuid from 'uuid';
 import sinon from 'sinon';
 import {
@@ -68,8 +69,8 @@ describe('webex-core', () => {
         },
         replace: true,
       });
-      webex = new WebexCore({credentials: {supertoken: webexUser.token}});
-      webexEU = new WebexCore({credentials: {supertoken: webexUserEU.token}});
+      webex = withoutClientMetrics(new WebexCore({credentials: {supertoken: webexUser.token}}));
+      webexEU = withoutClientMetrics(new WebexCore({credentials: {supertoken: webexUserEU.token}}));
       services = webex.internal.services;
       servicesEU = webexEU.internal.services;
       catalog = services._getCatalog();
@@ -322,7 +323,7 @@ describe('webex-core', () => {
         assert.notDeepEqual(catalog._getAllServiceDetails(), catalogEU._getAllServiceDetails()));
 
       it('should not attempt to collect catalogs without authorization', (done) => {
-        const otherWebex = new WebexCore();
+        const otherWebex = withoutClientMetrics(new WebexCore());
         const initServiceCatalogs = sinon.stub(otherWebex.internal.services, 'initServiceCatalogs');
 
         setTimeout(() => {
@@ -334,10 +335,12 @@ describe('webex-core', () => {
       });
 
       it('blocks webex.ready until services.ready flips when waitForCatalogInit is enabled', async () => {
-        const gatedWebex = new WebexCore({
-          credentials: {supertoken: webexUser.token},
-          config: {services: {waitForCatalogInit: true}},
-        });
+        const gatedWebex = withoutClientMetrics(
+          new WebexCore({
+            credentials: {supertoken: webexUser.token},
+            config: {services: {waitForCatalogInit: true}},
+          })
+        );
 
         // Before init settles, webex.ready must be false because services.ready
         // is a dependency and starts false in the gated path.
@@ -781,7 +784,7 @@ describe('webex-core', () => {
     });
 
     describe('#validateUser()', () => {
-      const unauthWebex = new WebexCore();
+      const unauthWebex = withoutClientMetrics(new WebexCore());
       const unauthServices = unauthWebex.internal.services;
       let sandbox = null;
 
@@ -979,13 +982,11 @@ describe('webex-core', () => {
       });
 
       it('uses the user-onboarding service when useUserOnboardingServiceForActivations config is true', () => {
-        const userOnboardingWebex = new WebexCore({
-          config: {
-            services: {
-              useUserOnboardingServiceForActivations: true,
-            },
-          },
-        });
+        const userOnboardingWebex = withoutClientMetrics(
+          new WebexCore({
+            config: {services: {useUserOnboardingServiceForActivations: true}},
+          })
+        );
         const userOnboardingServices = userOnboardingWebex.internal.services;
         const requestStub = sandbox.spy(userOnboardingServices, 'request');
 
@@ -1053,17 +1054,15 @@ describe('webex-core', () => {
         });
 
         describe('when using the name parameter property', () => {
-          afterEach(() => {
-            webex.internal.metrics.submitClientMetrics.restore();
-          });
-
           it('should return a rejected promise', () => {
-            const submitMetrics = sinon.stub(webex.internal.metrics, 'submitClientMetrics');
+            const submitMetrics = webex.internal.metrics.submitClientMetrics;
+            submitMetrics.resetHistory();
             const waitForService = services.waitForService({name, timeout});
 
             assert.called(submitMetrics);
-            assert.isRejected(waitForService);
             assert.isTrue(catalog.isReady);
+
+            return assert.isRejected(waitForService);
           });
         });
 
@@ -1142,7 +1141,9 @@ describe('webex-core', () => {
     });
 
     describe('#collectPreauthCatalog()', () => {
-      const unauthWebex = new WebexCore({config: {credentials: {federation: true}}});
+      const unauthWebex = withoutClientMetrics(
+        new WebexCore({config: {credentials: {federation: true}}})
+      );
       const unauthServices = unauthWebex.internal.services;
       const forceRefresh = true;
 
@@ -1186,7 +1187,9 @@ describe('webex-core', () => {
     });
 
     describe('#collectSigninCatalog()', () => {
-      const unauthWebex = new WebexCore({config: {credentials: {federation: true}}});
+      const unauthWebex = withoutClientMetrics(
+        new WebexCore({config: {credentials: {federation: true}}})
+      );
       const unauthServices = unauthWebex.internal.services;
 
       it('requires an email as the parameter', () =>
