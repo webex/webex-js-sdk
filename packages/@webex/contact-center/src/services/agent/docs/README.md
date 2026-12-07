@@ -177,7 +177,7 @@ await cc.stationLogout({
 - `state` (`AgentState`: 'Available' | 'Idle' | 'RONA' | string): New state
 - `auxCodeId` (string): Auxiliary code ID
 - `lastStateChangeReason` (string, optional): Reason for change
-- `agentId` (string, optional): Agent ID (defaults to current agent)
+- `agentId` (string, optional): Agent ID. When supplied it must equal the authenticated agent's id; a mismatched value is rejected before any request. When omitted, the authenticated agent's id is used. The request always carries the authenticated agent's id.
 
 **Returns**: `Promise<SetStateResponse>`
 
@@ -301,7 +301,7 @@ Preconditions for the wrappers:
 | ID | WHAT | WHY | Source Evidence | Test / Example Evidence | Assumptions / Gaps | Confidence |
 |---|---|---|---|---|---|---|
 | AGENT-R-001 | routingAgent station login/logout must use the documented WCC endpoints (`POST /v1/agents/login`, `POST /v1/agents/logout`) and settle on their nested `CC_EVENTS` success/failure notifications. | The backend operation is asynchronous and HTTP acknowledgement is not final agent state. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The factory test asserts delegation to `req` only; endpoint and bind values are not asserted. | PRESENT |
-| AGENT-R-002 | State change must use PUT `/v1/agents/session/state` and preserve typed success/failure binds. | Agent availability drives routing eligibility and must not be inferred from request acknowledgement. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The PUT method and binds are not asserted by a unit test. | PRESENT |
+| AGENT-R-002 | State change must use PUT `/v1/agents/session/state` and preserve typed success/failure binds. The optional `StateChange.agentId` must equal the authenticated agent's id; a mismatch is rejected with `SDK_VALIDATION_ERROR` before any request, and the sent payload always carries the authenticated agent's id. | Agent availability drives routing eligibility and must not be inferred from request acknowledgement; an agent may change only its own state. | `src/services/agent/index.ts`, `src/services/agent/types.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The PUT method and binds are not asserted by a unit test. | PRESENT |
 | AGENT-R-003 | Buddy-agent lookup must preserve its typed request and correlated response contract. | Consult/transfer selection depends on backend-filtered availability. | `src/services/agent/index.ts` | `test/unit/spec/services/agent/index.ts`, `test/unit/spec/cc.ts` | The `POST /v1/agents/buddyList` endpoint is not asserted by a unit test. | PRESENT |
 | AGENT-R-004 | The agent factory exposes `reload`, while ContactCenter alone decides when automated relogin is permitted. | Transport recovery lacks the profile/policy context required to mutate an agent session safely. | `src/cc.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
 | AGENT-R-005 | Device/profile update is `ContactCenter.updateAgentProfile`: it calls `stationLogout` with reason 'User requested agent profile update', then `stationLogin` with the new `loginOption`, `dialNumber`, and `teamId`, and returns the login response typed `AgentDeviceTypeUpdateSuccess`; `routingAgent` has no `deviceUpdate` function. | The factory has no device-update request, so a device or team change reuses the logout and login flows with their metrics; calling a non-existent `routingAgent.deviceUpdate` would fail at runtime. | `src/cc.ts`, `src/services/agent/index.ts` | `test/unit/spec/cc.ts` | No test asserts that `routingAgent.deviceUpdate` is absent. | PRESENT |
@@ -425,10 +425,12 @@ sequenceDiagram
   participant AQM as AqmReqs
   participant WS as Primary WebSocket
   App->>CC: setAgentState(data)
-  alt Available while browser voice is required and not ready
+  alt data.agentId supplied and differs from authenticated agentId
+    CC-->>App: throw SDK_VALIDATION_ERROR (no request sent)
+  else Available while browser voice is required and not ready
     CC-->>App: throw VOICE_CONNECTION_ERROR.NOT_READY (no request sent)
   else request allowed
-    CC->>Agent: stateChange({data + agentId})
+    CC->>Agent: stateChange({data + authenticated agentId})
     Agent->>AQM: PUT /v1/agents/session/state + binds
     alt AGENT_STATE_CHANGE_SUCCESS
       WS-->>AQM: matching nested success
@@ -612,6 +614,7 @@ Key nested WebSocket binds use the actual outer/data constants, for example `CC_
 | Extension or DN already in use by another session | Backend reason `DUPLICATE_LOCATION`: `Error('DUPLICATE_LOCATION')` with the in-use message for the login option | Show `error.data.message` on the `error.data.fieldName` field | Log in with another extension or DN | `src/services/core/Utils.ts`, `test/unit/spec/services/core/Utils.ts` |
 | Other backend failure notification | `Error` whose message is the notification `data.reason`; for `stationLogin`, `error.data` has the generic login message and fieldName `generic` | Branch on `error.message` | Logs are uploaded with the failure tracking id | `src/cc.ts`, `src/services/core/Utils.ts` |
 | HTTP rejection, timeout after 20000 ms, or the same request already pending | AqmReqs rejects with `Service.aqm.agent.stationLogin`, `Service.reqs.generic.failure`, `Service.aqm.reqs.Timeout`, or `Service.aqm.reqs.Pending` details; these carry no `data.reason`, so the wrapper throws `Error` with the message Error while performing followed by the method name | Treat the outcome as unknown and wait for an agent event; never synthesize success | Call again once the pending call has settled | `src/services/core/aqm-reqs.ts`, `src/services/core/Utils.ts` |
+| `setAgentState` called with an `agentId` that differs from the authenticated agent's id | `SDK_VALIDATION_ERROR`; no request sent | Omit `agentId` or pass the authenticated agent's id | Call again with the authenticated id | `src/cc.ts`, `src/services/agent/types.ts` |
 | Available requested while browser voice is not ready | `Error` whose message is `VOICE_CONNECTION_ERROR.NOT_READY`; no request sent | Wait for `voice:connectionStateChange` to report voice ready, or choose an Idle code | Call again when voice is ready | `src/cc.ts`, `test/unit/spec/cc.ts` |
 | Silent relogin finds no agent session | Reason `AGENT_NOT_FOUND`; returns without throwing, error logging, or log upload | Nothing to handle; the agent is logged out | Call `stationLogin` | `src/cc.ts`, `src/services/core/Utils.ts` |
 | Silent relogin does not run | `allowAutomatedRelogin` is false (it defaults to true) | Set `config.cc.allowAutomatedRelogin` to true in `Webex.init` | Relogin then runs on the next reconnect or register | `src/config.ts`, `src/cc.ts` |

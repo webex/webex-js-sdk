@@ -88,6 +88,20 @@ export const STATE_CONSULT = 'consult';
  */
 export const ALLOWED_ROUTING_NOTIFS_DOMAINS = ['cisco.com', 'ciscoccservice.com'];
 
+/**
+ * Maximum number of characters accepted for a dial number before it is evaluated against
+ * tenant dial plan patterns. Above E.164's 15 digits plus formatting characters and extensions.
+ * @ignore
+ */
+export const MAX_DIAL_NUMBER_LENGTH = 64;
+
+/**
+ * Maximum number of source characters accepted for a tenant dial plan regex pattern.
+ * Longer patterns are skipped rather than compiled.
+ * @ignore
+ */
+export const MAX_DIAL_PLAN_REGEX_LENGTH = 256;
+
 // Method names for core services
 export const METHODS = {
   // WebexRequest methods

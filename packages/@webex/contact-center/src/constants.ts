@@ -9,6 +9,9 @@ export const EVENT = 'event';
 export const READY = 'ready';
 export const TIMEOUT_DURATION = 20000; // 20 seconds timeout duration for webrtc registration
 export const EMPTY_STRING = '';
+
+/** Reason returned when setAgentState targets an agent other than the authenticated agent. */
+export const AGENT_STATE_AGENT_ID_MISMATCH = 'agentId does not match the authenticated agent.';
 export const PRODUCT_NAME = 'wxcc_sdk';
 // FILE NAMES
 export const LOG_PREFIX = 'PLUGIN_CC';

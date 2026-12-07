@@ -77,7 +77,7 @@ missing or contradictory evidence blocks promotion.
 | `src/webex.js` | The npm `main`: side-effect imports of authorization, Mercury, logger, support, and `./index`; `WebexCore.extend`; `Webex.init` merge; constants attached to the constructor |
 | `src/config.ts` | Registered plugin defaults under `cc` |
 | `src/webex-config.ts` | Standalone constructor defaults (Hydra URL, device, memory storage) |
-| `src/constants.ts` | `READY`, `WELLNESS_BREAK_HANDLER`, `DEFAULT_VOICE_CONNECTION_STATE`, `METHODS`, `AI_SUMMARY_ERROR_CODES`, outdial constants |
+| `src/constants.ts` | `READY`, `WELLNESS_BREAK_HANDLER`, `DEFAULT_VOICE_CONNECTION_STATE`, `METHODS`, `AI_SUMMARY_ERROR_CODES`, `AGENT_STATE_AGENT_ID_MISMATCH`, outdial constants |
 | `src/types.ts` | `IContactCenter`, `CCPluginConfig`, `WebexSDK`, `LoginOption`, voice connection enums, wellness value objects, `GenericError` |
 | `src/logger-proxy.ts` | Static `LoggerProxy` that formats every log line with `PLUGIN_CC`, module, method, and optional ids |
 | `src/services/ApiAiAssistant.ts` | Wellness action validation and the direct `/event` POST that must return 202 |
@@ -122,7 +122,7 @@ Answer on Webex, Agent Wellness Break, and browser voice readiness are listed as
 | `src/index.ts` | Package entry: Contact Center root exports and the `registerPlugin('cc', ContactCenter, {config})` call |
 | `src/cc.ts` | The `ContactCenter` WebexPlugin class: façade and lifecycle orchestration |
 | `src/types.ts` | Package-level public types and value objects (`IContactCenter`, `CCPluginConfig`, `LoginOption`, voice enums, wellness value objects) |
-| `src/constants.ts` | Package constants: `READY`, `WELLNESS_BREAK_HANDLER`, `METHODS`, `DEFAULT_VOICE_CONNECTION_STATE`, `AI_SUMMARY_ERROR_CODES` |
+| `src/constants.ts` | Package constants: `READY`, `WELLNESS_BREAK_HANDLER`, `METHODS`, `DEFAULT_VOICE_CONNECTION_STATE`, `AI_SUMMARY_ERROR_CODES`, `AGENT_STATE_AGENT_ID_MISMATCH` |
 | `src/config.ts` | Registered plugin defaults: `allowMultiLogin` false, `allowAutomatedRelogin` true, `disableWebRTCRegistration` false, `enableWxBetterTogether` false, `clientType` `WebexCCSDK`, `isKeepAliveEnabled` false, `force` true, metrics client name and type |
 | `src/logger-proxy.ts` | Static logger that drops messages until `initialize` and formats each line as timestamp, `PLUGIN_CC`, level, module, method, ids, data, and error |
 | `src/webex.js` | npm `main` and UMD entry: `Webex` constructor, `Webex.init`, constants attached for browser samples |
@@ -395,11 +395,13 @@ sequenceDiagram
   end
   CC->>CC: keep agentSessionId; update agentConfig; ensureWxAppPostStationLogin()
   CC-->>App: response with mmProfile counts and notifsTrackingId
-  App->>CC: setAgentState({state, auxCodeId})
-  alt Available while required browser voice is not ready
+  App->>CC: setAgentState({state, auxCodeId, agentId?})
+  alt agentId supplied differs from the authenticated agent, or no authenticated agent
+    CC-->>App: throw SDK_VALIDATION_ERROR (agentId mismatch), no request sent
+  else Available while required browser voice is not ready
     CC-->>App: throw BROWSER_VOICE_NOT_READY
   else
-    CC->>Agent: stateChange (AQM)
+    CC->>Agent: stateChange (AQM) with the authenticated agentId
     Agent-->>CC: StateChangeSuccess or failure
     CC-->>App: response
   end
@@ -584,6 +586,7 @@ ContactCenter retains in-memory `agentConfig`, collaborator references, event li
 | `INV-009` | Wellness action unions derive from exported `as const` value objects; backend message-type and enablement sentinels use internal constants rather than duplicated literals. | One public value source prevents wire-value drift (CONTACT_CENTER-R-006). | `src/types.ts`, `src/constants.ts`, `src/services/config/constants.ts` | `test/unit/spec/cc.ts` |
 | `INV-010` | Malformed, unknown-action, stale-agent, and stale-org wellness notifications are ignored and measured without logging the full payload. A different notification `agentSessionId` is retained as diagnostic metadata and does not make an otherwise valid current-agent/current-org wellness event stale. | CONTACT_CENTER-R-007 | `src/cc.ts` | `test/unit/spec/cc.ts` |
 | `INV-011` | `setAgentState` rejects a transition into `Available` with `BROWSER_VOICE_NOT_READY` only while browser voice is required and not ready; other states are never blocked. | Agents must be able to leave `Available` during outages (CONTACT_CENTER-R-009). | `src/cc.ts`, `src/services/WebCallingService.ts` | `test/unit/spec/cc.ts` |
+| `INV-012` | `setAgentState` only changes the authenticated agent's state: a caller-supplied `agentId` that differs from `agentConfig.agentId`, or a call before registration sets one, rejects with `AGENT_STATE_AGENT_ID_MISMATCH` (`SDK_VALIDATION_ERROR`) before any request, and the `stateChange` payload always carries the authenticated `agentId`. Internal silent relogin passes the agent's own id and is unaffected. | A host must not move another agent's state; the authenticated identity is authoritative (WF-9). | `src/cc.ts`, `src/constants.ts` | `test/unit/spec/cc.ts` |
 
 ## Concurrency and reactive flow
 
@@ -644,6 +647,7 @@ Authenticated REST initiates direct data/config operations and AQM agent/task op
 | The same AQM request is already pending | `Service.aqm.reqs.Pending` | Wait for the first request to settle | Retry after it settles | `src/services/core/aqm-reqs.ts` |
 | Backend failure notification or REST error | `Error` whose message is `details.data.reason`; station login also sets `data.message` and `data.fieldName` | Show the reason; read the tracking id from the log | Caller decides | `src/services/core/Utils.ts`, `src/cc.ts` |
 | AGENT_DN login with a number outside the dial plan | `INVALID_DIAL_NUMBER`, wrapped by `getErrorDetails` | Correct the dial number | Retry the login | `src/cc.ts`, `test/unit/spec/cc.ts` |
+| `setAgentState` with an `agentId` other than the authenticated agent, or before registration establishes one | `Error('agentId does not match the authenticated agent.')` with `details.type` `SDK_VALIDATION_ERROR`, thrown before any request | Omit `agentId` or pass only the authenticated agent's id | Retry with the correct identity | `src/cc.ts`, `src/constants.ts`, `test/unit/spec/cc.ts` |
 | `setAgentState` to `Available` while required browser voice is not ready | `BROWSER_VOICE_NOT_READY` with `details.type` `SDK_VALIDATION_ERROR` | Wait for `voice:connectionStateChange` to report ready | Retry after ready | `src/cc.ts`, `test/unit/spec/cc.ts` |
 | Wellness lookup while disabled, or after the registration or organization changed | `WELLNESS_BREAK_NOT_ENABLED` or `WELLNESS_BREAK_REGISTRATION_CHANGED` (`SDK_VALIDATION_ERROR`) | Re-read the profile | Retry after the new registration | `src/cc.ts`, `test/unit/spec/cc.ts` |
 | Preview skip or remove disabled by the campaign | Plain `Error` `Skip action is disabled …` or `Remove action is disabled …`, not wrapped | Hide the action | None | `src/cc.ts` |
