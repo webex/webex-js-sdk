@@ -18,49 +18,77 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  rid: ${{ github.run_id }}-${{ github.run_number }}
-  SKIP_FLAKY_TESTS: ${{ secrets.SKIP_FLAKY_TESTS }}
-  WEBEX_APPID_ORGID: ${{ secrets.WEBEX_APPID_ORGID }}
-  WEBEX_APPID_SECRET: ${{ secrets.WEBEX_APPID_SECRET }}
-  WEBEX_CLIENT_ID: ${{ secrets.WEBEX_CLIENT_ID }}
-  WEBEX_CLIENT_SECRET: ${{ secrets.WEBEX_CLIENT_SECRET }}
-
 jobs:
-  # Owns both halves of the outcome: what the validated label ends up being, and
-  # whether the tests run. They cannot disagree, because the decision and the
-  # label write happen in one job with no API read-back in between. This job
-  # checks out nothing and uses no test secrets, so membership is settled before
-  # any pull request code executes.
+  # Decides whether the commit under test is approved to run with secrets, and
+  # records that approval against the commit rather than against the pull
+  # request. A label is shared mutable state: keeping it honest would require a
+  # removal to win a race against every other event on the pull request, and a
+  # run can be cancelled by the concurrency group above or fail its API call. A
+  # record keyed by the sha has no such race, because a push produces a new sha
+  # which by construction carries no approval. Every way this job can fail
+  # therefore leaves the new commit unapproved, which is the safe direction.
+  #
+  # This job checks out nothing and uses no test secrets, so the decision is
+  # settled before any pull request code executes.
   validate:
     name: Validate Pull Request
     runs-on: ubuntu-latest
 
-    # Only this job may touch the label. Every job below it checks out untrusted
-    # fork code and gets contents: read and nothing more.
+    # statuses: write reads and records the approval. pull-requests: write only
+    # clears a label that no longer speaks for the head. Every job below this
+    # one checks out untrusted fork code and gets contents: read and nothing
+    # more.
     permissions:
+      contents: read
       pull-requests: write
+      statuses: write
+
+    env:
+      APPROVAL_CONTEXT: pr-validation/approved-head
 
     steps:
       # Reduces the event to one decision so no later step re-derives it:
-      #   run        - trusted, start the tests
-      #   block      - not validated, fail now and start nothing
-      #   check-team - a push onto an already-validated fork branch; only the
-      #                membership lookup below can say whether the label survives
-      #   revoke     - the label cannot speak for the current head, so drop it
-      #                and start nothing
+      #   run        - the head is approved already, or needs no approval
+      #   mint       - a maintainer just approved this head; record it
+      #   check-team - a push onto a branch whose previous head was approved;
+      #                only the membership lookup below can say whether the
+      #                approval carries across the push
+      #   block      - nothing in this event approves the current head
       - id: scope
         name: Classify Pull Request
         uses: actions/github-script@v8
         with:
           script: |
+            const approvalContext = process.env.APPROVAL_CONTEXT;
+            const {owner, repo} = context.repo;
+
+            // An unreadable status list is reported as no approval, so a
+            // transient API failure blocks instead of running.
+            const approved = async (sha) => {
+              if (!sha) {
+                return false;
+              }
+
+              try {
+                const {data} = await github.rest.repos.getCombinedStatusForRef({owner, repo, ref: sha});
+
+                return data.statuses.some(
+                  ({context: name, state}) => name === approvalContext && state === 'success'
+                );
+              } catch (error) {
+                core.warning(`Could not read statuses for ${sha}: ${error.status} ${error.message}`);
+
+                return false;
+              }
+            };
+
             // Decided in one expression so no early return can leave the output
             // unset, which the steps below would read as neither decision.
-            const decision = (() => {
+            const decision = await (async () => {
               const pullRequest = context.payload.pull_request;
 
-              // workflow_dispatch carries no pull request, so there is no label
-              // to read and nothing to gate on.
+              // workflow_dispatch carries no pull request, so there is no head
+              // to approve and nothing to gate on.
               if (!pullRequest) {
                 core.info('No pull request in the payload; nothing to validate.');
 
@@ -68,7 +96,7 @@ jobs:
               }
 
               // Pushing to a branch on the base repository already requires
-              // write access, so it needs no label. head.repo is null once a
+              // write access, so it needs no approval. head.repo is null once a
               // fork is deleted, which is never the base repository.
               if (pullRequest.head.repo?.full_name === pullRequest.base.repo.full_name) {
                 core.info('Pull request branch is on the base repository.');
@@ -76,73 +104,53 @@ jobs:
                 return 'run';
               }
 
-              const validated = pullRequest.labels.some(({name}) => name === 'validated');
+              // The only question that matters, and the only one a stale label
+              // cannot answer wrongly: has this exact commit been approved?
+              if (await approved(pullRequest.head.sha)) {
+                core.info(`${pullRequest.head.sha} is already approved for CI.`);
 
-              // A synchronize payload lists the labels as they were before the
-              // push, so a label here only proves the previous head was
-              // validated. Absent then means absent now, because nothing adds
-              // it automatically; present means the pusher decides.
-              if (context.payload.action === 'synchronize') {
-                core.info(
-                  validated
-                    ? 'Push onto a validated fork branch; checking who pushed.'
-                    : 'Push onto a fork branch with no validated label.'
-                );
-
-                return validated ? 'check-team' : 'block';
+                return 'run';
               }
 
-              // A reopen is never a validation. The label in this payload was
-              // applied to some earlier state of the pull request, and whoever
-              // reopened it need not be whoever pushed the head commit, so
-              // nothing here vouches for the current head.
-              //
-              // Revoking is also what makes a cancelled synchronize run safe. A
-              // reopen shares this workflow's concurrency group, so it cancels
-              // the run that was about to revoke the label; by revoking here,
-              // the event that caused the loss performs the revocation itself.
-              // Pushing while the pull request is closed emits no synchronize at
-              // all, and that path lands here too.
-              if (context.payload.action === 'reopened') {
-                core.info(
-                  validated
-                    ? 'Reopened carrying a validated label that predates the reopen; revoking it.'
-                    : 'Reopened without a validated label.'
-                );
+              // Applying a label requires triage access, so the event itself is
+              // the trusted act. It approves the head named in this payload and
+              // nothing else, which is why the label is never read back later.
+              if (context.payload.action === 'labeled' && context.payload.label?.name === 'validated') {
+                core.info(`${context.payload.sender.login} approved ${pullRequest.head.sha} by label.`);
 
-                return validated ? 'revoke' : 'block';
+                return 'mint';
               }
 
-              core.info(
-                validated
-                  ? 'Pull request carries the validated label.'
-                  : 'Pull request has no validated label.'
-              );
+              // before is the head this push replaced. Requiring it to be
+              // approved lets a trusted push carry an approval forward but
+              // never create one from nothing, so a maintainer pushing a fixup
+              // to an unreviewed fork branch does not thereby approve it.
+              if (context.payload.action === 'synchronize' && (await approved(context.payload.before))) {
+                core.info('Push onto an approved fork branch; checking who pushed.');
 
-              return validated ? 'run' : 'block';
+                return 'check-team';
+              }
+
+              core.info('Nothing in this event approves the current head.');
+
+              return 'block';
             })();
 
             core.setOutput('decision', decision);
 
-            // Neither step below runs on 'block', so failing here skips them
-            // without relying on how a failed step propagates.
-            if (decision === 'block') {
-              core.setFailed('Pull request is not validated; add the validated label to run the tests.');
-            }
-
-      # The label survives a push only when the GitHub actor behind it is an
-      # active @webex/web-sdk member. The PR author is deliberately not
+      # An approval carries across a push only when the GitHub actor behind it
+      # is an active @webex/web-sdk member. The PR author is deliberately not
       # consulted: a non-member push is already caught here, so requiring the
-      # author too would add no protection and would force revalidation whenever
+      # author too would add no protection and would force reapproval whenever
       # a maintainer pushes to a contributor's branch. Commit metadata is
       # spoofable, the actor is not. GITHUB_TOKEN cannot read team membership,
       # hence ORG_READ_TOKEN.
       - id: team
         name: Check web-sdk Team Membership
         if: steps.scope.outputs.decision == 'check-team'
-        # Load-bearing. Without it an inconclusive lookup fails the job before
-        # the removal below runs, which would leave the stale label in place.
-        # Failing soft here falls through to removal, the safe direction.
+        # An inconclusive lookup must still reach the step below, which reports
+        # the block and clears the label. Failing soft leaves trusted unset, and
+        # unset is not 'true', so no approval is recorded either way.
         continue-on-error: true
         uses: actions/github-script@v8
         with:
@@ -157,6 +165,10 @@ jobs:
             try {
               await github.rest.teams.getByName({org, team_slug});
             } catch (error) {
+              // Recorded so the step below reports a lookup that never ran
+              // rather than a confirmed non-member.
+              core.setOutput('membership', 'unreadable');
+
               core.setFailed(
                 `Cannot read @${org}/${team_slug} (${error.status} ${error.message}); ` +
                   'a membership 404 would be indistinguishable from missing access.'
@@ -193,62 +205,90 @@ jobs:
 
             core.info(`Push by ${actor}; @${org}/${team_slug} membership: ${actorState}`);
 
-            core.setOutput('keep_label', actorState === 'active');
+            // trusted is the verdict. membership is the evidence behind it, read
+            // below only to word the message when a push is turned away.
+            core.setOutput('trusted', actorState === 'active');
+            core.setOutput('membership', actorState);
 
-      # Reached by both label-clearing decisions. On 'revoke' the membership step
-      # is skipped, so KEEP_LABEL arrives unset and the uncertain-case default
-      # below already does what revoking wants.
-      - name: Apply Label Decision
-        if: steps.scope.outputs.decision == 'check-team' || steps.scope.outputs.decision == 'revoke'
+      # The only step that writes anything. It reads the decision and the
+      # membership verdict as in-memory values from the steps above, so there is
+      # no window between deciding and acting and no API read-back that could
+      # disagree.
+      - name: Apply Validation Decision
+        if: steps.scope.outputs.decision != 'run'
         env:
           DECISION: ${{ steps.scope.outputs.decision }}
-          KEEP_LABEL: ${{ steps.team.outputs.keep_label }}
+          TRUSTED: ${{ steps.team.outputs.trusted }}
+          MEMBERSHIP: ${{ steps.team.outputs.membership }}
         uses: actions/github-script@v8
         with:
           script: |
-            const revoking = process.env.DECISION === 'revoke';
+            const decision = process.env.DECISION;
 
             // Unset whenever the lookup above reached no verdict, so every
-            // uncertain case lands on removal.
-            if (process.env.KEEP_LABEL === 'true') {
-              core.info('Push came from an active member of @webex/web-sdk; keeping the label and running the tests.');
+            // uncertain case lands on the block below.
+            const trusted = process.env.TRUSTED === 'true';
+
+            const {owner, repo} = context.repo;
+            const pullRequest = context.payload.pull_request;
+
+            if (decision === 'mint' || (decision === 'check-team' && trusted)) {
+              // Recorded for the events that come after this one - a further
+              // label, a reopen, a re-run - which cannot see this payload and
+              // would otherwise have no evidence that the head was approved.
+              // An error here fails the job, leaving the commit unapproved.
+              await github.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha: pullRequest.head.sha,
+                context: process.env.APPROVAL_CONTEXT,
+                state: 'success',
+                description: `Approved for CI by ${context.payload.sender.login}`,
+              });
+
+              core.info(`Recorded approval for ${pullRequest.head.sha}.`);
 
               return;
             }
 
-            const {owner, repo} = context.repo;
+            // Housekeeping rather than enforcement, since the label is only the
+            // approval gesture and never the gate. It still has to happen:
+            // applying a label that is already present emits no event, so a
+            // stale label would leave the maintainer unable to reapprove.
+            if (pullRequest.labels.some(({name}) => name === 'validated')) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: pullRequest.number,
+                  name: 'validated',
+                });
 
-            try {
-              await github.rest.issues.removeLabel({
-                owner,
-                repo,
-                issue_number: context.payload.pull_request.number,
-                name: 'validated',
-              });
-
-              core.info(
-                revoking
-                  ? 'Removed the validated label because the reopen invalidated it.'
-                  : 'Removed the validated label after an untrusted push.'
-              );
-            } catch (error) {
-              // Already gone is the state this step wanted. Anything else left
-              // the label in place, so it must not reach the message below,
-              // which says the pull request is no longer validated.
-              if (error.status !== 404) {
-                core.setFailed(`Failed to remove the validated label: ${error.status} ${error.message}`);
-
-                return;
+                core.info('Removed the validated label, which no longer speaks for the head.');
+              } catch (error) {
+                if (error.status !== 404) {
+                  core.warning(`Failed to remove the validated label: ${error.status} ${error.message}`);
+                }
               }
-
-              core.info('The validated label was already removed.');
             }
 
-            core.setFailed(
-              revoking
-                ? 'Reopening invalidates the previous review; add the validated label again to run the tests.'
-                : 'Push is not from an active member of @webex/web-sdk; re-add the validated label to run the tests.'
-            );
+            // A lookup that reached no verdict blocks exactly like a non-member
+            // push, but must not be reported as one: the cause is above, in the
+            // membership step, and has nothing to do with who pushed.
+            const reason = () => {
+              if (decision !== 'check-team') {
+                return 'This commit is not approved for CI.';
+              }
+
+              const actor = context.payload.sender.login;
+              const confirmed = ['active', 'pending', 'none'].includes(process.env.MEMBERSHIP);
+
+              return confirmed
+                ? `Push by ${actor} is not from an active member of @webex/web-sdk.`
+                : `Could not confirm @webex/web-sdk membership for ${actor}; see the step above for the cause.`;
+            };
+
+            core.setFailed(`${reason()} Add the validated label to approve this commit.`);
 
   generate-package-matrix:
     name: Determine Changed Packages
