@@ -1177,7 +1177,7 @@ describe('webex-core', () => {
         const mapResponse = 'map response';
 
         sinon.stub(services, '_formatReceivedHostmap').resolves(mapResponse);
-        sinon.stub(services, 'request').resolves({});
+        sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
 
         const mapResult = await services._fetchNewServiceHostmap({from: 'limited'});
 
@@ -1200,7 +1200,7 @@ describe('webex-core', () => {
       it('includes the catalog override query when configured', async () => {
         services.webex.config.services = {useCatalogOverride: true};
         sinon.stub(services, '_formatReceivedHostmap').resolves('map response');
-        sinon.stub(services, 'request').resolves({});
+        sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
 
         await services._fetchNewServiceHostmap({from: 'limited'});
 
@@ -1215,7 +1215,7 @@ describe('webex-core', () => {
 
       it('busts the HTTP cache on a forced refresh without sending timestamp', async () => {
         sinon.stub(services, '_formatReceivedHostmap').resolves('map response');
-        sinon.stub(services, 'request').resolves({});
+        sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
 
         await services._fetchNewServiceHostmap({from: 'limited', forceRefresh: true});
 
