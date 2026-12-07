@@ -372,6 +372,7 @@ const granularAgentState = {channelStates: {}};
 let channelStateListenersClient;
 let isSettingAgentState = false;
 let hasGranularStateChangeError = false;
+let granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
 let granularTimerInterval = null;
 let granularPanelView = null; // null = closed, 'menu', 'manage'
 let granularHoverVisible = false;
@@ -5080,6 +5081,7 @@ function register() {
     }).catch((error) => {
         detachWellnessSdkListeners();
         resetWellnessSession({clearEnablement: true});
+        registerStatus.innerHTML = `Registration failed: ${error?.message || 'unknown error'}`;
         console.error('Event subscription failed', error);
     })
 }
@@ -5211,11 +5213,12 @@ function doAgentLogin() {
     
   }).catch((error) => {
     console.log('Agent Login failed', error);
-    if(['EXTENSION', 'AGENT_DN'].includes(error.data.fieldName))  {
-      agentLoginInputError.innerText = error.data.message;
+    const message = error?.data?.message || error?.message || 'Agent login failed';
+    if(['EXTENSION', 'AGENT_DN'].includes(error?.data?.fieldName))  {
+      agentLoginInputError.innerText = message;
       agentLoginInputError.style.display = 'block';
     } else {
-      agentLoginGenericError.innerText = error.data.message;
+      agentLoginGenericError.innerText = message;
       agentLoginGenericError.style.display = 'block';
     }
   });
@@ -6585,9 +6588,9 @@ function renderGranularStateError() {
     errorElm.className = 'granular-state-error';
     errorElm.setAttribute('role', 'alert');
     errorElm.setAttribute('aria-live', 'assertive');
-    errorElm.innerHTML = `<small>${escapeHTML(GRANULAR_LABELS.stateChangeError)}</small>`;
     granularStateContainerElm.querySelector('#granular-pill-btn')?.after(errorElm);
   }
+  errorElm.innerHTML = `<small>${escapeHTML(granularStateErrorMessage)}</small>`;
 }
 
 /** Hover preview: one row per channel; Idle channels add "Total Idle Duration". */
@@ -6859,12 +6862,25 @@ function resetGranularManageDraft() {
  * Channel updates arrive through agent:stateChange, so nothing is updated here on success.
  */
 async function requestGranularStateChange(state, idleCode, targetChannels) {
+  if (!targetChannels.length) {
+    throw new Error('Station login has not loaded any channels.');
+  }
   const channelType = getGranularChannelsToChange(targetChannels, state, idleCode.id);
   if (channelType.length === 0) {
     console.log('Granular agent state: channels already in the requested state', state, targetChannels);
     return;
   }
-  await webex.cc.setAgentState({state, auxCodeId: idleCode.id, agentId, lastStateChangeReason: '', channelType});
+  const response = await webex.cc.setAgentState({
+    state,
+    auxCodeId: idleCode.id,
+    agentId,
+    lastStateChangeReason: '',
+    channelType,
+  });
+  const nextStates = response?.data?.channelStates;
+  if (nextStates && Object.keys(nextStates).length > 0) {
+    granularAgentState.channelStates = nextStates;
+  }
   console.log(`Granular agent state set to ${state}`, channelType);
 }
 
@@ -6872,12 +6888,14 @@ async function requestGranularStateChange(state, idleCode, targetChannels) {
 async function runGranularStateChange(requests) {
   isSettingAgentState = true;
   hasGranularStateChangeError = false;
+  granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
   updateGranularUI();
   try {
     await requests();
   } catch (error) {
     hasGranularStateChangeError = true;
-    console.error(`Granular agent state change failed: ${error?.message ?? error}`, error);
+    granularStateErrorMessage = error?.data?.message || error?.message || GRANULAR_LABELS.stateChangeError;
+    console.error(`Granular agent state change failed: ${granularStateErrorMessage}`, error);
   } finally {
     isSettingAgentState = false;
     updateGranularUI();
