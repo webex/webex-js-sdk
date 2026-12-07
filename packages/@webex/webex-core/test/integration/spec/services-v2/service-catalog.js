@@ -14,6 +14,7 @@ import WebexCore, {
   ServerErrorInterceptor,
 } from '@webex/webex-core';
 import testUsers from '@webex/test-helper-test-users';
+import withoutClientMetrics from '../../../fixtures/without-client-metrics';
 import {
   formattedServiceHostmapEntryConv,
   serviceHostmapV2,
@@ -47,7 +48,7 @@ describe('webex-core', () => {
         },
         replace: true,
       });
-      webex = new WebexCore({credentials: {supertoken: webexUser.token}});
+      webex = withoutClientMetrics(new WebexCore({credentials: {supertoken: webexUser.token}}));
       services = webex.internal.services;
       catalog = services._getCatalog();
 
@@ -434,7 +435,7 @@ describe('webex-core', () => {
         }));
 
       it('returns a resolved promise once ready', () => {
-        catalog
+        return catalog
           .waitForCatalog('postauth', 1)
           .then(() => assert(true, 'promise resolved'))
           .finally(() => catalog.updateServiceGroups('postauth', formattedHM.services));

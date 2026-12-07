@@ -764,6 +764,17 @@ No design record states why two parallel implementations are maintained; the cod
 
 ## Verification
 
+ServicesV2 integration clients use `test/fixtures/without-client-metrics.js` for their
+entire lifetime. These suites intentionally replace active IDs, clean catalogs and
+install hostmaps without a metrics route. A pending client-metrics batch can otherwise
+fail its own service lookup, emit another client metric, and keep Node alive after all
+assertions pass. Metric assertions inspect/reset the fixture's stub without restoring
+production sending. Catalog mutation promises are returned to Mocha before advancing.
+`test/unit/spec/services-v2/fixture-lifecycle.js` checks natural Node exit for each of
+those three mutations with real batching and no live services; the child fixture's
+`unguarded` mode reproduces the leak for diagnosis. This changes test isolation only.
+
+
 `test/fixtures/services-contract.js` defines shared lookup, URL resolution, waiting and postauth override assertions. Both v1 and v2 integration suites run this contract against their live catalogs in Node and the browser. `test/unit/spec/services/services-contract.js` also runs it offline against both implementations. Version-specific tests remain separate because v1-only APIs and catalog representations are not interchangeable.
 
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
