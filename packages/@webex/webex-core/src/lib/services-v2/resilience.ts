@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Cisco Systems, Inc. See LICENSE file.
  */
 
+export const ACTIVE_SERVICES_CHANGED_EVENT = 'services:active-services-changed';
 export const CATALOG_REFRESHED_EVENT = 'services:catalog-refreshed';
 export const CATALOG_REFRESH_SCHEDULED_EVENT = 'services:catalog-refresh-scheduled';
 export const CATALOG_REFRESH_INITIAL_DELAY = 60000;
