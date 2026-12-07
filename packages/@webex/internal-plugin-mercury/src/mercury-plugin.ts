@@ -4,7 +4,14 @@
  */
 
 // @ts-ignore
-import {WebexPlugin} from '@webex/webex-core';
+import {
+  WebexPlugin,
+  CATALOG_REFRESH_SCHEDULED_EVENT,
+  catalogRefreshBackoff,
+  createCatalogRefreshScheduler,
+} from '@webex/webex-core';
+import {isFunction} from 'lodash';
+import {isRetryableRegistrationError} from './recovery';
 
 import config from './config';
 
@@ -18,10 +25,40 @@ export class MercuryPlugin extends (WebexPlugin as any) {
   namespace = 'Mercury';
 
   private _mercury: any;
+  private _outageScheduler: ReturnType<typeof createCatalogRefreshScheduler>;
+  private _outageCycle?: {attempt: number};
+  private _connectionWanted = false;
+  private _outageGeneration = 0;
 
   constructor(...args: any[]) {
     super(...args);
     this._mercury = new (Mercury as any)({parent: (this as any).webex});
+
+    this._outageScheduler = createCatalogRefreshScheduler({
+      onSchedule: (record) => {
+        this.logger.info('mercury: catalog recovery scheduled', record);
+        try {
+          this.trigger(CATALOG_REFRESH_SCHEDULED_EVENT, record);
+        } catch {
+          this.logger.warn('mercury: recovery schedule observer failed');
+        }
+      },
+    });
+    const reportOutcome = this._mercury._onConnectionAttemptOutcome.bind(this._mercury);
+    this._mercury._onConnectionAttemptOutcome = (outcome) => {
+      reportOutcome(outcome);
+      if (outcome.status === 'failed' && ![4400, 4403, 1007].includes(outcome.code)) {
+        this._startCatalogRecovery();
+      }
+    };
+    this._mercury.on('registration-unavailable offline.transient', () =>
+      this._startCatalogRecovery()
+    );
+    this._mercury.on('online', () => this._stopCatalogRecovery());
+    this._mercury.on('disconnected', () => {
+      this._connectionWanted = false;
+      this._stopCatalogRecovery();
+    });
 
     // Re-emit every event from Mercury on this plugin so listeners attached to
     // `this.webex.internal.mercury` continue to work.
@@ -59,10 +96,27 @@ export class MercuryPlugin extends (WebexPlugin as any) {
   }
 
   connect(webSocketUrl?: string): Promise<void> {
-    return this._mercury.connect(webSocketUrl);
+    this._connectionWanted = true;
+    const generation = this._outageGeneration;
+    const promise = this._mercury.connect(webSocketUrl);
+    promise.catch((error) => {
+      if (
+        generation === this._outageGeneration &&
+        isRetryableRegistrationError(error) &&
+        ![4400, 4403, 1007].includes(error.code) &&
+        error.name !== 'AbortError'
+      ) {
+        this._startCatalogRecovery();
+      }
+    });
+
+    return promise;
   }
 
   disconnect(options?: any): Promise<void> {
+    this._connectionWanted = false;
+    this._stopCatalogRecovery();
+
     return this._mercury.disconnect(options);
   }
 
@@ -72,7 +126,54 @@ export class MercuryPlugin extends (WebexPlugin as any) {
     const options =
       reason && !normalReconnectReasons.includes(reason) ? {code: 3050, reason} : undefined;
 
-    return this._mercury.disconnect(options);
+    return this.disconnect(options);
+  }
+
+  /**
+   * Keep one outage cycle across connect rejection and application proxy fallback.
+   * @returns {void}
+   */
+  private _startCatalogRecovery(): void {
+    if (
+      !this._connectionWanted ||
+      this.connected ||
+      this._outageCycle ||
+      !isFunction(this.webex.internal.services?.refreshCatalog)
+    )
+      return;
+    const cycle = {attempt: 0};
+    this._outageCycle = cycle;
+    const schedule = () => {
+      this._outageScheduler.schedule(
+        async () => {
+          if (this._outageCycle !== cycle) return;
+          try {
+            await this.webex.internal.services.refreshCatalog({reason: 'registration-unavailable'});
+          } catch {
+            this.logger.warn('mercury: outage catalog refresh failed');
+          }
+          if (this._outageCycle !== cycle) return;
+          cycle.attempt += 1;
+          schedule();
+        },
+        {
+          reason: 'registration-unavailable',
+          attempt: cycle.attempt,
+          baseDelay: catalogRefreshBackoff(cycle.attempt),
+        }
+      );
+    };
+    schedule();
+  }
+
+  /**
+   * Online recovery or explicit ownership release cancels waits and late rescheduling.
+   * @returns {void}
+   */
+  private _stopCatalogRecovery(): void {
+    this._outageGeneration += 1;
+    this._outageCycle = undefined;
+    this._outageScheduler.cancel();
   }
 
   processRegistrationStatusEvent(message: any): void {
