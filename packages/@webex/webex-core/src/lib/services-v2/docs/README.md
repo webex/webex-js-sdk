@@ -32,6 +32,22 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 [documentation index](../../../../docs/index.md) · [agent instructions](../../../../AGENTS.md) ·
 [specification registry](../../../../docs/specs/README.md)
 
+## SE-502 S4: global U2C routing evidence
+
+Catalog requests retain `service: 'u2c'` and pass through the normal service interceptor.
+Before an assignment exists, discovery supplies the route; afterwards the catalog's
+active U2C entry supplies it, with explicit configuration overrides retaining precedence.
+There is no SDK-only global-host pin. Both refresh requests use the committed old route;
+a changed U2C entry takes effect on the following refresh after atomic adoption.
+
+`global-u2c-routing.js` exercises catalog collection through the real service interceptor
+with a fake HTTP boundary. It covers advertised commercial/government global hosts,
+a synthetic INT host, repeated refreshes, route replacement and deployment overrides.
+A regional-entry regression test deliberately proves that a regional server catalog
+still routes regionally. These fixtures do not confirm any live INT/production response.
+S4 remains incomplete until the U2C owner confirms sr.3 and RR-018 traces show catalog
+refreshes reaching the intended global hostname. A fallback pin requires a separate decision.
+
 ## SE-502 S2: coordinated refresh (7 December 2026)
 
 `services.refreshCatalog({reason})` explicitly refreshes an authenticated user's preauth
