@@ -2,21 +2,43 @@
  * Copyright (c) 2015-2026 Cisco Systems, Inc. See LICENSE file.
  */
 
+/* eslint-disable no-bitwise */
+
 import {MediaType} from '@webex/internal-media-core';
 
 import LoggerProxy from '../common/logs/logger-proxy';
 import type {E2eeKey, SframeParams} from './types';
+
+const SFRAME_MEDIA_TYPES = [
+  MediaType.AudioMain,
+  MediaType.VideoMain,
+  MediaType.VideoSlides,
+  MediaType.AudioSlides,
+] as const;
+
+type SFrameMediaType = (typeof SFRAME_MEDIA_TYPES)[number];
+type KeyIdSetsByMediaType = Record<SFrameMediaType, Set<bigint>>;
 
 /** The subset of the MultistreamRoapMediaConnection SFrame API used by this controller. */
 interface SFrameMediaConnection {
   setEncryptionKey(mediaType: MediaType, key: CryptoKey, keyId: number | bigint): Promise<void>;
   addDecryptionKey(mediaType: MediaType, key: CryptoKey, keyId: number | bigint): Promise<void>;
   removeDecryptionKey(keyId: number | bigint): Promise<void>;
+  on(
+    event: 'sframe-unknown-key-id',
+    listener: (mediaType: MediaType, keyId: number | bigint) => void
+  ): void;
+  off(
+    event: 'sframe-unknown-key-id',
+    listener: (mediaType: MediaType, keyId: number | bigint) => void
+  ): void;
 }
 
-interface StoredKey extends E2eeKey {
-  /** The SFrame key ID of this key for each media type. */
-  keyIds: Map<MediaType, number>;
+interface StoredKeyInfo extends E2eeKey {
+  /** The SFrame encryption key ID for this key and each media type. */
+  encryptionKeyIds: Map<MediaType, bigint>;
+  /** Key IDs observed from unknown-key events, with their epoch bits updated for this key. */
+  decryptionKeyIds: KeyIdSetsByMediaType;
   cryptoKey: CryptoKey;
 }
 
@@ -24,12 +46,25 @@ interface StoredKey extends E2eeKey {
  * Each media type needs a distinct SFrame key ID, so each one gets its own SFrame context ID in the
  * high bits of the key ID.
  */
-const SFRAME_CONTEXT_IDS = new Map<MediaType, number>([
+const SFRAME_CONTEXT_IDS = new Map<SFrameMediaType, number>([
   [MediaType.AudioMain, 0],
   [MediaType.VideoMain, 1],
-  [MediaType.AudioSlides, 2],
-  [MediaType.VideoSlides, 3],
+  [MediaType.VideoSlides, 2],
+  [MediaType.AudioSlides, 3],
 ]);
+
+const MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE = 4096;
+
+/**
+ * Creates an empty key ID set for each supported media type.
+ * @returns {Map<MediaType, Set<bigint>>}
+ */
+const createKeyIdSetsByMediaType = (): KeyIdSetsByMediaType => ({
+  [MediaType.AudioMain]: new Set<bigint>(),
+  [MediaType.VideoMain]: new Set<bigint>(),
+  [MediaType.VideoSlides]: new Set<bigint>(),
+  [MediaType.AudioSlides]: new Set<bigint>(),
+});
 
 /** Applies MLS SFrame keys to the currently active multistream media connection. */
 export default class MediaKeyController {
@@ -39,13 +74,27 @@ export default class MediaKeyController {
 
   private activeEpoch?: number;
 
-  private keys = new Map<number, StoredKey>();
+  private keysByEpoch = new Map<number, StoredKeyInfo>();
+
+  private observedKeyIdBases = createKeyIdSetsByMediaType();
+
+  private pendingUnknownKeyIds = createKeyIdSetsByMediaType();
+
+  /**
+   * Handles unknown key ID events from the media connection.
+   * @param {MediaType} mediaType
+   * @param {number | bigint} keyId
+   * @returns {void}
+   */
+  private unknownKeyIdListener = (mediaType: MediaType, keyId: number | bigint): void => {
+    this.handleUnknownKeyId(mediaType as SFrameMediaType, keyId);
+  };
 
   private pendingKeys: E2eeKey[] = [];
 
   private purgedBefore = 0;
 
-  private importGeneration = 0;
+  private sessionGeneration = 0;
 
   private operations: Promise<void> = Promise.resolve();
 
@@ -54,19 +103,29 @@ export default class MediaKeyController {
    * @returns {void}
    */
   setConnection(connection?: SFrameMediaConnection): void {
+    const previousConnection = this.connection;
+
+    if (previousConnection && previousConnection !== connection) {
+      this.connection?.off('sframe-unknown-key-id', this.unknownKeyIdListener);
+    }
+
     this.connection = connection;
 
     if (!connection) {
       return;
     }
 
-    this.keys.forEach((key) => this.addDecryptionKey(key, connection));
+    if (previousConnection !== connection) {
+      connection.on('sframe-unknown-key-id', this.unknownKeyIdListener);
+    }
+
+    this.keysByEpoch.forEach((keyInfo) => this.addDecryptionKey(keyInfo, connection));
 
     if (this.activeEpoch !== undefined) {
-      const key = this.keys.get(this.activeEpoch);
+      const keyInfo = this.keysByEpoch.get(this.activeEpoch);
 
-      if (key) {
-        this.setEncryptionKey(key, connection);
+      if (keyInfo) {
+        this.setEncryptionKey(keyInfo, connection);
       }
     }
   }
@@ -81,12 +140,19 @@ export default class MediaKeyController {
       `e2ee: MediaKeyController --> join success with key for epoch ${key.epoch}, epochBits ${sframe.epochBits}`
     );
     this.epochBits = sframe.epochBits;
+    SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+      this.pendingUnknownKeyIds[mediaType].forEach((keyId) =>
+        this.rememberUnknownKeyId(mediaType, keyId)
+      );
+      this.pendingUnknownKeyIds[mediaType].clear();
+    });
 
     // MLS does not report useKey for the join epoch, because the joining client already uses it.
     if (this.activeEpoch === undefined && key.epoch >= this.purgedBefore) {
       this.activeEpoch = key.epoch;
     }
 
+    // todo: set cipher suite if changed, it has to be done before setting any keys
     this.storeKey(key);
     this.pendingKeys.forEach((pendingKey) => this.storeKey(pendingKey));
     this.pendingKeys = [];
@@ -107,12 +173,165 @@ export default class MediaKeyController {
   }
 
   /**
+   * Retains the sender and context portions of an unknown key ID for future MLS epochs.
+   * @param {MediaType} mediaType
+   * @param {number | bigint} keyId
+   * @returns {void}
+   */
+  handleUnknownKeyId(mediaType: SFrameMediaType, keyId: number | bigint): void {
+    let numericKeyId: bigint;
+
+    if (typeof keyId === 'bigint') {
+      numericKeyId = keyId;
+    } else if (Number.isSafeInteger(keyId)) {
+      numericKeyId = BigInt(keyId);
+    } else {
+      numericKeyId = BigInt(-1);
+    }
+
+    if (numericKeyId < BigInt(0)) {
+      LoggerProxy.logger.warn(
+        'e2ee: MediaKeyController --> ignoring invalid unknown SFrame key ID'
+      );
+
+      return;
+    }
+
+    if (this.epochBits === undefined) {
+      const pendingUnknownKeyIds = this.pendingUnknownKeyIds[mediaType];
+
+      if (!MediaKeyController.addKeyId(pendingUnknownKeyIds, numericKeyId)) {
+        pendingUnknownKeyIds.clear();
+        LoggerProxy.logger.warn(
+          'e2ee: MediaKeyController --> too many pending unknown SFrame key IDs'
+        );
+
+        return;
+      }
+
+      return;
+    }
+
+    this.rememberUnknownKeyId(mediaType, numericKeyId);
+    this.addUnknownKeyIdToDecryptionKeys(mediaType, numericKeyId);
+  }
+
+  /**
+   * @param {MediaType} mediaType
+   * @param {bigint} numericKeyId
+   * @returns {void}
+   */
+  private rememberUnknownKeyId(mediaType: SFrameMediaType, numericKeyId: bigint): void {
+    const {epochBits} = this;
+
+    if (epochBits === undefined) {
+      LoggerProxy.logger.warn(
+        'e2ee: MediaKeyController --> ignoring invalid unknown SFrame key ID'
+      );
+
+      return;
+    }
+
+    const epochMask = (BigInt(1) << BigInt(epochBits)) - BigInt(1);
+    const baseKeyId = numericKeyId & ~epochMask;
+    const observedKeyIdBases = this.observedKeyIdBases[mediaType];
+
+    if (!MediaKeyController.addKeyId(observedKeyIdBases, baseKeyId)) {
+      observedKeyIdBases.clear();
+      LoggerProxy.logger.warn(
+        'e2ee: MediaKeyController --> too many observed unknown SFrame key IDs'
+      );
+    }
+  }
+
+  /**
+   * Adds an observed key ID using the retained MLS key for its encoded epoch.
+   * @param {MediaType} mediaType
+   * @param {bigint} keyId
+   * @returns {void}
+   */
+  private addUnknownKeyIdToDecryptionKeys(mediaType: SFrameMediaType, keyId: bigint): void {
+    const {epochBits} = this;
+
+    if (epochBits === undefined) {
+      return;
+    }
+
+    const epochMask = (BigInt(1) << BigInt(epochBits)) - BigInt(1);
+    const keyEpochBits = keyId & epochMask;
+    let matchingKeyInfo: StoredKeyInfo | undefined;
+
+    this.keysByEpoch.forEach((keyInfo) => {
+      if (
+        (BigInt(keyInfo.epoch) & epochMask) === keyEpochBits &&
+        (!matchingKeyInfo || keyInfo.epoch > matchingKeyInfo.epoch)
+      ) {
+        matchingKeyInfo = keyInfo;
+      }
+    });
+
+    if (!matchingKeyInfo) {
+      return;
+    }
+
+    const {connection} = this;
+    const keyInfo = matchingKeyInfo;
+
+    const decryptionKeyIds = keyInfo.decryptionKeyIds[mediaType];
+
+    if (!MediaKeyController.addKeyId(decryptionKeyIds, keyId)) {
+      const [oldestDecryptionKeyId] = decryptionKeyIds;
+
+      if (oldestDecryptionKeyId !== undefined) {
+        decryptionKeyIds.delete(oldestDecryptionKeyId);
+
+        if (connection) {
+          this.enqueue(connection, (currentConnection) =>
+            currentConnection.removeDecryptionKey(oldestDecryptionKeyId)
+          );
+        }
+      }
+
+      decryptionKeyIds.add(keyId);
+      LoggerProxy.logger.warn(
+        `e2ee: MediaKeyController --> too many decryption key IDs for epoch ${keyInfo.epoch}, had to remove the oldest one`
+      );
+    }
+
+    if (connection) {
+      this.enqueue(connection, (currentConnection) =>
+        currentConnection.addDecryptionKey(mediaType, keyInfo.cryptoKey, keyId)
+      );
+    }
+  }
+
+  /**
+   * Adds a key ID once, unless the per-media-type collection has reached its limit.
+   * @param {Set<bigint>} keyIds
+   * @param {bigint} keyId
+   * @returns {boolean}
+   */
+  private static addKeyId(keyIds: Set<bigint>, keyId: bigint): boolean {
+    if (keyIds.has(keyId)) {
+      return true;
+    }
+
+    if (keyIds.size >= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE) {
+      return false;
+    }
+
+    keyIds.add(keyId);
+
+    return true;
+  }
+
+  /**
    * @param {number} epoch
    * @returns {void}
    */
   handleUseKey(epoch: number): void {
     LoggerProxy.logger.info(
-      `e2ee: MediaKeyController --> use key for epoch ${epoch} (stored=${this.keys.has(
+      `e2ee: MediaKeyController --> use key for epoch ${epoch} (stored=${this.keysByEpoch.has(
         epoch
       )}, connection=${!!this.connection}, purgedBefore=${this.purgedBefore})`
     );
@@ -122,10 +341,10 @@ export default class MediaKeyController {
     }
 
     this.activeEpoch = epoch;
-    const key = this.keys.get(epoch);
+    const keyInfo = this.keysByEpoch.get(epoch);
 
-    if (key && this.connection) {
-      this.setEncryptionKey(key, this.connection);
+    if (keyInfo && this.connection) {
+      this.setEncryptionKey(keyInfo, this.connection);
     }
   }
 
@@ -143,12 +362,12 @@ export default class MediaKeyController {
       this.activeEpoch = undefined;
     }
 
-    this.keys.forEach((key, keyEpoch) => {
-      if (keyEpoch < epoch) {
-        this.keys.delete(keyEpoch);
+    this.keysByEpoch.forEach((keyInfo, keyEpoch) => {
+      if (keyEpoch < this.purgedBefore) {
+        this.keysByEpoch.delete(keyEpoch);
 
         if (this.connection) {
-          this.removeDecryptionKey(key, this.connection);
+          this.removeDecryptionKey(keyInfo, this.connection);
         }
       }
     });
@@ -160,39 +379,46 @@ export default class MediaKeyController {
    */
   clear(): void {
     LoggerProxy.logger.info(`e2ee: MediaKeyController --> clearing key state`);
-    this.importGeneration += 1;
+    this.sessionGeneration += 1;
 
-    const connection = this.connection;
+    const {connection} = this;
 
     if (connection) {
-      this.keys.forEach((key) => this.removeDecryptionKey(key, connection));
+      this.keysByEpoch.forEach((keyInfo) => this.removeDecryptionKey(keyInfo, connection));
     }
 
     this.epochBits = undefined;
     this.activeEpoch = undefined;
     this.pendingKeys = [];
+    SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+      this.pendingUnknownKeyIds[mediaType].clear();
+      this.observedKeyIdBases[mediaType].clear();
+    });
     this.purgedBefore = 0;
-    this.keys.clear();
+    this.keysByEpoch.clear();
   }
 
   /**
    * @param {E2eeKey} key
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  private storeKey(key: E2eeKey): void {
+  private async storeKey(key: E2eeKey): Promise<void> {
     if (key.epoch < this.purgedBefore) {
       return;
     }
 
-    const epochBits = this.epochBits;
+    const {epochBits} = this;
 
     if (epochBits === undefined) {
-      LoggerProxy.logger.warn('e2ee: MediaKeyController --> cannot store a key before join success');
+      LoggerProxy.logger.warn(
+        'e2ee: MediaKeyController --> cannot store a key before join success'
+      );
 
       return;
     }
 
-    const keyIds = new Map<MediaType, number>();
+    const epochValue = BigInt(key.epoch) % (BigInt(1) << BigInt(epochBits));
+    const encryptionKeyIds = new Map<MediaType, bigint>();
 
     for (const [mediaType, contextId] of SFRAME_CONTEXT_IDS) {
       const keyId = MediaKeyController.formKeyId(
@@ -207,46 +433,68 @@ export default class MediaKeyController {
         return;
       }
 
-      keyIds.set(mediaType, keyId);
+      encryptionKeyIds.set(mediaType, BigInt(keyId));
     }
 
-    const generation = this.importGeneration;
+    const generation = this.sessionGeneration;
 
     // The native SFrame transform reads the raw base key bytes, so the key must be extractable.
     // WebCrypto does not allow extractable HKDF keys, so the key is imported as an HMAC key, which
     // accepts raw key material of any length. The hash only labels the key and is not used by SFrame.
     // Copying the key material also narrows its buffer type to ArrayBuffer, as BufferSource requires.
-    void globalThis.crypto.subtle
-      .importKey('raw', key.baseKey.slice(), {name: 'HMAC', hash: 'SHA-512'}, true, ['sign'])
-      .then((cryptoKey) => {
-        if (generation !== this.importGeneration || key.epoch < this.purgedBefore) {
-          return;
-        }
+    try {
+      const keyMaterial = key.baseKey.slice();
 
-        const storedKey: StoredKey = {...key, keyIds, cryptoKey};
+      const cryptoKey = await globalThis.crypto.subtle.importKey(
+        'raw',
+        keyMaterial,
+        {name: 'HMAC', hash: 'SHA-512'},
+        true,
+        ['sign']
+      );
 
-        this.keys.set(key.epoch, storedKey);
-        LoggerProxy.logger.info(
-          `e2ee: MediaKeyController --> stored key for epoch ${key.epoch} (active=${
-            this.activeEpoch === key.epoch
-          }, connection=${!!this.connection})`
-        );
+      if (generation !== this.sessionGeneration || key.epoch < this.purgedBefore) {
+        return;
+      }
 
-        if (!this.connection) {
-          return;
-        }
+      const decryptionKeyIds = createKeyIdSetsByMediaType();
 
-        this.addDecryptionKey(storedKey, this.connection);
-
-        if (this.activeEpoch === key.epoch) {
-          this.setEncryptionKey(storedKey, this.connection);
-        }
-      })
-      .catch((error) => {
-        LoggerProxy.logger.error(
-          `e2ee: MediaKeyController --> failed to import epoch ${key.epoch} key: ${error}`
+      SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+        this.observedKeyIdBases[mediaType].forEach((baseKeyId) =>
+          decryptionKeyIds[mediaType].add(baseKeyId | epochValue)
         );
       });
+
+      const storedKeyInfo: StoredKeyInfo = {...key, encryptionKeyIds, decryptionKeyIds, cryptoKey};
+
+      this.keysByEpoch.set(key.epoch, storedKeyInfo);
+      // TEMPORARY DEBUG: logs raw key material in hex; remove before merging
+      // LoggerProxy.logger.info(
+      //   `e2ee: MediaKeyController --> epoch ${key.epoch} baseKey (hex): ${Array.from(
+      //     key.baseKey,
+      //     (byte) => byte.toString(16).padStart(2, '0')
+      //   ).join('')}`
+      // );
+      LoggerProxy.logger.info(
+        `e2ee: MediaKeyController --> stored key for epoch ${key.epoch} (active=${
+          this.activeEpoch === key.epoch
+        }, connection=${!!this.connection})`
+      );
+
+      if (!this.connection) {
+        return;
+      }
+
+      this.addDecryptionKey(storedKeyInfo, this.connection);
+
+      if (this.activeEpoch === key.epoch) {
+        this.setEncryptionKey(storedKeyInfo, this.connection);
+      }
+    } catch (error) {
+      LoggerProxy.logger.error(
+        `e2ee: MediaKeyController --> failed to import epoch ${key.epoch} key: ${error}`
+      );
+    }
   }
 
   /**
@@ -311,57 +559,63 @@ export default class MediaKeyController {
   }
 
   /**
-   * @param {StoredKey} key
+   * @param {StoredKeyInfo} keyInfo
    * @param {SFrameMediaConnection} connection
    * @returns {void}
    */
-  private addDecryptionKey(key: StoredKey, connection: SFrameMediaConnection): void {
-    key.keyIds.forEach((keyId, mediaType) => {
+  private addDecryptionKey(keyInfo: StoredKeyInfo, connection: SFrameMediaConnection): void {
+    SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+      keyInfo.decryptionKeyIds[mediaType].forEach((keyId) => {
+        this.enqueue(connection, (currentConnection) =>
+          currentConnection.addDecryptionKey(mediaType, keyInfo.cryptoKey, keyId)
+        );
+      });
+    });
+  }
+
+  /**
+   * @param {StoredKeyInfo} keyInfo
+   * @param {SFrameMediaConnection} connection
+   * @returns {void}
+   */
+  private removeDecryptionKey(keyInfo: StoredKeyInfo, connection: SFrameMediaConnection): void {
+    SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+      keyInfo.decryptionKeyIds[mediaType].forEach((keyId) => {
+        this.enqueue(connection, (currentConnection) =>
+          currentConnection.removeDecryptionKey(keyId)
+        );
+      });
+    });
+  }
+
+  /**
+   * @param {StoredKeyInfo} keyInfo
+   * @param {SFrameMediaConnection} connection
+   * @returns {void}
+   */
+  private setEncryptionKey(keyInfo: StoredKeyInfo, connection: SFrameMediaConnection): void {
+    keyInfo.encryptionKeyIds.forEach((keyId, mediaType) => {
       this.enqueue(connection, (currentConnection) =>
-        currentConnection.addDecryptionKey(mediaType, key.cryptoKey, keyId)
+        currentConnection.setEncryptionKey(mediaType, keyInfo.cryptoKey, keyId)
       );
     });
   }
 
   /**
-   * @param {StoredKey} key
    * @param {SFrameMediaConnection} connection
-   * @returns {void}
-   */
-  private removeDecryptionKey(key: StoredKey, connection: SFrameMediaConnection): void {
-    key.keyIds.forEach((keyId) => {
-      this.enqueue(connection, (currentConnection) => currentConnection.removeDecryptionKey(keyId));
-    });
-  }
-
-  /**
-   * @param {StoredKey} key
-   * @param {SFrameMediaConnection} connection
-   * @returns {void}
-   */
-  private setEncryptionKey(key: StoredKey, connection: SFrameMediaConnection): void {
-    key.keyIds.forEach((keyId, mediaType) => {
-      this.enqueue(connection, (currentConnection) =>
-        currentConnection.setEncryptionKey(mediaType, key.cryptoKey, keyId)
-      );
-    });
-  }
-
-  /**
-   * @param {SFrameMediaConnection} connection
-   * @param {(connection: SFrameMediaConnection) => Promise<void>} operation
+   * @param {Function} operation
    * @returns {void}
    */
   private enqueue(
     connection: SFrameMediaConnection,
     operation: (connection: SFrameMediaConnection) => Promise<void>
   ): void {
-    const generation = this.importGeneration;
+    const generation = this.sessionGeneration;
 
     this.operations = this.operations
       .then(() => {
-        if (generation !== this.importGeneration || this.connection !== connection) {
-          return;
+        if (generation !== this.sessionGeneration || this.connection !== connection) {
+          return Promise.resolve();
         }
 
         return operation(connection);
