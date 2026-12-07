@@ -48,14 +48,45 @@ transport lifecycle.
 - Explicit `disconnect()` invalidates pending registration first, clears channel metadata and
   refresh state, and releases ownership via `disconnected`. Stale registration responses, delayed
   preparation, and old socket completions cannot replace newer channel work.
-- Transient reconnect and graceful shutdown replacement preserve the LLM service registration and
-  `subscriptionAwareSubchannels` query. Each successful replacement emits `online` after promotion,
+- Ordinary transient reconnect and graceful shutdown replacement reuse the LLM service registration
+  and `subscriptionAwareSubchannels` query. Each successful replacement emits `online` after promotion,
   so meeting listeners can restore subscriptions and sync LLM datasets. These tests establish the
   client callback behavior, not whether a server lost subscriptions.
 - LLM lifecycle changes never write the primary Mercury call-diagnostics connection flag.
 
 Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
 `test/unit/spec/mercury-lifecycle.js`, and Mercury `src/mercury.js`.
+
+### Main meeting LLM failover
+
+- The main meeting opts in when it creates its LLM channel. The channel uses its own registration
+  endpoint and current Data Channel token. Webinar practice sessions keep their existing
+  connection policy. Sharing registration requests, responses, or cooldown state across channels
+  is pending service confirmation.
+- Three consecutive qualifying setup failures request a fresh assignment. Mercury reports one
+  outcome per attempt, including when the browser emits both an error and a close for the same
+  connection. A visible LLM `4404` triggers a lookup during setup or after authorization without
+  waiting for the count. Established closes and preparation failures do not advance the count.
+  Successful authorization resets it. Speculative replacement failures while the active socket
+  is healthy do not trigger a lookup. Established `1008` and `4401` keep the inherited policy
+  until the shared SE-502 S8 close policy is available.
+- There is at most one recovery lookup in flight per channel and at least one minute between
+  recovery lookup starts. Each recovery POST has a 20-second HTTP transport timeout. If it
+  times out, another lookup can run after the cooldown. While the browser reports that it is
+  offline, the channel waits for it to come online. For Data Channel `429` or `503`, the next
+  lookup also honors a valid `Retry-After` response header. After the existing auth interceptor
+  has had a chance to recover, final `403`, `404`, or `410` responses hold reassignment until Locus
+  supplies a new endpoint or the channel is torn down. These client rules are separate from
+  the service-side rate limit.
+- Mercury prepares, validates, and authorizes the returned URL, including an unchanged assignment.
+  The LLM channel publishes its matching binding on successful authorization, before Mercury
+  emits `online`. Meetings uses that event to restore subscriptions. If qualifying failures persist,
+  another lookup can run after the permitted time.
+- Leave and endpoint replacement cancel pending waits and ignore results from old recovery work.
+  The request pipeline blocks a delayed token retry after cancellation. An HTTP request already
+  dispatched may still settle, but its result cannot open a socket or replace the channel binding.
+
+Evidence: `src/llm.ts`, `src/llm-recovery.ts`, and `test/unit/spec/llm-recovery.js`.
 
 ## Metadata
 

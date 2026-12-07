@@ -3,6 +3,7 @@
  */
 
 import Mercury, {config as mercuryConfig, Socket} from '@webex/internal-plugin-mercury';
+import {Defer} from '@webex/common';
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import MockWebSocket from '@webex/test-helper-mock-web-socket';
@@ -270,6 +271,124 @@ describe('Mercury recovery hooks', () => {
     nativeSockets[0].open();
     await connection;
     assert.calledTwice(outcome);
+  });
+
+  describe('deferred URL selection', () => {
+    let ready;
+    let selectDeferredUrl;
+
+    beforeEach(() => {
+      ready = new Defer();
+      selectDeferredUrl = sinon.stub().returns(updatedUrl);
+      resolveUrl.onFirstCall().returns({ready: ready.promise, resolveUrl: selectDeferredUrl});
+    });
+
+    it('waits for readiness beyond the URL selection deadline', async () => {
+      const connection = mercury.connect(originalUrl);
+
+      await clock.tickAsync(urlSelectionTimeout + backoffDelay);
+      const {signal} = resolveUrl.firstCall.args[0];
+
+      assert.isFalse(signal.aborted);
+      assert.notCalled(selectDeferredUrl);
+      assert.notCalled(outcome);
+      assert.isEmpty(nativeSockets);
+
+      ready.resolve();
+      await clock.tickAsync(0);
+
+      assert.calledOnceWithExactly(selectDeferredUrl);
+      assert.lengthOf(nativeSockets, 1);
+      assert.equal(new URL(nativeSockets[0].url).pathname, new URL(updatedUrl).pathname);
+      nativeSockets[0].open();
+      await connection;
+      assert.calledOnce(outcome);
+      assert.include(outcome.firstCall.args[0], {phase: 'authorized', status: 'authorized'});
+    });
+
+    it('aborts the readiness wait without invoking the resolver', async () => {
+      const connectionAborted = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+      await clock.tickAsync(0);
+      const {attemptId, signal} = resolveUrl.firstCall.args[0];
+
+      await mercury.disconnect();
+      await connectionAborted;
+      ready.resolve();
+      await clock.tickAsync(urlSelectionTimeout + backoffDelay);
+
+      assert.isTrue(signal.aborted);
+      assert.notCalled(selectDeferredUrl);
+      assert.isEmpty(nativeSockets);
+      assert.calledOnce(outcome);
+      assert.include(outcome.firstCall.args[0], {
+        attemptId,
+        phase: 'preparation',
+        status: 'cancelled',
+      });
+    });
+
+    it('aborts a pending resolver on disconnect and ignores its late result', async () => {
+      const deferredUrl = new Defer();
+
+      selectDeferredUrl.returns(deferredUrl.promise);
+      const connectionAborted = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+      await clock.tickAsync(0);
+      const {attemptId, signal} = resolveUrl.firstCall.args[0];
+
+      ready.resolve();
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(selectDeferredUrl);
+
+      await mercury.disconnect();
+      await connectionAborted;
+      deferredUrl.resolve(updatedUrl);
+      await clock.tickAsync(urlSelectionTimeout + backoffDelay);
+
+      assert.isTrue(signal.aborted);
+      assert.isEmpty(nativeSockets);
+      assert.calledOnce(outcome);
+      assert.include(outcome.firstCall.args[0], {
+        attemptId,
+        phase: 'preparation',
+        status: 'cancelled',
+      });
+    });
+
+    it('starts the URL selection deadline after the deferred attempt is ready', async () => {
+      const deferredUrl = new Defer();
+
+      selectDeferredUrl.returns(deferredUrl.promise);
+      const connection = mercury.connect(originalUrl);
+
+      await clock.tickAsync(urlSelectionTimeout + backoffDelay);
+      const {attemptId, signal} = resolveUrl.firstCall.args[0];
+
+      ready.resolve();
+      await clock.tickAsync(urlSelectionTimeout - 1);
+      assert.calledOnceWithExactly(selectDeferredUrl);
+      assert.isFalse(signal.aborted);
+      assert.notCalled(outcome);
+
+      await clock.tickAsync(1);
+      assert.isTrue(signal.aborted);
+      assert.calledOnce(outcome);
+      assert.include(outcome.firstCall.args[0], {
+        attemptId,
+        phase: 'preparation',
+        status: 'failed',
+      });
+      assert.isEmpty(nativeSockets);
+
+      deferredUrl.resolve(updatedUrl);
+      await clock.tickAsync(backoffDelay);
+      assert.lengthOf(nativeSockets, 1);
+      assert.equal(new URL(nativeSockets[0].url).hostname, new URL(originalUrl).hostname);
+      nativeSockets[0].open();
+      await connection;
+      assert.calledTwice(outcome);
+    });
   });
 
   [true, false].forEach((haEnabled) => {

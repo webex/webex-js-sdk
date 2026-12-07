@@ -16034,7 +16034,7 @@ describe('plugin-meetings', () => {
 
           const result = await meeting.updateLLMConnection();
 
-          assert.calledOnce(webex.internal.llm.createChannel);
+          assert.calledOnceWithExactly(webex.internal.llm.createChannel, {enableFailover: true});
           assert.calledWithExactly(
             mockChannel.registerAndConnect,
             'a url',
@@ -16084,6 +16084,31 @@ describe('plugin-meetings', () => {
           assert.calledOnceWithExactly(mockChannel.setRefreshHandler, sinon.match.func);
           // Verify setRefreshHandler was called before registerAndConnect
           assert.isTrue(mockChannel.setRefreshHandler.calledBefore(mockChannel.registerAndConnect));
+        });
+
+        it('refreshes the main channel token even when webinar practice is active', async () => {
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.locusInfo = {
+            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            url: 'a url',
+            info: {datachannelUrl: 'a datachannel url'},
+          };
+          meeting.webinar.isJoinPracticeSessionDataChannel.returns(true);
+          const fetchToken = sinon.stub(meeting.meetingRequest, 'fetchDatachannelToken').resolves({
+            body: {datachannelToken: 'main-token'},
+          });
+
+          await meeting.updateLLMConnection();
+          const [refresh] = mockChannel.setRefreshHandler.firstCall.args;
+
+          assert.deepEqual(await refresh(), {
+            body: {datachannelToken: 'main-token', dataChannelTokenType: 'llm-default-session'},
+          });
+          assert.calledOnceWithExactly(fetchToken, {
+            locusUrl: meeting.locusUrl,
+            requestingParticipantId: meeting.members.selfId,
+            isPracticeSession: false,
+          });
         });
 
         it('skips reconnect when already connected to same URLs', async () => {

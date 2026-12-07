@@ -7085,15 +7085,16 @@ export default class Meeting extends StatelessWebexPlugin {
 
     // Create a new LLM channel for this meeting
     // @ts-ignore - Fix type
-    this.llmChannel = this.webex.internal.llm.createChannel();
+    this.llmChannel = this.webex.internal.llm.createChannel({enableFailover: true});
     this.e2ee?.llmChannelChanged();
 
     // Get token from pending (saved from join response) or channel
     const datachannelToken = this._pendingDatachannelToken ?? this.llmChannel.getDatachannelToken();
 
-    // Set up refresh handler before registration so interceptor-triggered token
-    // refresh during register POST can resolve a valid handler.
-    this.llmChannel.setRefreshHandler(() => this.refreshDataChannelToken());
+    // The main channel may recover while the webinar practice channel is active.
+    this.llmChannel.setRefreshHandler(() =>
+      this.refreshDataChannelTokenForSession(DataChannelTokenType.Default)
+    );
 
     // If we have a pending token, store it on the channel
     if (this._pendingDatachannelToken) {
@@ -11408,14 +11409,20 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {Promise}
    */
   public async refreshDataChannelToken() {
-    const isPracticeSession = this.webinar.isJoinPracticeSessionDataChannel();
-    const dataChannelTokenType = this.getDataChannelTokenType();
+    return this.refreshDataChannelTokenForSession(this.getDataChannelTokenType());
+  }
 
+  /**
+   * Fetch a Data Channel token for a specific channel.
+   * @param {DataChannelTokenType} dataChannelTokenType - The channel requesting the token.
+   * @returns {Promise} The refreshed channel token.
+   */
+  private async refreshDataChannelTokenForSession(dataChannelTokenType: DataChannelTokenType) {
     try {
       const res = await this.meetingRequest.fetchDatachannelToken({
         locusUrl: this.locusUrl,
         requestingParticipantId: this.members.selfId,
-        isPracticeSession,
+        isPracticeSession: dataChannelTokenType === DataChannelTokenType.PracticeSession,
       });
 
       return {

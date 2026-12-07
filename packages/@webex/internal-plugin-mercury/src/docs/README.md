@@ -68,7 +68,7 @@ The defaults preserve existing routing, retry, and close behavior.
 
 | Hook | Contract |
 | --- | --- |
-| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind`, the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury trims surrounding whitespace. A changed URL must use `wss`, omit user information and fragments (including a bare `#`), and resolve through the usual routing to a catalog host in both HA modes. A prepared route is reused only on the first attempt with an unchanged candidate. |
+| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind`, the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL, a promise for one, or a deferred selection `{ready, resolveUrl}`. Returning `undefined` keeps the current candidate. Mercury trims surrounding whitespace. A changed URL must use `wss`, omit user information and fragments (including a bare `#`), and resolve through the usual routing to a catalog host in both HA modes. A prepared route is reused only on the first attempt with an unchanged candidate. |
 | `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in `preparation`. Opening and authorizing the socket make up `setup`. Successful authorization reports `authorized` before promotion of a shutdown replacement and before `online`. Mercury checks ownership again before promotion. Error and close for one setup produce one failure. Cancellation and supersession have their own statuses. |
 | `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL when the active, authorized socket closes outside explicit local teardown. Mercury clears the socket and emits `offline`, then calls the hook before applying the default close-code policy. This includes unknown codes, an active socket's `4001`, and `1000` with an unfamiliar reason. Returning `true` gives the owner control of recovery. Mercury cancels the shutdown replacement that was pending at close if it is still current, then emits `offline.transient`. Returning `false` or throwing applies the default policy. Local teardown and retired sockets bypass the hook. See `INV-003`. |
 
@@ -76,7 +76,13 @@ The URL hook has a 30-second deadline for asynchronous selection. Timeout aborts
 reports one preparation failure, and lets backoff continue. Asynchronous rejections also follow
 backoff. Invalid returns, synchronous resolver exceptions, and untrusted destinations fail the
 connection without another attempt. Teardown aborts selection, and a late result cannot open a
-socket. Recovery policy delays such as a Data Channel cooldown belong outside URL selection.
+socket.
+
+A subclass can return `{ready: Promise<void>, resolveUrl: () => string | undefined | Promise<string | undefined>}`
+directly to defer URL selection while recovery policy waits, for example during a Data Channel
+cooldown. Once `ready` fulfills, Mercury calls `resolveUrl()` and applies the 30-second deadline
+to that selection. The attempt signal aborts either wait, and an aborted readiness wait cannot
+invoke the resolver. Rejections follow the same handling as other asynchronous hook failures.
 
 The entry point sets `kind`: `connect()` is `initial`, the normal recovery path is `reconnect`,
 and graceful replacement is `shutdown`. The outcome and close hooks receive no credentials.

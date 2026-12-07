@@ -12,6 +12,75 @@ import {DATA_CHANNEL_AUTH_HEADER, MAX_RETRY, RETRY_INTERVAL, RETRY_KEY} from './
 import {isJwtTokenExpired} from './utils';
 
 const retryCountMap = new Map();
+
+/**
+ * Returns the cancellation signal only for an LLM reassignment request.
+ * @param {object} options Original request options.
+ * @returns {AbortSignal | undefined} The registration's cancellation signal.
+ */
+function getRecoverySignal(options): AbortSignal | undefined {
+  return options.isLlmReassignment === true ? options.signal : undefined;
+}
+
+/** @returns {DOMException} The error used when the caller cancels registration. */
+function cancellationError() {
+  return new DOMException('Data Channel registration cancelled', 'AbortError');
+}
+
+/**
+ * Prevents cancelled recovery work from mutating the channel or reaching the transport.
+ * @param {AbortSignal} [signal] The registration's cancellation signal.
+ * @returns {void}
+ */
+function assertRequestActive(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw cancellationError();
+  }
+}
+
+/**
+ * Reads the refresh response and validates a recovery token before it is cached.
+ * @param {object} body The token response body.
+ * @param {AbortSignal} [signal] The registration's cancellation signal.
+ * @returns {string} The refreshed token.
+ */
+function getRefreshedToken(body?: {datachannelToken?: string}, signal?: AbortSignal) {
+  if (!body) {
+    throw new Error('DataChannel token refresh returned no payload');
+  }
+
+  const {datachannelToken} = body;
+
+  if (signal && (typeof datachannelToken !== 'string' || !datachannelToken.trim())) {
+    throw new Error('DataChannel token refresh returned no token');
+  }
+
+  return datachannelToken;
+}
+
+/**
+ * Waits for the auth retry delay or cancels it on teardown.
+ * @param {AbortSignal} [signal] The registration's cancellation signal.
+ * @returns {Promise<void>} Resolves when the delay elapses.
+ */
+function waitForRetry(signal?: AbortSignal) {
+  assertRequestActive(signal);
+
+  return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(cancellationError());
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, RETRY_INTERVAL);
+
+    signal?.addEventListener('abort', onAbort, {once: true});
+  });
+}
+
 interface HttpLikeError extends Error {
   statusCode?: number;
   original?: any;
@@ -20,7 +89,7 @@ interface HttpLikeError extends Error {
  * @class
  */
 export default class DataChannelAuthTokenInterceptor extends Interceptor {
-  private _refreshDataChannelToken: (requestUrl?: string) => Promise<string>;
+  private _refreshDataChannelToken: (requestUrl?: string, signal?: AbortSignal) => Promise<string>;
   private _isDataChannelTokenEnabled: () => Promise<boolean>;
   constructor(options) {
     super(options);
@@ -46,19 +115,17 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
       // 1) Find the LLM channel that matches the request URL
       // 2) If found, use its refresh handler
       // 3) If no channel matches, fall back to finding the meeting by locusUrl
-      refreshDataChannelToken: async (requestUrl?: string) => {
+      refreshDataChannelToken: async (requestUrl?: string, signal?: AbortSignal) => {
+        assertRequestActive(signal);
         // @ts-ignore
         const channel = this.internal.llm.getChannelByDatachannelUrl(requestUrl);
 
         if (channel) {
           // Channel found - use its refresh handler
           const result = await channel.refreshDataChannelToken();
+          assertRequestActive(signal);
 
-          if (!result?.body) {
-            throw new Error('DataChannel token refresh returned no payload');
-          }
-
-          const {datachannelToken} = result.body;
+          const datachannelToken = getRefreshedToken(result?.body, signal);
           channel.setDatachannelToken(datachannelToken);
 
           return datachannelToken;
@@ -84,12 +151,9 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
 
         if (meeting) {
           const result = await meeting.refreshDataChannelToken();
+          assertRequestActive(signal);
 
-          if (!result?.body) {
-            throw new Error('DataChannel token refresh returned no payload');
-          }
-
-          const {datachannelToken} = result.body;
+          const datachannelToken = getRefreshedToken(result?.body, signal);
 
           // Store token on the meeting's LLM channel if available
           meeting.setLLMChannelDataToken(datachannelToken);
@@ -118,6 +182,20 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
   }
 
   /**
+   * Refreshes the token for the channel identified by the original request URL.
+   * @param {object} options Original request options.
+   * @param {AbortSignal} [signal] The registration's cancellation signal.
+   * @returns {Promise<string>} The refreshed token.
+   */
+  private refreshRequestToken(options, signal?: AbortSignal) {
+    const requestUrl = options.uri || options.url;
+
+    return signal
+      ? this._refreshDataChannelToken(requestUrl, signal)
+      : this._refreshDataChannelToken(requestUrl);
+  }
+
+  /**
    * Intercepts outgoing requests and refreshes the Data-Channel-Auth-Token
    * if the current JWT token is expired before the request is sent.
    *
@@ -125,8 +203,11 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
    * @returns {Promise<Object>} Updated request options with refreshed token if needed.
    */
   async onRequest(options) {
+    const signal = getRecoverySignal(options);
+    assertRequestActive(signal);
     const token = this.getHeader(options.headers, DATA_CHANNEL_AUTH_HEADER);
     const enabled = await this._isDataChannelTokenEnabled();
+    assertRequestActive(signal);
 
     if (!token || !enabled) {
       return options;
@@ -134,9 +215,12 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
 
     if (isJwtTokenExpired(token)) {
       try {
-        const newToken = await this._refreshDataChannelToken(options.uri || options.url);
+        const newToken = await this.refreshRequestToken(options, signal);
+        assertRequestActive(signal);
         options.headers[DATA_CHANNEL_AUTH_HEADER] = newToken;
       } catch (e) {
+        // A cancelled registration must not fall back to sending the old token.
+        assertRequestActive(signal);
         LoggerProxy.logger.warn(`DataChannelAuthTokenInterceptor: refresh failed: ${e.message}`);
       }
     }
@@ -164,6 +248,7 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
       return Promise.reject(reason);
     }
 
+    assertRequestActive(getRecoverySignal(options));
     const key = this.getRetryKey(options);
     const retryCount = retryCountMap.get(key) || 0;
 
@@ -176,7 +261,7 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
 
     retryCountMap.set(key, retryCount + 1);
 
-    return this.refreshTokenAndRetryWithDelay(options);
+    return this.refreshTokenAndRetryWithDelay(options, reason);
   }
 
   /**
@@ -184,34 +269,40 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
    * Refreshes the Data-Channel-Auth-Token and re-sends the original request.
    *
    * @param {Object} options - Original request options.
+   * @param {HttpLikeError} [initialError] - The response that initiated the retry.
    * @returns {Promise<HttpResponse>} - Resolves on successful retry.
    */
-  refreshTokenAndRetryWithDelay(options) {
-    return new Promise((resolve, reject) => {
-      setTimeout(async () => {
-        const key = this.getRetryKey(options);
-        try {
-          const newToken = await this._refreshDataChannelToken(options.uri || options.url);
+  async refreshTokenAndRetryWithDelay(options, initialError?: HttpLikeError) {
+    const signal = getRecoverySignal(options);
+    const key = this.getRetryKey(options);
+    const preserveForbidden =
+      options.isLlmReassignment === true && initialError?.statusCode === 403;
+    let resendStarted = false;
 
-          options.headers[DATA_CHANNEL_AUTH_HEADER] = newToken;
+    try {
+      await waitForRetry(signal);
+      assertRequestActive(signal);
+      const newToken = await this.refreshRequestToken(options, signal);
+      assertRequestActive(signal);
+      options.headers[DATA_CHANNEL_AUTH_HEADER] = newToken;
 
-          // @ts-ignore
-          const res = await this.webex.request(options);
-          retryCountMap.delete(key);
+      resendStarted = true;
 
-          resolve(res);
-        } catch (e) {
-          retryCountMap.delete(key);
-
-          const msg = e?.message || String(e);
-
-          const err: HttpLikeError = new Error(`DataChannel token refresh failed: ${msg}`);
-          err.statusCode = e?.statusCode;
-          err.original = e;
-
-          reject(err);
-        }
-      }, RETRY_INTERVAL);
-    });
+      // @ts-ignore
+      return await this.webex.request(options);
+    } catch (e) {
+      assertRequestActive(signal);
+      if (!resendStarted && preserveForbidden) {
+        // Data Channel made the last registration decision if token refresh failed before a resend.
+        throw initialError;
+      }
+      const msg = e?.message || String(e);
+      const err: HttpLikeError = new Error(`DataChannel token refresh failed: ${msg}`);
+      err.statusCode = e?.statusCode;
+      err.original = e;
+      throw err;
+    } finally {
+      retryCountMap.delete(key);
+    }
   }
 }

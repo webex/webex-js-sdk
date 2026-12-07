@@ -36,6 +36,11 @@ export default class LocusRetryStatusInterceptor extends Interceptor {
   }
 
   onResponseError(options, reason) {
+    // The LLM channel owns cooldowns and Retry-After for recovery registrations.
+    if (options.isLlmReassignment === true) {
+      return Promise.reject(reason);
+    }
+
     // Don't retry /hashtree or /sync calls for 429 or any 5xx — during a sync storm retries
     // make things worse. The normal sync timers will handle recovery for these endpoints.
     if (

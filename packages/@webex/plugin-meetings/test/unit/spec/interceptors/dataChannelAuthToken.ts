@@ -44,6 +44,15 @@ describe('plugin-meetings', () => {
           body: {},
         });
 
+      const pendingRefresh = () => {
+        let resolve;
+        const promise = new Promise((resolvePromise) => {
+          resolve = resolvePromise;
+        });
+
+        return {promise, resolve};
+      };
+
       describe('#onResponseError', () => {
         it('rejects when no Data-Channel-Auth-Token header exists', async () => {
           const options = {headers: {}};
@@ -82,7 +91,7 @@ describe('plugin-meetings', () => {
 
           await interceptor.onResponseError(options, reason);
 
-          sinon.assert.calledOnceWithExactly(stub, options);
+          sinon.assert.calledOnceWithExactly(stub, options, reason);
         });
 
         it('rejects when isDataChannelTokenEnabled is false', async () => {
@@ -92,6 +101,65 @@ describe('plugin-meetings', () => {
           interceptor._isDataChannelTokenEnabled.resolves(false);
 
           await assert.isRejected(interceptor.onResponseError(options, reason), reason);
+        });
+
+        [
+          {
+            description: 'the token endpoint returned no payload',
+            refreshError: new Error('DataChannel token refresh returned no payload'),
+          },
+          {description: 'the token endpoint returned 503', refreshError: makeReason(503)},
+        ].forEach(({description, refreshError}) => {
+          it(`preserves a recovery registration's 403 when ${description}`, async () => {
+            const options = {
+              headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+              isLlmReassignment: true,
+              signal: new AbortController().signal,
+            };
+            const status = makeReason(403);
+            interceptor._refreshDataChannelToken.rejects(refreshError);
+
+            const result = interceptor.onResponseError(options, status).catch((error) => error);
+            await clock.tickAsync(2000);
+
+            assert.strictEqual(await result, status);
+            assert.notCalled(webex.request);
+          });
+        });
+
+        it('preserves the actual recovery registration resend error after a successful refresh', async () => {
+          const options = {
+            headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+            isLlmReassignment: true,
+            signal: new AbortController().signal,
+          };
+          const resendError = makeReason(503);
+          interceptor._refreshDataChannelToken.resolves('new-token');
+          webex.request.rejects(resendError);
+
+          const result = interceptor
+            .onResponseError(options, makeReason(403))
+            .catch((error) => error);
+          await clock.tickAsync(2000);
+          const outcome = await result;
+
+          assert.calledOnceWithExactly(webex.request, options);
+          assert.equal(outcome.statusCode, 503);
+          assert.strictEqual(outcome.original, resendError);
+        });
+
+        it('keeps the legacy refresh error when a request without the flag receives 403', async () => {
+          const options = {headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'}};
+          const refreshError = new Error('refresh failed');
+          interceptor._refreshDataChannelToken.rejects(refreshError);
+
+          const result = interceptor
+            .onResponseError(options, makeReason(403))
+            .catch((error) => error);
+          await clock.tickAsync(2000);
+
+          assert.strictEqual((await result).original, refreshError);
+          assert.notCalled(webex.request);
         });
       });
 
@@ -155,6 +223,50 @@ describe('plugin-meetings', () => {
           const res = await interceptor.onRequest(options);
 
           expect(res.headers[DATA_CHANNEL_AUTH_HEADER]).to.equal('old-token');
+        });
+
+        it('does not send a recovery registration after preflight token refresh is cancelled', async () => {
+          const controller = new AbortController();
+          const refresh = pendingRefresh();
+          const options = {
+            method: 'POST',
+            uri: 'https://example.com/registrations',
+            headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+            isLlmReassignment: true,
+            signal: controller.signal,
+          };
+          isJwtTokenExpiredStub.returns(true);
+          interceptor._refreshDataChannelToken.returns(refresh.promise);
+
+          const rejection = assert.isRejected(
+            interceptor.onRequest(options),
+            /Data Channel registration cancelled/
+          );
+          await clock.tickAsync(0);
+          assert.calledOnceWithExactly(
+            interceptor._refreshDataChannelToken,
+            options.uri,
+            controller.signal
+          );
+
+          controller.abort();
+          refresh.resolve('new-token');
+
+          await rejection;
+          assert.equal(options.headers[DATA_CHANNEL_AUTH_HEADER], 'old-token');
+        });
+
+        it('leaves transport cancellation to the caller for a POST without the reassignment flag', async () => {
+          const controller = new AbortController();
+          const options = {
+            method: 'POST',
+            headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+            signal: controller.signal,
+          };
+          controller.abort();
+
+          assert.equal(await interceptor.onRequest(options), options);
+          assert.notCalled(interceptor._refreshDataChannelToken);
         });
       });
 
@@ -229,6 +341,38 @@ describe('plugin-meetings', () => {
             /DataChannel token refresh failed: request failed/
           );
         });
+
+        [
+          {description: 'waiting for the retry delay', elapsed: 0},
+          {description: 'refreshing the token', elapsed: 2000},
+        ].forEach(({description, elapsed}) => {
+          it(`cancels the recovery registration retry while ${description}`, async () => {
+            const controller = new AbortController();
+            const refresh = pendingRefresh();
+            const recoveryOptions = {
+              method: 'POST',
+              uri: 'https://example.com/registrations',
+              headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+              isLlmReassignment: true,
+              signal: controller.signal,
+            };
+            interceptor._refreshDataChannelToken.returns(refresh.promise);
+
+            const rejection = assert.isRejected(
+              interceptor.onResponseError(recoveryOptions, makeReason(401)),
+              /Data Channel registration cancelled/
+            );
+            await clock.tickAsync(elapsed);
+            controller.abort();
+            refresh.resolve('new-token');
+            await clock.tickAsync(2000);
+
+            await rejection;
+            assert.callCount(interceptor._refreshDataChannelToken, elapsed ? 1 : 0);
+            assert.notCalled(webex.request);
+            assert.equal(recoveryOptions.headers[DATA_CHANNEL_AUTH_HEADER], 'old-token');
+          });
+        });
       });
 
       describe('refreshDataChannelToken routing (factory dispatcher)', () => {
@@ -290,6 +434,54 @@ describe('plugin-meetings', () => {
           );
           sinon.assert.calledOnceWithExactly(mockChannel.refreshDataChannelToken);
           sinon.assert.calledOnceWithExactly(mockChannel.setDatachannelToken, 'token-from-channel');
+        });
+
+        it('does not store a new token on a channel after a recovery request is cancelled', async () => {
+          const controller = new AbortController();
+          const refresh = pendingRefresh();
+          const mockChannel = {
+            refreshDataChannelToken: sinon.stub().returns(refresh.promise),
+            setDatachannelToken: sinon.stub(),
+          };
+          llmMock.getChannelByDatachannelUrl.returns(mockChannel);
+
+          const rejection = assert.isRejected(
+            dispatcherInterceptor._refreshDataChannelToken(
+              DEFAULT_DATACHANNEL_URL,
+              controller.signal
+            ),
+            /Data Channel registration cancelled/
+          );
+          controller.abort();
+          refresh.resolve({body: {datachannelToken: 'new-token'}});
+
+          await rejection;
+          assert.notCalled(mockChannel.setDatachannelToken);
+        });
+
+        it('keeps the original 403 and does not cache or resend when the refresh body has no token', async () => {
+          const mockChannel = {
+            refreshDataChannelToken: sinon.stub().resolves({body: {}}),
+            setDatachannelToken: sinon.stub(),
+          };
+          llmMock.getChannelByDatachannelUrl.returns(mockChannel);
+          dispatcherInterceptor.webex.request = sinon.stub();
+          const options = {
+            uri: DEFAULT_DATACHANNEL_URL,
+            headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+            isLlmReassignment: true,
+            signal: new AbortController().signal,
+          };
+          const reason = makeReason(403);
+
+          const result = dispatcherInterceptor
+            .onResponseError(options, reason)
+            .catch((error) => error);
+          await clock.tickAsync(2000);
+
+          assert.strictEqual(await result, reason);
+          assert.notCalled(mockChannel.setDatachannelToken);
+          assert.notCalled(dispatcherInterceptor.webex.request);
         });
 
         it('falls back to meeting lookup when no channel matches', async () => {

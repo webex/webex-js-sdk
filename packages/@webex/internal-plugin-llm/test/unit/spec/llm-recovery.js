@@ -1,0 +1,466 @@
+import {assert} from '@webex/test-helper-chai';
+import MockWebex from '@webex/test-helper-mock-webex';
+import {ConnectionError, MercuryPlugin, Socket} from '@webex/internal-plugin-mercury';
+import {config} from '@webex/internal-plugin-llm/src/llm';
+import LLMPlugin from '@webex/internal-plugin-llm/src/llm-plugin';
+import {DATA_CHANNEL_WITH_JWT_TOKEN} from '@webex/internal-plugin-llm/src/constants';
+import sinon from 'sinon';
+
+// The Babel runtime shim captures Date.now when loaded, before Sinon installs its clock.
+jest.mock('@babel/runtime-corejs2/core-js/date/now', () => () => new Date().getTime());
+
+describe('LLM recovery with inherited Mercury', () => {
+  const locusUrl = 'https://locus.example.com/meetings/meeting';
+  const datachannelUrl = 'https://llm.example.com/datachannels/meeting';
+  const freshEndpoint = 'https://llm.example.com/datachannels/updated-meeting';
+  const llmSocketUrl = 'wss://llm.example.com/registrations/assignment-a';
+  const nextSocketUrl = 'wss://llm.example.com/registrations/assignment-b';
+  const originalBinding = 'assignment-a-binding';
+  const updatedBinding = 'reassigned-binding';
+  const shutdownClose = {code: 1001, reason: 'Server shutdown'};
+  const registrationNotFoundClose = {code: 4404, reason: 'Registration not found'};
+  const leaveClose = {code: 3050, reason: 'done (permanent)'};
+  const cooldownMs = 60_000;
+  const settleBackoffMs = 20;
+  let webex;
+  let channel;
+  let request;
+  let clock;
+  let socketOpen;
+  let pendingAuthorization;
+
+  beforeEach(() => {
+    clock = sinon.useFakeTimers();
+    webex = new MockWebex({children: {mercury: MercuryPlugin, llm: LLMPlugin}});
+    webex.config.llm = {
+      ...config.llm,
+      backoffTimeReset: 1,
+      backoffTimeMax: 4,
+      maxRetries: 10,
+    };
+    webex.config.mercury = {...webex.config.llm};
+    webex.internal.feature.getFeature.resolves(false);
+    webex.internal.feature.getFeature
+      .withArgs('developer', DATA_CHANNEL_WITH_JWT_TOKEN)
+      .resolves(true);
+    webex.internal.newMetrics.callDiagnosticMetrics.setMercuryConnectedStatus = sinon.stub();
+    webex.internal.services = {
+      isValidHost: sinon.stub().callsFake((host) => host === 'llm.example.com'),
+    };
+
+    pendingAuthorization = undefined;
+    // Exercise the real connection and retry policy with only the socket and HTTP I/O stubbed.
+    socketOpen = sinon.stub(Socket.prototype, 'open').callsFake(function open(socketUrl) {
+      Object.defineProperty(this, 'url', {value: socketUrl, configurable: true});
+      const result = pendingAuthorization?.promise ?? Promise.resolve();
+
+      pendingAuthorization = undefined;
+
+      return result;
+    });
+    sinon.stub(Socket.prototype, 'close').callsFake(function close(options = leaveClose) {
+      this.emit('close', options);
+
+      return Promise.resolve();
+    });
+  });
+
+  afterEach(async () => {
+    try {
+      await webex.internal.llm.disconnectAllChannels(leaveClose);
+      await webex.internal.mercury.disconnect(leaveClose);
+      await clock.tickAsync(0);
+    } finally {
+      sinon.restore();
+    }
+  });
+
+  function deferredResponse() {
+    let resolve;
+    const promise = new Promise((complete) => {
+      resolve = complete;
+    });
+
+    return {promise, resolve};
+  }
+
+  function assignmentResponse(webSocketUrl = nextSocketUrl, binding = updatedBinding) {
+    return {body: {webSocketUrl, binding}};
+  }
+
+  async function connectLLM(options = {enableFailover: true}) {
+    channel = webex.internal.llm.createChannel(options);
+    request = sinon
+      .stub(channel, 'request')
+      .resolves(assignmentResponse(llmSocketUrl, originalBinding));
+
+    await channel.registerAndConnect(locusUrl, datachannelUrl);
+
+    return channel.getSocket();
+  }
+
+  function rejectSocketOpens(first, count, code = 1006) {
+    for (let index = first; index < first + count; index += 1) {
+      socketOpen.onCall(index).rejects(new ConnectionError({code}));
+    }
+  }
+
+  async function closeAndRetry(closeEvent = shutdownClose) {
+    channel.getSocket().emit('close', closeEvent);
+    await clock.tickAsync(settleBackoffMs);
+  }
+
+  function assertSocketAssignment(expected) {
+    const url = new URL(socketOpen.lastCall.args[0]);
+
+    assert.equal(url.pathname, new URL(expected).pathname);
+    assert.equal(url.searchParams.get('subscriptionAwareSubchannels'), 'transcription');
+  }
+
+  it('recovers an ordinary disconnect on the current assignment with one POST', async () => {
+    const originalSocket = await connectLLM();
+
+    await closeAndRetry();
+
+    assert.calledOnce(request);
+    assert.calledTwice(socketOpen);
+    assert.notStrictEqual(channel.getSocket(), originalSocket);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(llmSocketUrl);
+  });
+
+  it('resets the failure count after authorizing before the threshold', async () => {
+    await connectLLM();
+    rejectSocketOpens(1, 2);
+    rejectSocketOpens(4, 2);
+
+    await closeAndRetry();
+    assert.isTrue(channel.isConnected());
+    await closeAndRetry();
+
+    assert.isTrue(channel.isConnected());
+    assert.callCount(socketOpen, 7);
+    assert.calledOnce(request);
+    assertSocketAssignment(llmSocketUrl);
+  });
+
+  it('counts shutdown replacement failures only after the active socket closes', async () => {
+    const originalSocket = await connectLLM();
+
+    rejectSocketOpens(1, 6);
+    request.onSecondCall().resolves(assignmentResponse());
+
+    await channel._onmessage({data: {type: 'shutdown'}});
+    await clock.tickAsync(3);
+
+    assert.callCount(socketOpen, 4);
+    assert.calledOnce(request);
+    assert.strictEqual(channel.getSocket(), originalSocket);
+
+    originalSocket.emit('close', {code: 4001, reason: 'replaced during shutdown'});
+    await clock.tickAsync(settleBackoffMs);
+
+    assert.callCount(socketOpen, 8);
+    assert.calledTwice(request);
+    assert.isTrue(channel.isConnected());
+    assert.equal(channel.getBinding(), updatedBinding);
+    assertSocketAssignment(nextSocketUrl);
+  });
+
+  [llmSocketUrl, nextSocketUrl].forEach((selectedUrl) => {
+    it(`requests a fresh ${
+      selectedUrl === llmSocketUrl ? 'same' : 'different'
+    } assignment after three failed setups`, async () => {
+      await connectLLM();
+      const online = sinon.spy(() => channel.getBinding());
+      const authorization = deferredResponse();
+
+      channel.on('online', online);
+      channel.setDatachannelToken('current-test-token');
+      pendingAuthorization = authorization;
+      rejectSocketOpens(1, 3);
+      request.onSecondCall().resolves(assignmentResponse(selectedUrl));
+
+      await closeAndRetry();
+
+      assert.calledTwice(request);
+      assert.include(request.secondCall.args[0], {
+        method: 'POST',
+        url: datachannelUrl,
+        isLlmReassignment: true,
+      });
+      assert.deepEqual(request.secondCall.args[0].headers, {
+        'Data-Channel-Auth-Token': 'current-test-token',
+      });
+      assert.callCount(socketOpen, 5);
+      assertSocketAssignment(selectedUrl);
+      assert.equal(channel.getBinding(), originalBinding);
+      assert.notCalled(online);
+
+      authorization.resolve();
+      await clock.tickAsync(0);
+
+      assert.calledOnce(online);
+      assert.equal(online.firstCall.returnValue, updatedBinding);
+      assert.equal(channel.getBinding(), updatedBinding);
+      assert.isTrue(channel.isConnected());
+
+      await closeAndRetry();
+
+      assert.calledTwice(request);
+      assertSocketAssignment(selectedUrl);
+      assert.isTrue(channel.isConnected());
+
+      await channel._onmessage({data: {type: 'shutdown'}});
+      await clock.tickAsync(settleBackoffMs);
+
+      assert.calledTwice(request);
+      assertSocketAssignment(selectedUrl);
+      assert.isTrue(channel.isConnected());
+    });
+  });
+
+  it('waits for cooldown before looking up again when a returned assignment fails setup', async () => {
+    await connectLLM();
+    let lookupStarted;
+
+    rejectSocketOpens(1, 4);
+    request.onSecondCall().callsFake(async () => {
+      lookupStarted = Date.now();
+
+      return assignmentResponse(llmSocketUrl);
+    });
+    request.onThirdCall().resolves(assignmentResponse());
+
+    await closeAndRetry();
+    assert.calledTwice(request);
+    assert.callCount(socketOpen, 5);
+    assertSocketAssignment(llmSocketUrl);
+    assert.equal(channel.getBinding(), originalBinding);
+
+    await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+    assert.calledTwice(request);
+    assert.callCount(socketOpen, 5);
+
+    await clock.tickAsync(settleBackoffMs);
+    assert.calledThrice(request);
+    assert.callCount(socketOpen, 6);
+    assertSocketAssignment(nextSocketUrl);
+    assert.equal(channel.getBinding(), updatedBinding);
+    assert.isTrue(channel.isConnected());
+  });
+
+  ['established close', 'setup failure'].forEach((trigger) => {
+    it(`requests a fresh assignment on the first 4404 ${trigger}`, async () => {
+      await connectLLM();
+      request.onSecondCall().resolves(assignmentResponse());
+      if (trigger === 'setup failure') rejectSocketOpens(1, 1, registrationNotFoundClose.code);
+
+      await closeAndRetry(
+        trigger === 'established close' ? registrationNotFoundClose : shutdownClose
+      );
+
+      assert.calledTwice(request);
+      assert.callCount(socketOpen, trigger === 'established close' ? 2 : 3);
+      assert.isTrue(channel.isConnected());
+      assert.equal(channel.getBinding(), updatedBinding);
+      assertSocketAssignment(nextSocketUrl);
+    });
+  });
+
+  it('pauses the assignment lookup while the browser reports offline', async () => {
+    await connectLLM();
+    const browser = new EventTarget();
+
+    browser.navigator = {onLine: false};
+    request.onSecondCall().resolves(assignmentResponse());
+    global.window = browser;
+
+    try {
+      await closeAndRetry(registrationNotFoundClose);
+      await clock.tickAsync(cooldownMs * 2);
+      assert.calledOnce(request);
+      assert.calledOnce(socketOpen);
+
+      browser.navigator.onLine = true;
+      browser.dispatchEvent(new Event('online'));
+      await clock.tickAsync(settleBackoffMs);
+
+      assert.calledTwice(request);
+      assert.calledTwice(socketOpen);
+      assertSocketAssignment(nextSocketUrl);
+      assert.isTrue(channel.isConnected());
+    } finally {
+      try {
+        await channel.disconnect(leaveClose);
+      } finally {
+        delete global.window;
+      }
+    }
+  });
+
+  [
+    {statusCode: 429, retryAfter: '90', firstRetryMs: 90_000},
+    {statusCode: 503, retryAfter: '10', firstRetryMs: cooldownMs},
+  ].forEach(({statusCode, retryAfter, firstRetryMs}) => {
+    it(`honors Retry-After and the one-minute cooldown after assignment HTTP ${statusCode}`, async () => {
+      await connectLLM();
+      let lookupStarted;
+
+      request.onSecondCall().callsFake(async () => {
+        lookupStarted = Date.now();
+        throw Object.assign(new Error('Test assignment retry'), {
+          statusCode,
+          headers: {'Retry-After': retryAfter},
+        });
+      });
+      request.onThirdCall().resolves(assignmentResponse());
+
+      await closeAndRetry(registrationNotFoundClose);
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+
+      await clock.tickAsync(lookupStarted + firstRetryMs - Date.now() - 1);
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+
+      await clock.tickAsync(settleBackoffMs);
+      assert.calledThrice(request);
+      assert.calledTwice(socketOpen);
+      assert.isTrue(channel.isConnected());
+      assertSocketAssignment(nextSocketUrl);
+    });
+  });
+
+  it('retries a stalled Data Channel POST after its HTTP timeout and the cooldown', async () => {
+    await connectLLM();
+    const transportTimedOut = sinon.spy();
+    const preparationMs = 15_000;
+    let lookupStarted;
+
+    request.onSecondCall().callsFake(({timeout}) => {
+      lookupStarted = Date.now();
+
+      // Model a browser POST dispatched after asynchronous request interceptors.
+      return new Promise((resolve, reject) => {
+        if (timeout > 0) {
+          setTimeout(() => {
+            transportTimedOut();
+            reject(Object.assign(new Error('XMLHttpRequest timeout'), {statusCode: 0}));
+          }, preparationMs + timeout);
+        }
+      });
+    });
+    request.onThirdCall().resolves(assignmentResponse());
+
+    await closeAndRetry(registrationNotFoundClose);
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+    assert.notProperty(request.firstCall.args[0], 'timeout');
+    const {signal, timeout} = request.secondCall.args[0];
+
+    assert.isAbove(timeout, settleBackoffMs);
+    assert.isBelow(preparationMs + timeout, cooldownMs);
+    await clock.tickAsync(lookupStarted + preparationMs + timeout - Date.now() - 1);
+    // Mercury has timed out URL selection, while the browser POST is still in flight.
+    assert.isTrue(signal.aborted);
+    assert.notCalled(transportTimedOut);
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+
+    await clock.tickAsync(1);
+    assert.calledOnce(transportTimedOut);
+    await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+
+    await clock.tickAsync(settleBackoffMs);
+    assert.calledThrice(request);
+    assert.calledTwice(socketOpen);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(nextSocketUrl);
+  });
+
+  [403, 404, 410].forEach((statusCode) => {
+    it(`waits for a fresh Data Channel endpoint after assignment HTTP ${statusCode}`, async () => {
+      await connectLLM();
+      request
+        .onSecondCall()
+        .rejects(Object.assign(new Error('Test endpoint failure'), {statusCode}));
+      request.onThirdCall().resolves(assignmentResponse());
+
+      await closeAndRetry(registrationNotFoundClose);
+      await clock.tickAsync(cooldownMs * 2);
+
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+      assert.isFalse(channel.isConnected());
+      assert.isTrue(channel.isConnecting());
+
+      await channel.registerAndConnect(locusUrl, freshEndpoint);
+
+      assert.calledThrice(request);
+      assert.include(request.thirdCall.args[0], {method: 'POST', url: freshEndpoint});
+      assert.isTrue(channel.isConnected());
+      assertSocketAssignment(nextSocketUrl);
+    });
+  });
+
+  it('aborts an in-flight lookup on leave and ignores its late response', async () => {
+    await connectLLM();
+    const delayed = deferredResponse();
+    const online = sinon.spy();
+
+    request.onSecondCall().returns(delayed.promise);
+    channel.on('online', online);
+
+    await closeAndRetry(registrationNotFoundClose);
+    const {signal} = request.secondCall.args[0];
+
+    await channel.disconnect(leaveClose);
+    assert.isTrue(signal.aborted);
+    delayed.resolve(assignmentResponse());
+    await clock.tickAsync(cooldownMs * 2);
+
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+    assert.notCalled(online);
+    assert.isUndefined(channel.getBinding());
+    assert.isFalse(channel.isConnected());
+  });
+
+  it('does not publish a replacement binding when authorization completes after leave', async () => {
+    await connectLLM();
+    const authorization = deferredResponse();
+    const online = sinon.spy();
+
+    pendingAuthorization = authorization;
+    request.onSecondCall().resolves(assignmentResponse());
+    channel.on('online', online);
+
+    await closeAndRetry(registrationNotFoundClose);
+    assert.calledTwice(socketOpen);
+    assert.equal(channel.getBinding(), originalBinding);
+
+    await channel.disconnect(leaveClose);
+    authorization.resolve();
+    await clock.tickAsync(0);
+
+    assert.notCalled(online);
+    assert.isUndefined(channel.getBinding());
+    assert.isFalse(channel.isConnected());
+  });
+
+  it('keeps default practice channels on their initial assignment after three failed setups', async () => {
+    await connectLLM({});
+    rejectSocketOpens(1, 3);
+
+    await closeAndRetry();
+
+    assert.calledOnce(request);
+    assert.callCount(socketOpen, 5);
+    assert.equal(channel.getBinding(), originalBinding);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(llmSocketUrl);
+  });
+});

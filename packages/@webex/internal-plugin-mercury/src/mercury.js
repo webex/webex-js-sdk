@@ -46,7 +46,7 @@ function parseHookUrl(value) {
   return destination;
 }
 
-function awaitHookUrl(selection, controller) {
+function awaitHookSelection(selection, controller, timeoutMs) {
   const {signal} = controller;
   let onAbort;
   let timeout;
@@ -58,10 +58,12 @@ function awaitHookUrl(selection, controller) {
       return;
     }
     signal.addEventListener('abort', onAbort, {once: true});
-    timeout = setTimeout(() => {
-      reject(new Error('Mercury URL selection timed out'));
-      controller.abort();
-    }, URL_SELECTION_TIMEOUT);
+    if (timeoutMs !== undefined) {
+      timeout = setTimeout(() => {
+        reject(new Error('Mercury URL selection timed out'));
+        controller.abort();
+      }, timeoutMs);
+    }
   });
   const selectedUrl = Promise.resolve(selection).catch(() => {
     throw new Error('Mercury URL selection failed');
@@ -70,6 +72,18 @@ function awaitHookUrl(selection, controller) {
   return Promise.race([selectedUrl, interruption]).finally(() => {
     clearTimeout(timeout);
     signal.removeEventListener('abort', onAbort);
+  });
+}
+
+function awaitDeferredHookUrl({ready, resolveUrl}, controller) {
+  return awaitHookSelection(ready, controller).then(() => {
+    if (controller.signal.aborted) throw new Error('Mercury URL selection aborted');
+
+    try {
+      return awaitHookSelection(resolveUrl(), controller, URL_SELECTION_TIMEOUT);
+    } catch {
+      throw new ConnectionUrlHookError('Mercury URL hook threw during URL selection');
+    }
   });
 }
 
@@ -480,9 +494,17 @@ const Mercury = WebexPlugin.extend({
     try {
       const selection = this._resolveConnectionAttemptUrl(context);
 
-      return typeof selection?.then === 'function'
-        ? awaitHookUrl(selection, controller)
-        : selection;
+      if (typeof selection?.then === 'function') {
+        return awaitHookSelection(selection, controller, URL_SELECTION_TIMEOUT);
+      }
+      if (
+        typeof selection?.ready?.then === 'function' &&
+        typeof selection.resolveUrl === 'function'
+      ) {
+        return awaitDeferredHookUrl(selection, controller);
+      }
+
+      return selection;
     } catch {
       throw new ConnectionUrlHookError('Mercury URL hook threw during URL selection');
     }

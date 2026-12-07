@@ -533,11 +533,17 @@ sequenceDiagram
   alt not joined, or url or datachannelUrl empty
     M-->>M: undefined, wait for MEETING_INFO_UPDATED
   else
-    M->>LLM: createChannel, setRefreshHandler, registerAndConnect(url, datachannelUrl, token)
+    M->>LLM: createChannel({enableFailover: true}), setRefreshHandler, registerAndConnect(url, datachannelUrl, token)
     M->>M: sync LLM hash-tree datasets, add relay and Locus listeners, register annotation and breakouts
     M->>V: switchLLMChannel, then startTranscriptionIfNeeded (not awaited)
   end
 ```
+
+The main meeting channel enables failover. It keeps the same channel object and restores active
+transcription subscriptions and LLM-backed datasets through the existing `online` handler when a
+replacement socket authorizes. Its refresh handler fetches the main meeting's token even while the
+webinar practice channel is active. The practice channel uses its existing registration and
+connection behavior.
 
 ## Class and component relationships
 
