@@ -416,6 +416,11 @@ class Metrics extends WebexPlugin {
     this.privacyAndSecurityPermissionEnricher.setPermission(permission);
   }
 
+  /** Enables protected meeting IP reporting for the current user. */
+  public setClientKeyInfoEnabled(enabled: boolean): void {
+    this.callDiagnosticMetrics.setClientKeyInfoEnabled(enabled);
+  }
+
   /**
    * Resolves event options to the call identity used by Call Diagnostic where possible.
    * @param options client event options

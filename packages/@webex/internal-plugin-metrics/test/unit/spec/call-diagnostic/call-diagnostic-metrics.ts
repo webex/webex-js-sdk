@@ -3432,6 +3432,133 @@ describe('internal-plugin-metrics', () => {
     });
 
     describe('#submitMQE', () => {
+      describe('protected meeting key-information', () => {
+        const localIP = '192.168.1.23';
+        const gatewayIP = '203.0.113.27';
+        const conferenceId = '1234';
+        let getLocalIpAddress: sinon.SinonStub;
+
+        const submit = () =>
+          cd.submitMQE({
+            name: 'client.mediaquality.event',
+            payload: {intervals: []},
+            options: {meetingId: fakeMeeting.id, webexConferenceIdStr: conferenceId},
+          });
+
+        beforeEach(() => {
+          getLocalIpAddress = sinon.stub().returns(localIP);
+          const meeting = {statsAnalyzer: {getLocalIpAddress}};
+          webex.meetings.meetingCollection.get = sinon.stub().returns(meeting);
+          webex.meetings.geoHintInfo.clientAddress = gatewayIP;
+          webex.logger.warn = sinon.stub();
+          sinon.stub(cd, 'submitToCallDiagnostics').resolves({});
+        });
+
+        it('keeps the regular metrics masked while sending full IPs through the protected route', () => {
+          cd.setClientKeyInfoEnabled(true);
+          submit();
+          submit();
+
+          assert.calledTwice(cd.submitToCallDiagnostics as sinon.SinonStub);
+          const regularEvent = (cd.submitToCallDiagnostics as sinon.SinonStub).firstCall.args[0];
+          assert.include(regularEvent.origin.clientInfo, {
+            localNetworkPrefix: '192.168.1.16',
+            publicNetworkPrefix: '203.0.113.16',
+          });
+          assert.notProperty(regularEvent.origin.clientInfo, 'localIP');
+          assert.notProperty(regularEvent.origin.clientInfo, 'gatewayIP');
+          assert.calledOnce(webex.request);
+          const request = webex.request.firstCall.args[0];
+          assert.include(request, {
+            method: 'POST',
+            service: 'unifiedTelemetry',
+            resource: 'metric/v1',
+          });
+          assert.deepEqual(request.headers, {
+            appId: 'FFB51ED5-4319-4C55-8303-B1F2FCCDE231',
+            Ver: '2.0',
+          });
+          const [metric] = request.body.telemetrics;
+          assert.include(metric, {
+            t: 'meetingclientKeyData',
+            ts: now.toISOString(),
+            tid: 'my-fake-id',
+            cid: fakeMeeting.correlationId,
+          });
+          assert.equal(metric.v.event.name, 'client.meeting.key-information');
+          assert.deepEqual(metric.v.event.identifiers, regularEvent.event.identifiers);
+          assert.include(metric.v.origin.clientInfo, {localIP, gatewayIP});
+          assert.notProperty(metric.v.origin.clientInfo, 'localNetworkPrefix');
+          assert.notProperty(metric.v.origin.clientInfo, 'publicNetworkPrefix');
+        });
+
+        it('keeps the protected route disabled by default and after opt-out', () => {
+          submit();
+          assert.notCalled(webex.request);
+
+          cd.setClientKeyInfoEnabled(true);
+          cd.setClientKeyInfoEnabled(false);
+          submit();
+          assert.notCalled(webex.request);
+        });
+
+        it('requires an authenticated user and a conference identifier', () => {
+          cd.setClientKeyInfoEnabled(true);
+          webex.credentials.isUnverifiedGuest = true;
+          submit();
+          assert.notCalled(webex.request);
+
+          webex.credentials.isUnverifiedGuest = false;
+          cd.submitMQE({
+            name: 'client.mediaquality.event',
+            payload: {intervals: []},
+            options: {meetingId: fakeMeeting.id},
+          });
+          assert.notCalled(webex.request);
+        });
+
+        it('omits hostnames and sends again when the other address becomes available', () => {
+          cd.setClientKeyInfoEnabled(true);
+          webex.meetings.geoHintInfo.clientAddress = '999.0.0.1';
+          getLocalIpAddress.returns('candidate.local');
+          submit();
+          assert.notCalled(webex.request);
+
+          const ipv6Gateway = '2001:db8::1234';
+          webex.meetings.geoHintInfo.clientAddress = ipv6Gateway;
+          submit();
+          assert.calledOnce(webex.request);
+          const clientInfo =
+            webex.request.firstCall.args[0].body.telemetrics[0].v.origin.clientInfo;
+          assert.equal(clientInfo.gatewayIP, ipv6Gateway);
+          assert.notProperty(clientInfo, 'localIP');
+
+          getLocalIpAddress.returns(localIP);
+          submit();
+          submit();
+          assert.calledTwice(webex.request);
+          assert.include(webex.request.secondCall.args[0].body.telemetrics[0].v.origin.clientInfo, {
+            localIP,
+            gatewayIP: ipv6Gateway,
+          });
+        });
+
+        it('can retry after a failed submission without logging the addresses', async () => {
+          cd.setClientKeyInfoEnabled(true);
+          webex.request.onFirstCall().rejects(new Error(localIP));
+          submit();
+          await Promise.resolve();
+          assert.calledOnceWithExactly(
+            webex.logger.warn,
+            sinon.match.string,
+            'Meeting key-information submission failed'
+          );
+
+          submit();
+          assert.calledTwice(webex.request);
+        });
+      });
+
       it('submits the event correctly', () => {
         const prepareDiagnosticEventSpy = sinon.spy(cd, 'prepareDiagnosticEvent');
         const submitToCallDiagnosticsSpy = sinon.spy(cd, 'submitToCallDiagnostics');
