@@ -4,6 +4,7 @@ import {union, forEach, isString} from 'lodash';
 import WebexPlugin from '../webex-plugin';
 
 import METRICS from '../metrics';
+import {clientMetricsContext, reportClientMetric} from '../client-metrics-context';
 import {
   clearCatalogAuthFailure,
   getCatalogAuthFailure,
@@ -867,8 +868,9 @@ const Services = WebexPlugin.extend({
    * @param {WaitForServicePTO} - The parameter transfer object.
    * @returns {Promise<string>} - Resolves to the priority host of a service.
    */
-  waitForService({name, timeout = 5, url}) {
+  waitForService({name, timeout = 5, url, $skipClientMetrics}) {
     const {services} = this.webex.config;
+    const context = clientMetricsContext(this.webex, {name, url, $skipClientMetrics});
 
     // Save memory by grabbing the catalog after there isn't a priortyURL
     const catalog = this._getCatalog();
@@ -893,9 +895,14 @@ const Services = WebexPlugin.extend({
         return Promise.resolve(url);
       }
 
-      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
-        fields: {service_name: name},
-      });
+      reportClientMetric(
+        this.webex,
+        METRICS.JS_SDK_SERVICE_NOT_FOUND,
+        {
+          fields: {service_name: name},
+        },
+        context
+      );
 
       return Promise.reject(
         this._serviceLookupError(`services: service '${name}' was not found in any of the catalogs`)
@@ -918,9 +925,14 @@ const Services = WebexPlugin.extend({
           .catch(() => undefined);
 
       Promise.all(groupsToCheck.map((group) => checkCatalog(group))).then(() => {
-        this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
-          fields: {service_name: name},
-        });
+        reportClientMetric(
+          this.webex,
+          METRICS.JS_SDK_SERVICE_NOT_FOUND,
+          {
+            fields: {service_name: name},
+          },
+          context
+        );
         reject(this._serviceLookupError(`services: service '${name}' was not found after waiting`));
       });
     });
