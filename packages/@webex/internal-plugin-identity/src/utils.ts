@@ -4,7 +4,7 @@
 
 import * as pkijs from 'pkijs';
 import * as asn1js from 'asn1js';
-import {fromByteArray} from 'base64-js';
+import {fromByteArray, toByteArray} from 'base64-js';
 
 import {
   CSR_SIGNATURE_HASH_ALGORITHM,
@@ -131,18 +131,9 @@ export async function generateCsr(contactId: string): Promise<CertSigningRequest
  * @returns {Uint8Array}
  */
 export function pemToUint8Array(pem: string): Uint8Array {
-  const contents = pem
-    .split('\n')
-    .filter((line) => !line.includes('-----BEGIN') && !line.includes('-----END'))
-    .join('');
-  const binary = atob(contents);
-  const bytes = new Uint8Array(binary.length);
+  const contents = pem.replace(/-----(BEGIN|END) CERTIFICATE-----/g, '').replace(/\s+/g, '');
 
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-
-  return bytes;
+  return toByteArray(contents);
 }
 
 /**

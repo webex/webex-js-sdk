@@ -455,6 +455,12 @@ describe('identity utils', () => {
 
       assert.deepEqual(Array.from(pemToUint8Array(pem)), [65, 66, 67]);
     });
+
+    it('ignores tabs and spaces surrounding base64 lines', () => {
+      const pem = '-----BEGIN CERTIFICATE-----\n QUJD \t\n-----END CERTIFICATE-----';
+
+      assert.deepEqual(Array.from(pemToUint8Array(pem)), [65, 66, 67]);
+    });
   });
 
   describe('pemToUint8Arrays', () => {
