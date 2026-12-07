@@ -7,6 +7,7 @@ import * as asn1js from 'asn1js';
 import {fromByteArray, toByteArray} from 'base64-js';
 import * as pkijs from 'pkijs';
 import {assert} from '@webex/test-helper-chai';
+import sinon from 'sinon';
 
 import {
   generateCsr,
@@ -358,6 +359,21 @@ describe('identity utils', () => {
 
       assert.isTrue(isCertificateValid(validBeyondThreshold.certificateDer, ONE_DAY_MS));
       assert.isFalse(isCertificateValid(expiresWithinThreshold.certificateDer, ONE_DAY_MS));
+    });
+
+    it('names the certificate in the warning logged for an invalid certificate', async () => {
+      const logger = {info: sinon.spy(), warn: sinon.spy()};
+      const {certificateDer} = await makeCertificate({
+        notAfter: new Date(NOW.getTime() - ONE_HOUR_MS),
+      });
+
+      assert.isFalse(
+        isCertificateValid(certificateDer, 0, NOW.getTime(), logger, 'certChain[1] (intermediate)')
+      );
+      assert.calledOnceWithMatch(
+        logger.warn,
+        /^identity: isCertificateValid: certChain\[1\] \(intermediate\): valid=false, /
+      );
     });
 
     it('returns false for bytes that are not valid BER', () => {

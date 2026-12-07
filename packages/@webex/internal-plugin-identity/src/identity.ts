@@ -20,6 +20,7 @@ import type {
 } from './types';
 import {
   CERTIFICATE_RENEWAL_WINDOW_MS,
+  CertificateLogger,
   generateCsr,
   isCertificateValid,
   parseIdentityCredentials,
@@ -28,6 +29,33 @@ import {
   verifyIdentityCertificateChain,
   verifyIdentityCredentials,
 } from './utils';
+
+/**
+ * Returns whether every certificate in the chain is currently valid. Only the leaf must remain
+ * valid for `leafMinimumRemainingValidityMs`; an expired intermediate invalidates the whole chain.
+ * @param {Uint8Array[]} certChain - leaf first
+ * @param {{info: Function, warn: Function}} logger - logs which certificate in the chain is invalid
+ * @param {number} [leafMinimumRemainingValidityMs]
+ * @returns {boolean}
+ */
+function isCertChainValid(
+  certChain: Uint8Array[],
+  logger: CertificateLogger | undefined,
+  leafMinimumRemainingValidityMs = 0
+): boolean {
+  return (
+    certChain.length > 0 &&
+    certChain.every((certificate, index) =>
+      isCertificateValid(
+        certificate,
+        index === 0 ? leafMinimumRemainingValidityMs : 0,
+        Date.now(),
+        logger,
+        `certChain[${index}]${index === 0 ? ' (leaf)' : ' (intermediate)'}`
+      )
+    )
+  );
+}
 
 class Identity extends WebexPlugin {
   namespace = 'Identity';
@@ -293,22 +321,20 @@ class Identity extends WebexPlugin {
     );
 
     return cachedCredentials.then((credentials) => {
-      const leafCertificate = credentials.certChain[0];
+      const isReusable = isCertChainValid(
+        credentials.certChain,
+        this.logger,
+        cache === this.userIdentityCredentials ? 0 : CERTIFICATE_RENEWAL_WINDOW_MS
+      );
 
-      const shouldRenew =
-        leafCertificate &&
-        (cache === this.userIdentityCredentials
-          ? !isCertificateValid(leafCertificate)
-          : !isCertificateValid(leafCertificate, CERTIFICATE_RENEWAL_WINDOW_MS));
-
-      if (leafCertificate && !shouldRenew) {
+      if (isReusable) {
         this.logger.info(`identity: ${source}: getCredentials: returning cached credentials`);
 
         return credentials;
       }
 
       this.logger.info(
-        `identity: ${source}: getCredentials: cached certificate expires within ${CERTIFICATE_RENEWAL_WINDOW_MS}ms for contactId=${contactId}, requesting new credentials`
+        `identity: ${source}: getCredentials: cached certificate chain is expired or its leaf expires within ${CERTIFICATE_RENEWAL_WINDOW_MS}ms for contactId=${contactId}, requesting new credentials`
       );
 
       return this.cacheCredentials(contactId, cache, requestCredentials, cachedCredentials);
@@ -341,9 +367,7 @@ class Identity extends WebexPlugin {
       }
 
       return cachedCredentials.then((previousCredentials) => {
-        const previousCertificate = previousCredentials.certChain[0];
-
-        if (previousCertificate && isCertificateValid(previousCertificate)) {
+        if (isCertChainValid(previousCredentials.certChain, this.logger)) {
           this.logger.warn(
             `identity: ${
               cache === this.userIdentityCredentials ? 'custom' : 'webex'

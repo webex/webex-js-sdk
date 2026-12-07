@@ -23,6 +23,7 @@ const INTERMEDIATE_PEM = '-----BEGIN CERTIFICATE-----\nREVG\n-----END CERTIFICAT
 
 const WEBEX_LEAF_BYTE = 65;
 const CUSTOM_LEAF_BYTE = 71;
+const INTERMEDIATE_BYTE = 68;
 const LEAF_SOURCES = {65: 'webex', 74: 'new webex', 71: 'custom', 77: 'new custom'};
 
 const WEBEX_CHAIN_PEM = `${WEBEX_LEAF_PEM}\n${INTERMEDIATE_PEM}`;
@@ -105,6 +106,15 @@ describe('plugin-identity', () => {
       identityUtils.isCertificateValid.callsFake(
         (certificate, minimumRemainingValidityMs = 0) =>
           certificate[0] !== leafByte || (!alreadyExpired && minimumRemainingValidityMs === 0)
+      );
+    }
+
+    /** Makes the intermediate expire, or expire within the renewal window. Leaves stay valid. */
+    function makeIntermediateExpire({withinRenewalWindowOnly = false} = {}) {
+      identityUtils.isCertificateValid.callsFake(
+        (certificate, minimumRemainingValidityMs = 0) =>
+          certificate[0] !== INTERMEDIATE_BYTE ||
+          (withinRenewalWindowOnly && minimumRemainingValidityMs === 0)
       );
     }
 
@@ -370,6 +380,35 @@ describe('plugin-identity', () => {
         );
       });
 
+      it('renews credentials whose intermediate has expired although the leaf is still valid', async () => {
+        const [first] = await identity.getCredentials('user-1');
+
+        makeIntermediateExpire();
+        const [renewed] = await identity.getCredentials('user-1');
+
+        assert.deepEqual(sourcesOf([first, renewed]), ['webex', 'new webex']);
+        assert.calledTwice(webexRequest);
+      });
+
+      it('does not apply the renewal window to the intermediate', async () => {
+        const [first] = await identity.getCredentials('user-1');
+
+        makeIntermediateExpire({withinRenewalWindowOnly: true});
+        const [cached] = await identity.getCredentials('user-1');
+
+        assert.strictEqual(cached, first);
+        assert.calledOnce(webexRequest);
+      });
+
+      it('does not return cached credentials with an expired intermediate when renewal fails', async () => {
+        await identity.getCredentials('user-1');
+
+        makeIntermediateExpire();
+        webexRequest.onSecondCall().rejects(new Error('Webex CA down'));
+
+        await assert.isRejected(identity.getCredentials('user-1'), /^Webex CA down$/);
+      });
+
       it('rejects when renewal fails and the cached credentials are no longer valid', async () => {
         await identity.getCredentials('user-1');
 
@@ -495,6 +534,23 @@ describe('plugin-identity', () => {
 
         assert.strictEqual(cached, first);
         assert.calledOnce(provider.issueCertificate);
+      });
+
+      it('issues new custom credentials once the intermediate of the cached chain has expired', async () => {
+        const provider = setUpCustomProvider();
+
+        provider.issueCertificate
+          .onSecondCall()
+          .resolves({certificateChainPem: NEW_CUSTOM_CHAIN_PEM});
+        await identity.getCredentials('user-1');
+
+        makeIntermediateExpire();
+
+        assert.deepEqual(sourcesOf(await identity.getCredentials('user-1')), [
+          'new custom',
+          'webex',
+        ]);
+        assert.calledTwice(provider.issueCertificate);
       });
 
       it('issues new custom credentials once the cached custom certificate has expired', async () => {

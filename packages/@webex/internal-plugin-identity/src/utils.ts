@@ -28,7 +28,7 @@ export const CERTIFICATE_RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const CERTIFICATE_PEM_BLOCK_REGEX = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
-type CertificateLogger = {
+export type CertificateLogger = {
   info: (...args: unknown[]) => void;
   warn: (...args: unknown[]) => void;
 };
@@ -40,19 +40,21 @@ type CertificateLogger = {
  * @param {number} [minimumRemainingValidityMs]
  * @param {number} [now]
  * @param {CertificateLogger} [logger]
+ * @param {string} [label] - names the certificate in log messages, e.g. its position in a chain
  * @returns {boolean}
  */
 export function isCertificateValid(
   certificateDer: Uint8Array,
   minimumRemainingValidityMs = 0,
   now = Date.now(),
-  logger: CertificateLogger | undefined = undefined
+  logger: CertificateLogger | undefined = undefined,
+  label = 'certificate'
 ): boolean {
   try {
     const {offset, result} = asn1js.fromBER(certificateDer);
 
     if (offset === -1) {
-      logger?.warn('identity: isCertificateValid: failed to parse certificate DER (BER offset -1)');
+      logger?.warn(`identity: isCertificateValid: failed to parse ${label} DER (BER offset -1)`);
 
       return false;
     }
@@ -81,12 +83,12 @@ export function isCertificateValid(
     ].join(', ');
 
     if (!isValid) {
-      logger?.warn(`identity: isCertificateValid: ${details}`);
+      logger?.warn(`identity: isCertificateValid: ${label}: ${details}`);
     }
 
     return isValid;
   } catch (error) {
-    logger?.warn(`identity: isCertificateValid: failed to parse certificate: ${error}`);
+    logger?.warn(`identity: isCertificateValid: failed to parse ${label}: ${error}`);
 
     return false;
   }
