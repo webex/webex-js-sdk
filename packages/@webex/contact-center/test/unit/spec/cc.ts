@@ -448,6 +448,7 @@ describe('webex.cc', () => {
         reload: jest.fn(),
         stateChange: jest.fn(),
         buddyAgents: jest.fn(),
+        stateChangeV2: jest.fn(),
       },
       config: {
         getAgentConfig: jest.fn(),
@@ -1967,6 +1968,9 @@ describe('webex.cc', () => {
 
       webex.cc.agentConfig = {
         agentId: 'agentId',
+        currentTeamId: 'previous-team',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
         webRtcEnabled: true,
         loginVoiceOptions: ['BROWSER', 'EXTENSION', 'AGENT_DN'],
       };
@@ -1974,7 +1978,9 @@ describe('webex.cc', () => {
       const registerWebCallingLineSpy = jest.spyOn(
         webex.cc.webCallingService,
         'registerWebCallingLine'
-      );
+      ).mockImplementation(async () => {
+        expect(webex.cc.agentConfig.currentTeamId).toBe('previous-team');
+      });
 
       const mockData = {
         data: {
@@ -2047,6 +2053,11 @@ describe('webex.cc', () => {
       ]);
       expect(result).toEqual(responseMock);
       expect(webex.cc.agentConfig.deviceType).toBe(LoginOption.BROWSER);
+      expect(webex.cc.agentConfig).toMatchObject({
+        currentTeamId: 'teamId',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
+      });
 
       const onSpy = jest.spyOn(mockTaskManager, 'on');
       const emitSpy = jest.spyOn(webex.cc, 'trigger');
@@ -4358,7 +4369,33 @@ describe('webex.cc', () => {
     it('should set up connectionLost and message event listener', () => {
       webex.cc.setupEventListeners();
 
-      expect(connectionServiceOnSpy).toHaveBeenCalledWith('connectionLost', expect.any(Function));
+      expect(connectionServiceOnSpy).toHaveBeenCalledWith(
+        'connectionLost',
+        webex.cc['handleConnectionLost']
+      );
+    });
+  });
+
+  describe('connectionLost listener', () => {
+    it.each([
+      {title: 'connection loss', isConnectionLost: true, allowRelogin: true, reloads: 0},
+      {title: 'reconnected socket', isSocketReconnected: true, allowRelogin: true, reloads: 1},
+      {title: 'disabled relogin', isSocketReconnected: true, allowRelogin: false, reloads: 0},
+      {title: 'missing config', isSocketReconnected: true, allowRelogin: undefined, reloads: 0},
+      {title: 'ordinary keepalive', allowRelogin: true, reloads: 0},
+    ])('handles $title', async ({isConnectionLost, isSocketReconnected, allowRelogin, reloads}) => {
+      webex.cc.$config = allowRelogin === undefined
+        ? undefined
+        : {...webex.cc.$config, allowAutomatedRelogin: allowRelogin};
+      const relogin = jest.spyOn(webex.cc as any, 'silentRelogin').mockResolvedValue(undefined);
+      webex.cc.setupEventListeners();
+      const [, listener] = webex.cc.services.connectionService.on.mock.calls.find(
+        ([event]) => event === 'connectionLost'
+      );
+
+      await listener({isConnectionLost, isSocketReconnected});
+
+      expect(relogin).toHaveBeenCalledTimes(reloads);
     });
   });
 
@@ -6237,6 +6274,476 @@ describe('webex.cc', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe('V2 granular agent state', () => {
+    const AGENT_ID = 'agent-v2';
+    const SESSION_ID = 'session-v2';
+    const channelDetail = (agentState: string, extra = {}) => ({
+      agentState,
+      auxCodeId: agentState === 'Idle' ? 'idle-1' : '',
+      pendingIdle: false,
+      availableChannelCount: agentState === 'Idle' ? 0 : 1,
+      totalChannelCount: 1,
+      lastIdleCodeChangeTimestamp: 1795607685916,
+      stateChangeReason: '',
+      stateChangeTimestamp: 1795607774776,
+      ...extra,
+    });
+    // Shaped like the captured backend notifications: one per channel, all channels of one
+    // request share data.trackingId, and each notification has its own envelope trackingId.
+    const channelNotification = (
+      channelType: string,
+      agentState: string,
+      trackingId: string,
+      overrides: Record<string, unknown> = {}
+    ) => ({
+      type: 'AgentChannelStateChange',
+      orgId: 'org-v2',
+      trackingId: `notifs_${channelType}_${trackingId}`,
+      data: {
+        type: 'AgentChannelStateChanged',
+        eventType: 'AgentDesktopMessage',
+        agentId: AGENT_ID,
+        agentSessionId: SESSION_ID,
+        orgId: 'org-v2',
+        channelType,
+        agentChannelStateDetail: channelDetail(agentState),
+        status: 'LoggedIn',
+        subStatus: agentState,
+        changedBy: 'SELF',
+        changedById: AGENT_ID,
+        changedByName: 'Agent',
+        isClientInitiated: true,
+        trackingId,
+        ...overrides,
+      },
+    });
+    const LOGIN_CHANNELS = {telephony: ['t1'], chat: ['c1', 'c2'], email: [], social: []};
+    let emitSpy: jest.SpyInstance;
+    let stateChangeV2: jest.Mock;
+    const send = (message: object) => webex.cc['handleWebsocketMessage'](JSON.stringify(message));
+    const sendLogin = (channelsMap = LOGIN_CHANNELS) =>
+      send({
+        type: CC_EVENTS.AGENT_STATION_LOGIN,
+        trackingId: 'notifs_login',
+        data: {
+          type: CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS,
+          agentId: AGENT_ID,
+          agentSessionId: SESSION_ID,
+          subStatus: 'Idle',
+          auxCodeId: 'idle-1',
+          channelsMap,
+        },
+      });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const emitted = (event: string) =>
+      emitSpy.mock.calls.filter(([name]) => name === event).map(([, payload]) => payload);
+
+    beforeEach(() => {
+      webex.cc.agentConfig = {agentId: AGENT_ID, teams: [], manageChannelAvailability: true} as unknown as Profile;
+      emitSpy = jest.spyOn(webex.cc, 'emit');
+      stateChangeV2 = webex.cc.services.agent.stateChangeV2 as jest.Mock;
+      // AQM resolves stateChangeV2 with the first channel notification envelope.
+      stateChangeV2.mockResolvedValue(channelNotification('chat', 'Available', 'req-1'));
+      jest.spyOn(webex.cc.webCallingService, 'isBrowserVoiceRequired').mockReturnValue(false);
+    });
+
+    describe('events', () => {
+      it('seeds channelStates on agent:stationLoginSuccess from the login channelsMap', () => {
+        sendLogin();
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATION_LOGIN_SUCCESS)[0]).toEqual(
+          expect.objectContaining({
+            channelStates: {
+              telephony: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 1},
+              chat: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 2},
+            },
+          })
+        );
+      });
+
+      it('emits each channel notification as agent:stateChangeSuccess in the V1 shape', () => {
+        sendLogin();
+        send(channelNotification('chat', 'Available', 'req-1'));
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            subStatus: 'Available',
+            auxCodeId: '',
+            lastStateChangeTimestamp: 1795607774776,
+            lastIdleCodeChangeTimestamp: 1795607685916,
+            lastStateChangeReason: '',
+            trackingId: 'req-1',
+            channelType: 'chat',
+            isClientInitiated: true,
+            channelStates: {
+              telephony: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 1},
+              chat: channelDetail('Available'),
+            },
+          })
+        );
+        expect(event).not.toHaveProperty('agentChannelStateDetail');
+        expect(event.channelStates.chat).toEqual(channelDetail('Available'));
+        expect(emitSpy).not.toHaveBeenCalledWith('AgentChannelStateChanged', expect.anything());
+        // V2 does not emit the generic agent:stateChange event.
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE)).toEqual([]);
+      });
+
+      it('keeps every V2 wire field and uses the channel agentState as subStatus', () => {
+        sendLogin();
+        const detail = channelDetail('Idle', {
+          availableChannelCount: 4,
+          totalChannelCount: 4,
+          manuallyAssignedChannelCount: 0,
+          totalManuallyAssignedChannelCount: 0,
+        });
+        send(
+          channelNotification('chat', 'Idle', '40ce637d-4c84-4394-939c-1e0d223fe8a4', {
+            agentChannelStateDetail: detail,
+            subStatus: 'Available',
+            agentSystemId: '83cdc5bc-9fad-4e94-8c30-e4a5f5aadbc2',
+            connectedChannels: [],
+            eventTime: 1795607774791,
+            isAgentLogin: null,
+            isNoOpResponse: false,
+            queueId: null,
+          })
+        );
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
+            subStatus: 'Idle',
+            auxCodeId: 'idle-1',
+            channelType: 'chat',
+            trackingId: '40ce637d-4c84-4394-939c-1e0d223fe8a4',
+            notifsTrackingId: 'notifs_chat_40ce637d-4c84-4394-939c-1e0d223fe8a4',
+            eventType: 'AgentDesktopMessage',
+            agentSystemId: '83cdc5bc-9fad-4e94-8c30-e4a5f5aadbc2',
+            connectedChannels: [],
+            eventTime: 1795607774791,
+            isAgentLogin: null,
+            isClientInitiated: true,
+            isNoOpResponse: false,
+            queueId: null,
+          })
+        );
+        expect(event.channelStates.chat).toEqual(detail);
+        expect(event).not.toHaveProperty('agentChannelStateDetail');
+      });
+
+      it('defaults auxCodeId and lastStateChangeReason to an empty string when the backend omits them', () => {
+        sendLogin();
+        send(
+          channelNotification('chat', 'Available', 'req-1', {
+            agentChannelStateDetail: {
+              agentState: 'Available',
+              pendingIdle: false,
+              totalChannelCount: 1,
+              lastIdleCodeChangeTimestamp: 1795607685916,
+              stateChangeTimestamp: 1795607774776,
+            },
+          })
+        );
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS);
+        expect(event.auxCodeId).toBe('');
+        expect(event.lastStateChangeReason).toBe('');
+        expect(event.channelStates.chat.auxCodeId).toBe(event.auxCodeId);
+        expect(event.channelStates.chat.stateChangeReason).toBe(event.lastStateChangeReason);
+        expect(event.channelStates.chat.agentState).toBe(event.subStatus);
+      });
+
+      it('ignores channel notifications for other agents', () => {
+        sendLogin();
+        send(channelNotification('chat', 'Available', 'req-1', {agentId: 'other-agent'}));
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
+      });
+
+      it('emits a channel failure as agent:stateChangeFailed with channelType', () => {
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_fail',
+          data: {type: 'AgentChannelStateChangeFailed', channelType: 'chat', reason: 'NOT_ALLOWED'},
+        });
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([
+          {
+            type: CC_EVENTS.AGENT_STATE_CHANGE_FAILED,
+            channelType: 'chat',
+            reason: 'NOT_ALLOWED',
+            notifsTrackingId: 'notifs_fail',
+          },
+        ]);
+        expect(emitSpy).not.toHaveBeenCalledWith('AgentChannelStateChangeFailed', expect.anything());
+      });
+
+      it('emits a channel relogin as agent:reloginSuccess with channelStates and primary-channel state', () => {
+        const detailMap = {
+          chat: channelDetail('Available'),
+          telephony: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
+        };
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            channelsMap: LOGIN_CHANNELS,
+            agentChannelStateDetailMap: detailMap,
+          },
+        });
+
+        const [event] = emitted(AGENT_EVENTS.AGENT_RELOGIN_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            lastStateChangeTimestamp: 1795607774776,
+            lastIdleCodeChangeTimestamp: 1795607685916,
+            channelStates: detailMap,
+            mmProfile: {chat: 2, email: 0, social: 0, telephony: 1},
+          })
+        );
+        expect(event).not.toHaveProperty('agentChannelStateDetailMap');
+        expect(webex.cc.agentConfig.manageChannelAvailability).toBe(true);
+      });
+
+      it.each([
+        ['agent:logoutSuccess', {type: CC_EVENTS.AGENT_LOGOUT, data: {type: CC_EVENTS.AGENT_LOGOUT_SUCCESS}}],
+        [
+          'agent:multiLogin',
+          {type: CC_EVENTS.AGENT_MULTI_LOGIN, data: {type: 'AgentMultiLoginCloseSession'}},
+        ],
+      ])('clears the channel states on %s', (_name, message) => {
+        sendLogin();
+        send(message);
+
+        expect(webex.cc['channelStates']).toEqual({});
+      });
+    });
+
+    describe('V1 sessions are unchanged', () => {
+      beforeEach(() => {
+        webex.cc.agentConfig = {agentId: AGENT_ID, teams: []} as unknown as Profile;
+      });
+
+      it('does not add channelStates to agent:stationLoginSuccess', () => {
+        sendLogin();
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATION_LOGIN_SUCCESS)[0]).not.toHaveProperty(
+          'channelStates'
+        );
+      });
+
+      it('sends the V1 request without channelType', async () => {
+        const stateChange = (webex.cc.services.agent.stateChange as jest.Mock).mockResolvedValue({
+          data: {auxCodeId: '0'},
+        });
+
+        await webex.cc.setAgentState({
+          state: 'Available',
+          auxCodeId: '0',
+          channelType: ['chat'],
+        });
+
+        expect(stateChange).toHaveBeenCalledWith({
+          data: {state: 'Available', auxCodeId: '0', agentId: AGENT_ID},
+        });
+        expect(stateChangeV2).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('setAgentState', () => {
+      it('targets every channel with capacity and sends the V2 request', async () => {
+        sendLogin();
+        stateChangeV2.mockResolvedValue(channelNotification('telephony', 'Available', 'req-1'));
+
+        await webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
+
+        expect(stateChangeV2).toHaveBeenCalledWith({
+          data: {
+            channelType: ['telephony', 'chat'],
+            state: 'Available',
+            auxCodeId: '0',
+            reason: undefined,
+            agentId: AGENT_ID,
+          },
+        });
+      });
+
+      it('resolves on the first channel notification with the V1-shaped response', async () => {
+        sendLogin();
+        stateChangeV2.mockResolvedValue(channelNotification('chat', 'Available', 'req-1'));
+
+        const response = (await webex.cc.setAgentState({
+          state: 'Available',
+          auxCodeId: '0',
+          channelType: ['chat'],
+        })) as any;
+
+        expect(response.data).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_STATE_CHANGE_SUCCESS,
+            channelType: 'chat',
+            trackingId: 'req-1',
+            subStatus: 'Available',
+            channelStates: expect.objectContaining({chat: channelDetail('Available')}),
+          })
+        );
+        expect(response.data).not.toHaveProperty('agentChannelStateDetail');
+      });
+
+      it('rejects when the state change request fails', async () => {
+        sendLogin();
+        stateChangeV2.mockRejectedValue(new Error('HTTP 400'));
+
+        await expect(
+          webex.cc.setAgentState({state: 'Available', auxCodeId: '0'})
+        ).rejects.toThrow();
+      });
+
+      it.each([
+        [['chat'], false],
+        [['telephony', 'chat'], true],
+      ])('applies the browser voice guard only when telephony is targeted (%p)', async (channelType, blocked) => {
+        sendLogin();
+        jest.spyOn(webex.cc.webCallingService, 'isBrowserVoiceRequired').mockReturnValue(true);
+        jest.spyOn(webex.cc.webCallingService, 'isVoiceReady').mockReturnValue(false);
+
+        const result = webex.cc.setAgentState({
+          state: 'Available',
+          auxCodeId: '0',
+          channelType: channelType as any,
+        });
+        if (blocked) {
+          await expect(result).rejects.toThrow(VOICE_CONNECTION_ERROR.NOT_READY);
+          expect(stateChangeV2).not.toHaveBeenCalled();
+        } else {
+          await flush();
+          expect(stateChangeV2).toHaveBeenCalled();
+          send(channelNotification('chat', 'Available', 'req-1'));
+          await result;
+        }
+      });
+    });
+
+    describe('routing by manageChannelAvailability', () => {
+      it.each([
+        [true, true],
+        [false, false],
+      ])('stationLogout with flag %p passes useV2=%p', async (flag, expectedUseV2) => {
+        webex.cc.agentConfig = {agentId: AGENT_ID, manageChannelAvailability: flag} as Profile;
+        (webex.cc.services.agent.logout as jest.Mock).mockResolvedValue({});
+
+        await webex.cc.stationLogout({logoutReason: 'User requested logout'});
+
+        expect(webex.cc.services.agent.logout).toHaveBeenCalledWith({
+          data: {logoutReason: 'User requested logout'},
+          useV2: expectedUseV2,
+        });
+      });
+
+      it.each([
+        [true, true],
+        [false, false],
+      ])('silentRelogin with flag %p passes useV2=%p', async (flag, expectedUseV2) => {
+        webex.cc.agentConfig = {agentId: AGENT_ID, manageChannelAvailability: flag} as Profile;
+        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
+          data: {agentId: AGENT_ID, deviceType: LoginOption.AGENT_DN, dn: '12345'},
+        });
+
+        await webex.cc['silentRelogin']();
+
+        expect(webex.cc.services.agent.reload).toHaveBeenCalledWith({
+          useV2: expectedUseV2,
+        });
+        expect(webex.cc.agentConfig.manageChannelAvailability).toBe(flag);
+      });
+
+      it('stationLogin passes useV2 and returns channelStates', async () => {
+        webex.cc.agentConfig = {
+          agentId: AGENT_ID,
+          manageChannelAvailability: true,
+          webRtcEnabled: true,
+          loginVoiceOptions: ['BROWSER'],
+        } as unknown as Profile;
+        jest.spyOn(webex.cc.webCallingService, 'registerWebCallingLine').mockResolvedValue(undefined);
+        (webex.cc.services.agent.stationLogin as jest.Mock).mockResolvedValue({
+          trackingId: 'notifs_login',
+          data: {
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            subStatus: 'Idle',
+            auxCodeId: 'idle-1',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        const result = await webex.cc.stationLogin({teamId: 'team', loginOption: LoginOption.BROWSER});
+
+        expect(webex.cc.services.agent.stationLogin).toHaveBeenCalledWith(
+          expect.objectContaining({useV2: true})
+        );
+        expect(result).toEqual(
+          expect.objectContaining({
+            channelStates: {
+              telephony: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 1},
+              chat: {agentState: 'Idle', auxCodeId: 'idle-1', pendingIdle: false, totalChannelCount: 2},
+            },
+          })
+        );
+      });
+    });
+
+    describe('silentRelogin recovery', () => {
+      it('sets only the channels idled by the socket disconnect back to Available', async () => {
+        send({
+          type: 'AgentChannelReloginSuccess',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            channelsMap: LOGIN_CHANNELS,
+            agentChannelStateDetailMap: {
+              telephony: channelDetail('Idle'),
+              chat: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
+            },
+          },
+        });
+        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            deviceType: LoginOption.AGENT_DN,
+            dn: '12345',
+          },
+        });
+        const setAgentStateSpy = jest
+          .spyOn(webex.cc, 'setAgentState')
+          .mockResolvedValue({data: {}} as unknown as SetStateResponse);
+
+        await webex.cc['silentRelogin']();
+
+        expect(setAgentStateSpy).toHaveBeenCalledWith({
+          state: 'Available',
+          auxCodeId: '0',
+          lastStateChangeReason: 'agent-wss-disconnect',
+          agentId: AGENT_ID,
+          channelType: ['chat'],
+        });
+        expect(webex.cc.agentConfig.lastStateAuxCodeId).toBe('0');
+        expect(webex.cc.agentConfig.isAgentLoggedIn).toBe(true);
+      });
     });
   });
 });

@@ -45,7 +45,7 @@ describe('WebexNode', () => {
             expect(webex.config.fedramp).toBe(false);
         });
 
-        it('sets correct services when fedramp is true', () => {
+        it('selects the government U2C endpoint when fedramp is true', () => {
             webex = WebexNode.init({
                 config: {
                     fedramp: true,
@@ -60,6 +60,18 @@ describe('WebexNode', () => {
             expect(webex.config.services).toHaveProperty('discovery');
             expect(webex.config.services.discovery.hydra).toBe(fedramp.hydra);
             expect(webex.config.services.discovery.u2c).toBe(fedramp.u2c);
+            expect(webex.internal.services.get('u2c', 'discovery')).toBe(fedramp.u2c);
+        });
+
+        it.each([
+            fedramp.u2c,
+            'https://u2c.svc.webexgov.us/u2c/api/v1',
+        ])('preserves the configured FedRAMP U2C URL %s', (u2c) => {
+            webex = WebexNode.init({config: {fedramp: true, services: {discovery: {u2c}}}});
+
+            expect(webex.config.services.discovery.hydra).toBe(fedramp.hydra);
+            expect(webex.config.services.discovery.u2c).toBe(u2c);
+            expect(webex.internal.services.get('u2c', 'discovery')).toBe(u2c);
         });
     });
 });
