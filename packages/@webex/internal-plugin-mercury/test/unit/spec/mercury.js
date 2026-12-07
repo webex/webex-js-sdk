@@ -16,6 +16,7 @@ import Mercury, {
   Socket,
 } from '@webex/internal-plugin-mercury';
 import sinon from 'sinon';
+import backoff from 'backoff';
 import MockWebex from '@webex/test-helper-mock-webex';
 import MockWebSocket from '@webex/test-helper-mock-web-socket';
 import uuid from 'uuid';
@@ -26,7 +27,7 @@ import promiseTick from '../lib/promise-tick';
 
 describe('plugin-mercury', () => {
   describe('Mercury', () => {
-    let clock, mercury, mockWebSocket, socketOpenStub, webex;
+    let clock, mercury, mockWebSocket, socketOpenStub, webex, random;
 
     const statusStartTypingMessage = JSON.stringify({
       id: uuid.v4(),
@@ -43,10 +44,14 @@ describe('plugin-mercury', () => {
 
     beforeEach(() => {
       clock = FakeTimers.install({now: Date.now()});
+      random = sinon.stub(backoff.ExponentialStrategy.prototype, 'next').callsFake(function next() {
+        return this.next_();
+      });
     });
 
     afterEach(() => {
       clock.uninstall();
+      random.restore();
     });
 
     beforeEach(() => {
@@ -310,24 +315,25 @@ describe('plugin-mercury', () => {
 
           const promise = mercury.connect();
 
-          return promiseTick(5)
+          return clock
+            .tickAsync(0)
             .then(() => {
               assert.calledOnce(Socket.prototype.open);
 
               // Wait for error handling from 1st failure to schedule 2nd timer
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               clock.tick(mercury.config.backoffTimeReset);
 
               // Wait for 2nd socket.open call AND error handling to schedule 3rd timer
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               assert.calledTwice(Socket.prototype.open);
               clock.tick(2 * mercury.config.backoffTimeReset);
 
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               assert.calledThrice(Socket.prototype.open);
@@ -398,24 +404,25 @@ describe('plugin-mercury', () => {
 
           const promise = mercury.connect();
 
-          return promiseTick(5)
+          return clock
+            .tickAsync(0)
             .then(() => {
               assert.calledOnce(Socket.prototype.open);
 
               // Wait for error handling from 1st failure to schedule 2nd timer
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               clock.tick(mercury.config.backoffTimeReset);
 
               // Wait for 2nd socket.open call AND error handling to schedule 3rd timer
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               assert.calledTwice(Socket.prototype.open);
               clock.tick(2 * mercury.config.backoffTimeReset);
 
-              return promiseTick(10);
+              return clock.tickAsync(0);
             })
             .then(() => {
               assert.calledThrice(Socket.prototype.open);
@@ -427,7 +434,7 @@ describe('plugin-mercury', () => {
               assert.calledThrice(Socket.prototype.open);
               clock.tick(8 * mercury.config.backoffTimeReset);
 
-              return promiseTick(5);
+              return clock.tickAsync(0);
             })
             .then(() => {
               assert.calledThrice(Socket.prototype.open);
@@ -455,7 +462,7 @@ describe('plugin-mercury', () => {
             assert.notCalled(webex.internal.device.refresh);
             const promise = mercury.connect();
 
-            return promiseTick(7).then(() => {
+            return clock.tickAsync(0).then(() => {
               assert.notCalled(webex.credentials.refresh);
               assert.called(webex.internal.device.refresh);
               clock.tick(1000);
@@ -474,7 +481,7 @@ describe('plugin-mercury', () => {
             assert.notCalled(webex.internal.device.refresh);
             const promise = mercury.connect();
 
-            return promiseTick(7).then(() => {
+            return clock.tickAsync(0).then(() => {
               assert.called(webex.credentials.refresh);
               assert.notCalled(webex.internal.device.refresh);
               clock.tick(1000);
@@ -504,7 +511,7 @@ describe('plugin-mercury', () => {
         //     assert.notCalled(webex.credentials.refresh);
         //     assert.notCalled(webex.internal.device.refresh);
         //     const promise = mercury.connect();
-        //     return promiseTick(6)
+        //     return clock.tickAsync(0)
         //       .then(() => {
         //         assert.notCalled(webex.credentials.refresh);
         //         assert.called(webex.internal.device.refresh);
@@ -525,7 +532,7 @@ describe('plugin-mercury', () => {
             socketOpenStub.onCall(0).returns(Promise.reject(new ConnectionError({code: 4001})));
             const promise = mercury.connect();
 
-            return promiseTick(15).then(() => {
+            return clock.tickAsync(0).then(() => {
               assert.calledOnce(webex.internal.services.markFailedUrl);
               assert.calledWith(
                 webex.internal.services.markFailedUrl,
@@ -555,7 +562,7 @@ describe('plugin-mercury', () => {
 
             const promise = mercury.connect();
 
-            return promiseTick(15).then(() => {
+            return clock.tickAsync(0).then(() => {
               assert.notCalled(webex.internal.services.markFailedUrl);
               prepareAndOpenStub.restore();
               clock.tick(1000);
@@ -587,11 +594,12 @@ describe('plugin-mercury', () => {
           mockWebSocket.open();
 
           return promise.then(() =>
-            promiseTick(2)
+            clock
+              .tickAsync(0)
               .then(() => {
                 clock.tick(6 * webex.internal.mercury.config.backoffTimeReset);
 
-                return promiseTick(2);
+                return clock.tickAsync(0);
               })
               .then(() => {
                 assert.calledOnce(Socket.prototype.open);
@@ -813,10 +821,7 @@ describe('plugin-mercury', () => {
           return promiseTick(webex.internal.mercury.config.backoffTimeReset).then(() => {
             // By this time backoffCall and mercury socket should be defined by the
             // 'connect' call
-            assert.isDefined(
-              mercury.backoffCall,
-              'Mercury backoffCall is not defined'
-            );
+            assert.isDefined(mercury.backoffCall, 'Mercury backoffCall is not defined');
             assert.isDefined(mercury.socket, 'Mercury socket is not defined');
             // Calling disconnect will abort the backoffCall, close the socket, and
             // reject the connect
@@ -1369,20 +1374,20 @@ describe('plugin-mercury', () => {
             'JS_SDK_MERCURY_CLOSE_4000',
             {
               fields: {
-                action: 'no_action',
+                action: 'reconnect',
                 close_code: 4000,
                 close_reason: 'Replaced',
                 is_active_socket: true,
                 message_type: 'replaced',
               },
               tags: {
-                action: 'no_action',
+                action: 'reconnect',
                 message_type: 'replaced',
               },
             }
           );
-          assert.calledWith(mercury._emit, 'offline.replaced', closeEvent);
-          assert.notCalled(mercury._reconnect);
+          assert.calledWith(mercury._emit, 'offline.transient', closeEvent);
+          assert.calledWith(mercury._reconnect, mockSocket.url);
         });
 
         it('should reconnect active socket when 4000 has an unknown reason', () => {
@@ -1469,7 +1474,7 @@ describe('plugin-mercury', () => {
           mercury.unset.restore();
         });
 
-        it('should handle active socket close with 4001 - permanent failure', () => {
+        it('should handle active socket close with 4001 - recover without a replacement', () => {
           const closeEvent = {
             code: 4001,
             reason: 'replaced during shutdown',
@@ -1477,8 +1482,8 @@ describe('plugin-mercury', () => {
 
           mercury._onclose(closeEvent, mockSocket);
 
-          assert.calledWith(mercury._emit, 'offline.permanent', closeEvent);
-          assert.notCalled(mercury._reconnect); // No reconnect for 4001 on active socket
+          assert.calledWith(mercury._emit, 'offline.transient', closeEvent);
+          assert.calledWith(mercury._reconnect, mockSocket.url);
           assert.isFalse(mercury.connected);
         });
 
@@ -1511,7 +1516,7 @@ describe('plugin-mercury', () => {
 
           // Test active socket
           mercury._onclose(closeEvent, mockSocket);
-          assert.calledWith(mercury._emit, 'offline.permanent', closeEvent);
+          assert.calledWith(mercury._emit, 'offline.transient', closeEvent);
         });
 
         it('should handle missing sourceSocket parameter (treats as non-active)', () => {
@@ -1586,7 +1591,7 @@ describe('plugin-mercury', () => {
           it(`reconnects an active socket using the stored resolved URL (not the proxied socket.url) for code ${code}`, () => {
             mercury._onclose({code, reason: 'transient'}, sourceSocket);
 
-            assert.calledOnceWithExactly(mercury._reconnect, resolvedUrl);
+            assert.calledOnceWithExactly(mercury._reconnect, resolvedUrl, sinon.match.object);
             assert.neverCalledWith(mercury._reconnect, proxiedUrl);
           });
         });
@@ -1594,7 +1599,7 @@ describe('plugin-mercury', () => {
         it('reconnects using the stored resolved URL for a normal close (1000) with a reconnect reason', () => {
           mercury._onclose({code: 1000, reason: 'done (forced)'}, sourceSocket);
 
-          assert.calledOnceWithExactly(mercury._reconnect, resolvedUrl);
+          assert.calledOnceWithExactly(mercury._reconnect, resolvedUrl, sinon.match.object);
         });
 
         it('does not reconnect when a non-active (old) socket closes', () => {
@@ -1613,7 +1618,7 @@ describe('plugin-mercury', () => {
 
           mercury._onclose({code: 1006, reason: 'transient'}, sourceSocket);
 
-          assert.calledOnceWithExactly(mercury._reconnect, proxiedUrl);
+          assert.calledOnceWithExactly(mercury._reconnect, proxiedUrl, sinon.match.object);
         });
       });
 

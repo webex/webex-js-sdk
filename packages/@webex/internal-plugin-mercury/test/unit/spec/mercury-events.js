@@ -153,6 +153,7 @@ describe('plugin-mercury', () => {
             return promise
               .then(() => assert.calledOnce(spy))
               .then(() => mockWebSocket.emit('close', {code: 1000, reason: 'Idle'}))
+              .then(() => clock.tickAsync(mercury.config.backoffTimeMax))
               .then(() => mercury.connect())
               .then(() => assert.calledTwice(spy));
           });
@@ -241,11 +242,11 @@ describe('plugin-mercury', () => {
           },
           {
             code: 1000,
-            action: 'close',
+            action: 'reconnect',
           },
           {
             code: 1003,
-            action: 'close',
+            action: 'reconnect',
           },
           {
             code: 1001,
@@ -266,7 +267,7 @@ describe('plugin-mercury', () => {
           {
             code: 4000,
             reason: 'Replaced',
-            action: 'replace',
+            action: 'reconnect',
           },
           {
             code: 4000,
@@ -274,7 +275,7 @@ describe('plugin-mercury', () => {
             action: 'reconnect',
           },
           {
-            action: 'close',
+            action: 'reconnect',
           },
         ];
 
@@ -351,11 +352,19 @@ describe('plugin-mercury', () => {
                   }
                   assert.isFalse(mercury.connected, 'Mercury is not connected');
                   if (action === 'reconnect') {
-                    assert.calledOnceWithExactly(mercury._connect, expectedReconnectUrl, true);
+                    assert.calledOnceWithExactly(
+                      mercury._connect,
+                      expectedReconnectUrl,
+                      true,
+                      sinon.match.object
+                    );
                     assert.isTrue(mercury.connecting, 'Mercury is connecting');
 
                     // Block until reconnect completes so logs don't overlap
-                    return mercury.connect();
+                    return clock
+                      .tickAsync(mercury.config.backoffTimeMax)
+                      .then(() => clock.tickAsync(mercury.config.backoffTimeMax))
+                      .then(() => mercury.connect());
                   }
 
                   assert.notCalled(mercury._connect);
