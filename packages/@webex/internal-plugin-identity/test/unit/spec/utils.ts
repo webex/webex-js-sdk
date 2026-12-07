@@ -531,12 +531,13 @@ describe('identity utils', () => {
       {
         input: 'text without PEM blocks',
         makePem: () => 'not a certificate',
-        error: /^Customer trust roots must contain one or more PEM-encoded CA certificates$/,
+        error: /^Customer trust roots contain no PEM certificate blocks; expected one or more/,
       },
       {
         input: 'a CA certificate followed by other text',
         makePem: (caPem: string) => `${caPem}\ntrailing text`,
-        error: /^Customer trust roots must contain one or more PEM-encoded CA certificates$/,
+        error:
+          /^Customer trust roots contain unexpected content outside the PEM certificate blocks, or a malformed block$/,
       },
       {
         input: 'a certificate block that is not valid DER',

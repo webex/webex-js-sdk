@@ -194,7 +194,7 @@ describe('plugin-identity', () => {
         {
           input: 'text that is not PEM',
           roots: {userIdentityRootsPem: 'not a certificate'},
-          error: /^Customer trust roots must contain one or more PEM-encoded CA certificates$/,
+          error: /^Customer trust roots contain no PEM certificate blocks; expected one or more/,
         },
         {
           input: 'a missing roots object',

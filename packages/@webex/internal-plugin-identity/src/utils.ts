@@ -160,8 +160,16 @@ export function validatePemCertificateRoots(pemString: string): Uint8Array[] {
   const pemBlocks = pemString.match(CERTIFICATE_PEM_BLOCK_REGEX) ?? [];
   const remainder = pemString.replace(CERTIFICATE_PEM_BLOCK_REGEX, '');
 
-  if (pemBlocks.length === 0 || remainder.trim() !== '') {
-    throw new Error('Customer trust roots must contain one or more PEM-encoded CA certificates');
+  if (pemBlocks.length === 0) {
+    throw new Error(
+      'Customer trust roots contain no PEM certificate blocks; expected one or more "-----BEGIN CERTIFICATE-----" / "-----END CERTIFICATE-----" blocks'
+    );
+  }
+
+  if (remainder.trim() !== '') {
+    throw new Error(
+      'Customer trust roots contain unexpected content outside the PEM certificate blocks, or a malformed block'
+    );
   }
 
   return pemBlocks.map((pemBlock) => {
