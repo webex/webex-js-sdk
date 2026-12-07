@@ -13,6 +13,7 @@ const createConfig = () => ({
   isEndConsultEnabled: true,
   voiceVariant: 'pstn' as const,
   isRecordingEnabled: true,
+  agentId: 'agent-1',
 });
 
 /** Mirrors Task.emitTaskWrapup: publishWrapup spy only runs when context would emit task:wrapup. */

@@ -32,6 +32,7 @@ beforeEach(() => {
 describe('WebexRequest', () => {
   let webexRequest;
   beforeEach(() => {
+    (WebexRequest as any).instance = undefined;
     webexRequest = WebexRequest.getInstance({webex: mockWebex});
   });
 
@@ -76,6 +77,23 @@ describe('WebexRequest', () => {
           body: { key: 'value' },
         })
       ).rejects.toThrow('Request failed');
+    });
+  });
+
+  describe('getOrgId', () => {
+    it('returns the value from webex.credentials.getOrgId()', () => {
+      (WebexRequest as any).instance = undefined;
+      const mockGetOrgId = jest.fn(() => 'test-org-id');
+      const webexWithCredentials = {
+        ...mockWebex,
+        credentials: {getOrgId: mockGetOrgId},
+      } as unknown as typeof mockWebex;
+      const instance = WebexRequest.getInstance({webex: webexWithCredentials as any});
+
+      const result = instance.getOrgId();
+
+      expect(result).toBe('test-org-id');
+      expect(mockGetOrgId).toHaveBeenCalledTimes(1);
     });
   });
 
