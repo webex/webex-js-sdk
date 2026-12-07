@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@webex/common": "workspace:*",
+    "@webex/plugin-people": "workspace:*",
     "@webex/webex-core": "workspace:*",
     "asn1js": "3.0.10",
     "base64-js": "1.5.1",
