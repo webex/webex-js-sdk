@@ -496,6 +496,10 @@ describe('network telemetry', function () {
 
   [
     {
+      name: 'a credential request made for telemetry delivery',
+      options: {$skipClientMetrics: true, uri: 'https://identity.example.com/token'},
+    },
+    {
       name: 'the metrics service',
       options: {service: 'metrics'},
     },
@@ -511,6 +515,10 @@ describe('network telemetry', function () {
     it(`does not track ${name}`, function () {
       assert.isFalse(shouldTrackNetworkRequest(options));
     });
+  });
+
+  it('still tracks an ordinary credential request', () => {
+    assert.isTrue(shouldTrackNetworkRequest({uri: 'https://identity.example.com/token'}));
   });
 
   [

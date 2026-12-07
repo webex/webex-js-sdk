@@ -4,6 +4,8 @@
 
 import {Interceptor} from '@webex/http-core';
 
+import {clientMetricsContext} from '../client-metrics-context';
+
 import {isCatalogAuthReason} from '../services/catalog-auth';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
@@ -42,7 +44,11 @@ export default class ServiceInterceptor extends Interceptor {
 
     // Attempt to collect the service url.
     return services
-      .waitForService({name: service, timeout: waitForServiceTimeout})
+      .waitForService({
+        name: service,
+        timeout: waitForServiceTimeout,
+        ...clientMetricsContext(this.webex, options),
+      })
       .then((serviceUrl) => {
         // Generate the combined service url and resource.
         options.uri = this.generateUri(serviceUrl, resource);

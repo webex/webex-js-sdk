@@ -6,10 +6,10 @@ import path from 'path';
 import {assert} from '@webex/test-helper-chai';
 import {nodeOnly} from '@webex/test-helper-mocha';
 
-describe('ServicesV2 integration fixture lifecycle', () => {
-  ['active-map', 'clean-catalog', 'replace-postauth'].forEach((scenario) => {
+describe('Unstubbed metrics delivery failure lifecycle', () => {
+  ['active-map', 'clean-catalog', 'replace-postauth', 'downscope-failure'].forEach((scenario) => {
     nodeOnly(it)(
-      `exits naturally after ${scenario} invalidates the metrics route`,
+      `exits naturally after ${scenario} fails telemetry delivery`,
       () => {
         const result = spawnSync(
           process.execPath,

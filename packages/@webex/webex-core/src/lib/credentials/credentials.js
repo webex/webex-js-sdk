@@ -18,6 +18,7 @@ import {filterScope, diffScopes, sortScope} from './scope';
 import Token from './token';
 import TokenCollection from './token-collection';
 import {METRICS} from '../constants';
+import {clientMetricsContext, reportClientMetric} from '../client-metrics-context';
 
 /**
  * @class
@@ -347,20 +348,31 @@ const Credentials = WebexPlugin.extend({
    * @instance
    * @memberof Credentials
    * @param {string} scope
+   * @param {Object} context Internal request-scoped client-metrics context.
    * @private
    * @returns {Promise<Token>}
    */
-  downscope(scope) {
-    return this.supertoken.downscope(scope).catch((reason) => {
+  downscope(scope, context) {
+    context = clientMetricsContext(this.webex, context || {});
+    const pending = context
+      ? this.supertoken.downscope(scope, context)
+      : this.supertoken.downscope(scope);
+
+    return pending.catch((reason) => {
       const failReason = reason?.body ?? reason;
       this.logger.warn(`credentials: failed to downscope supertoken to "${scope}"`, failReason);
       this.logger.trace(`credentials: falling back to supertoken for ${scope}`);
-      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED, {
-        fields: {
-          requestedScope: scope,
-          failReason,
+      reportClientMetric(
+        this.webex,
+        METRICS.JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED,
+        {
+          fields: {
+            requestedScope: scope,
+            failReason,
+          },
         },
-      });
+        context
+      );
 
       return Promise.resolve(new Token({scope, ...this.supertoken.serialize()}), {
         parent: this,
@@ -419,9 +431,12 @@ const Credentials = WebexPlugin.extend({
    * @instance
    * @memberof Credentials
    * @param {string} scope
+   * @param {Object} context Internal request-scoped client-metrics context.
    * @returns {Promise<Token>}
    */
-  getUserToken(scope) {
+  getUserToken(scope, context) {
+    context = clientMetricsContext(this.webex, context || {});
+
     return Promise.resolve(
       !this.isRefreshing ||
         new Promise((resolve) => {
@@ -455,7 +470,9 @@ const Credentials = WebexPlugin.extend({
       // we should also check for the token.access_token since token object does
       // not get cleared on unsetting while logging out.
       if (!token || !token.access_token) {
-        return this.downscope(scope).then(tap((t) => this.userTokens.add(t)));
+        const pending = context ? this.downscope(scope, context) : this.downscope(scope);
+
+        return pending.then(tap((t) => this.userTokens.add(t)));
       }
 
       return Promise.resolve(token);
@@ -567,9 +584,11 @@ const Credentials = WebexPlugin.extend({
    * the correct number of "previous"es.
    * @instance
    * @memberof Credentials
+   * @param {Object} context Internal request-scoped client-metrics context.
    * @returns {Promise}
    */
-  refresh() {
+  refresh(context) {
+    context = clientMetricsContext(this.webex, context || {});
     this.logger.info('credentials: refresh requested');
 
     const {supertoken} = this;
@@ -582,11 +601,12 @@ const Credentials = WebexPlugin.extend({
     // while I like #2 from a code simplicity standpoint, the third-party DX
     // isn't great
     if (this.config.jwtRefreshCallback) {
-      return (
-        this.config
-          .jwtRefreshCallback(this.webex)
-          // eslint-disable-next-line no-shadow
-          .then((jwt) => this.webex.authorization.requestAccessTokenFromJwt({jwt}))
+      const pending = context
+        ? this.config.jwtRefreshCallback(this.webex, context)
+        : this.config.jwtRefreshCallback(this.webex);
+
+      return pending.then((nextJwt) =>
+        this.webex.authorization.requestAccessTokenFromJwt({jwt: nextJwt, ...context})
       );
     }
 
@@ -607,7 +627,7 @@ const Credentials = WebexPlugin.extend({
     }
 
     return supertoken
-      .refresh({scope, upgradeScope})
+      .refresh({scope, upgradeScope, ...context})
       .catch((error) => {
         if (error instanceof OAuthError) {
           // Error: super token refresh failed with 400 status code.
@@ -639,9 +659,11 @@ const Credentials = WebexPlugin.extend({
           this.logger.warn(
             `credentials: "${invalidScopes}" scope(s) are invalid because not listed in the supertoken, they will be excluded from user token requests.`
           );
-          this.webex.internal.metrics.submitClientMetrics(
+          reportClientMetric(
+            this.webex,
             METRICS.JS_SDK_CREDENTIALS_TOKEN_REFRESH_SCOPE_MISMATCH,
-            {fields: {invalidScopes}}
+            {fields: {invalidScopes}},
+            context
           );
         }
 
@@ -650,13 +672,14 @@ const Credentials = WebexPlugin.extend({
             const tokenScope = filterScope(diffScopes(token.scope, st.scope), token.scope);
 
             return (
-              this.downscope(tokenScope)
+              (context ? this.downscope(tokenScope, context) : this.downscope(tokenScope))
                 // eslint-disable-next-line max-nested-callbacks
                 .then((t) => {
                   this.logger.info(`credentials: revoking token for ${token.scope}`);
 
-                  return token
-                    .revoke()
+                  const pending = context ? token.revoke(context) : token.revoke();
+
+                  return pending
                     .catch((err) => {
                       this.logger.warn('credentials: failed to revoke user token', err);
                     })

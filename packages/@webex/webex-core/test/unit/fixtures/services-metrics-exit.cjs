@@ -2,15 +2,10 @@
  * Copyright (c) 2026 Cisco Systems, Inc. See LICENSE file.
  */
 const assert = require('assert');
-const WebexCore = require('@webex/webex-core').default;
+const {default: WebexCore, AuthInterceptor, Token} = require('@webex/webex-core');
 require('@webex/internal-plugin-metrics');
-require('@babel/register')({ignore: [/[/\\]node_modules[/\\]/]});
-const withoutClientMetrics = require('../../fixtures/without-client-metrics').default;
 
-// Mocha observes rejections too; an unhandled rejection must not mask the timer leak.
-process.on('unhandledRejection', () => {});
 const scenario = process.argv[2];
-const guarded = process.argv[3] !== 'unguarded';
 const client = new WebexCore({
   config: {
     logger: {level: 'silent'},
@@ -18,7 +13,6 @@ const client = new WebexCore({
     metrics: {batcherWait: 10, batcherMaxWait: 20, waitForServiceTimeout: 0.01},
   },
 });
-if (guarded) withoutClientMetrics(client);
 
 setImmediate(async () => {
   const {services} = client.internal;
@@ -34,6 +28,50 @@ setImmediate(async () => {
     timestamp: '100',
   });
   catalog.isReady = true;
+
+  if (scenario === 'downscope-failure') {
+    // Only the HTTP boundary is fake. Auth, credential fallback and batching are real.
+    services.initServiceCatalogs = () => Promise.resolve();
+    client.config.credentials.client_id = 'fixture-client';
+    client.config.credentials.scope = 'scope1 spark:kms';
+    client.credentials.supertoken = new Token(
+      {
+        access_token: 'fixture-access-token',
+        scope: 'scope1 spark:kms',
+      },
+      {parent: client.credentials}
+    );
+    let grantAttempts = 0;
+    let deliveryAttempts = 0;
+    const auth = new AuthInterceptor({webex: client});
+    Object.defineProperty(client, 'request', {
+      value: (options) => {
+        if (options.service === 'metrics') {
+          deliveryAttempts += 1;
+
+          return auth
+            .onRequest(options)
+            .then(() => Promise.reject(new Error('fixture delivery failed')));
+        }
+        grantAttempts += 1;
+
+        return Promise.reject(
+          Object.assign(new Error('fixture downscope denied'), {statusCode: 401})
+        );
+      },
+    });
+    await assert.rejects(
+      client.internal.metrics.submitClientMetrics('test.fixture.metric'),
+      /fixture delivery failed/
+    );
+    process.once('beforeExit', () => {
+      assert.strictEqual(grantAttempts, 1);
+      assert.strictEqual(deliveryAttempts, 1);
+    });
+    process.stdout.write(`fixture complete: ${scenario}\n`);
+
+    return;
+  }
 
   // Queue before mutating the fixture: real batches resolve their route at send time.
   client.internal.metrics.submitClientMetrics('test.fixture.pending.metric').catch(() => {});
@@ -59,5 +97,5 @@ setImmediate(async () => {
   }
   assert.strictEqual(services.get('metrics'), undefined);
   process.stdout.write(`fixture complete: ${scenario}\n`);
-  // No process.exit(), forced timer cleanup, or mock clock: Node must exit naturally.
+  // No metrics stub, process.exit(), forced timer cleanup, or mock clock: Node must exit naturally.
 });
