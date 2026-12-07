@@ -3,6 +3,7 @@
  */
 
 import {Interceptor} from '@webex/http-core';
+import {clientMetricsContext} from '../lib/client-metrics-context';
 
 /**
  * @class
@@ -39,7 +40,12 @@ export default class AuthInterceptor extends Interceptor {
         return options;
       }
 
-      return this.webex.credentials.getUserToken().then((token) => {
+      const context = clientMetricsContext(this.webex, options);
+      const pending = context
+        ? this.webex.credentials.getUserToken(undefined, context)
+        : this.webex.credentials.getUserToken();
+
+      return pending.then((token) => {
         options.headers.authorization = token.toString();
 
         return options;
@@ -94,7 +100,7 @@ export default class AuthInterceptor extends Interceptor {
 
     // Perform an additional validation in case the service does not exist yet.
     return services
-      .waitForService({name: service, url: uri})
+      .waitForService({name: service, url: uri, ...clientMetricsContext(this.webex, options)})
       .then((detectedUrl) => {
         // Validate that the url exists in the catalog.
         if (services.getServiceFromUrl(detectedUrl)) {
@@ -130,8 +136,12 @@ export default class AuthInterceptor extends Interceptor {
         }
 
         if (this.webex.credentials.canRefresh) {
-          return this.webex.credentials
-            .refresh()
+          const context = clientMetricsContext(this.webex, options);
+          const pending = context
+            ? this.webex.credentials.refresh(context)
+            : this.webex.credentials.refresh();
+
+          return pending
             .catch((error) => {
               const refreshStatus = error && (error.statusCode || error.status);
 

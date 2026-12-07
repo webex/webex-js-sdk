@@ -80,6 +80,7 @@ type ErrorDetails = {
 // Request events come from JavaScript in webex-core and have no shared TypeScript
 // contract. This local type intentionally contains only fields used by telemetry.
 type RequestOptions = {
+  $skipClientMetrics?: boolean;
   api?: string;
   headers?: Headers;
   method?: string;
@@ -405,7 +406,9 @@ function getErrorMessage(reason: RequestFailure): string {
 export function shouldTrackNetworkRequest(options: RequestOptions = {}): boolean {
   const service = getService(options);
 
-  return service !== 'metrics' && service !== 'unifiedtelemetry';
+  return (
+    options.$skipClientMetrics !== true && service !== 'metrics' && service !== 'unifiedtelemetry'
+  );
 }
 
 /**

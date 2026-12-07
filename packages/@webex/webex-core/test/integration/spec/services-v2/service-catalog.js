@@ -14,7 +14,6 @@ import WebexCore, {
   ServerErrorInterceptor,
 } from '@webex/webex-core';
 import testUsers from '@webex/test-helper-test-users';
-import withoutClientMetrics from '../../../fixtures/without-client-metrics';
 import {
   formattedServiceHostmapEntryConv,
   serviceHostmapV2,
@@ -48,7 +47,7 @@ describe('webex-core', () => {
         },
         replace: true,
       });
-      webex = withoutClientMetrics(new WebexCore({credentials: {supertoken: webexUser.token}}));
+      webex = new WebexCore({credentials: {supertoken: webexUser.token}});
       services = webex.internal.services;
       catalog = services._getCatalog();
 

@@ -24,6 +24,15 @@ broader facts.
 Related context: [documentation index](../../docs/index.md) ·
 [documentation agent instructions](../../AGENTS.md)
 
+## Delivery failure recursion protection
+
+Core's request-scoped `$skipClientMetrics` metadata prevents service, credential and HA
+failures encountered while delivering telemetry from creating more client metrics.
+Network summaries also exclude flagged credential requests made for telemetry delivery;
+ordinary credential requests remain observable. The metadata does not change headers,
+payloads, token scopes or failure propagation. Existing batch retry configuration is
+unchanged; this protection stops diagnostic feedback, not configured network retries.
+
 ## Metadata
 
 | Field         | Value                                                        |
