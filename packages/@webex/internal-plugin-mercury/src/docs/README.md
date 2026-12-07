@@ -60,13 +60,6 @@ Evidence: `src/mercury.js`; `test/unit/spec/mercury.js`, `mercury-events.js`, an
 `../../internal-plugin-llm/test/unit/spec/mercury-lifecycle.js` (real lifecycle with fake socket I/O
 and timers). This change preserves close-code policy, retry defaults, and event payloads.
 
-## SE-502 catalog notification failures
-
-Mercury forwards catalog invalidation and active-cluster notifications to ServicesV2.
-It observes rejected notification-handler promises and logs a generic failure without
-an unhandled rejection. ServicesV2 owns invalidation retries and assignment validation;
-Mercury does not start another connection or parallel catalog cycle from this handler.
-
 ## Metadata
 
 | Field             | Value |
@@ -625,3 +618,11 @@ No TypeScript declaration or API report exists for this package.
 Unit checks run with `yarn workspace @webex/internal-plugin-mercury test:unit`. Integration specs
 run only inside `yarn workspace @webex/internal-plugin-mercury test:browser`; the test tiers and the
 missing integration script are described in [Getting started](../../docs/getting-started.md).
+
+## SE-502 catalog notification failures
+
+Mercury forwards catalog invalidation and active-cluster notifications to ServicesV2.
+It observes rejected notification-handler promises and logs a generic failure without
+an unhandled rejection. ServicesV2 owns invalidation retries and assignment validation;
+Mercury does not start another connection or parallel catalog cycle from this handler.
+
