@@ -63,6 +63,7 @@ class Identity extends WebexPlugin {
   private userIdentityRoots = ''; // customer-provided CA certificates in PEM format
   private userIdentityCredentials = new Map<string, Promise<IdentityCredentials>>(); // customer-provided identity credentials
   private userIdentityCertificateProvider?: UserIdentityCertificateProvider;
+  private inFlightCredentialRetrievals = 0;
 
   constructor(attrs = {}, options = {}) {
     super(attrs, options);
@@ -100,27 +101,41 @@ class Identity extends WebexPlugin {
    *
    * These roots are trust anchors for E2EE identity verification. They do not include the
    * member's identity certificate or private key; provide those through the credentials API.
+   * This setting cannot be changed while credential retrieval is in progress, so it's best
+   * to call it at initialization and before any meeting/call joins, as meetings may require
+   * credentials.
    *
    * @param {UserIdentityRoots} roots - Object containing the trusted customer CA certificates.
    */
   public setUserIdentityRoots(roots: UserIdentityRoots): void {
+    this.assertNoCredentialRetrievalsInProgress();
+
     if (!roots || typeof roots.userIdentityRootsPem !== 'string') {
       throw new Error('Customer trust roots must be provided as a PEM string');
     }
 
     validatePemCertificateRoots(roots.userIdentityRootsPem);
+
+    if (this.userIdentityRoots !== roots.userIdentityRootsPem) {
+      this.userIdentityCredentials.clear();
+    }
+
     this.userIdentityRoots = roots.userIdentityRootsPem;
   }
 
   /**
    * Registers the provider that issues certificates for SDK-generated identity keys.
    * Pass `null` to remove the provider. Logout also clears it, so register it again after the user
-   * logs in on the same Webex instance.
+   * logs in on the same Webex instance. This setting cannot be changed while credential retrieval
+   * is in progress, so best to call it at initialization and before any meeting/call joins.
+   *
    * @param {UserIdentityCertificateProvider | null} provider - Customer certificate provider.
    */
   public setUserIdentityCertificateProvider(
     provider: UserIdentityCertificateProvider | null
   ): void {
+    this.assertNoCredentialRetrievalsInProgress();
+
     if (provider !== null && typeof provider?.issueCertificate !== 'function') {
       throw new Error('A user identity certificate provider with issueCertificate is required');
     }
@@ -136,27 +151,39 @@ class Identity extends WebexPlugin {
     this.userIdentityRoots = '';
   }
 
+  private assertNoCredentialRetrievalsInProgress(): void {
+    if (this.inFlightCredentialRetrievals > 0) {
+      throw new Error(
+        'Cannot change user identity configuration while credential retrieval is in progress'
+      );
+    }
+  }
+
   /**
    * Returns customer-provided credentials followed by Webex-issued credentials when available.
    * @param {string} contactId
    * @returns {Promise<IdentityCredentials[]>}
    */
-  getCredentials(contactId: string): Promise<IdentityCredentials[]> {
-    const userIdentityCredentials =
-      this.userIdentityCertificateProvider && this.getUserIdentityProviderCredentials(contactId);
+  async getCredentials(contactId: string): Promise<IdentityCredentials[]> {
+    this.inFlightCredentialRetrievals += 1;
 
-    if (userIdentityCredentials) {
-      // The SDK's Core-JS 2 Promise shim does not implement allSettled().
-      const settle = <T>(promise: Promise<T>) =>
-        promise.then(
-          (value) => ({status: 'fulfilled' as const, value}),
-          (reason: unknown) => ({status: 'rejected' as const, reason})
-        );
+    try {
+      const userIdentityCredentials =
+        this.userIdentityCertificateProvider && this.getUserIdentityProviderCredentials(contactId);
 
-      return Promise.all([
-        settle(userIdentityCredentials),
-        settle(this.getWebexCredentials(contactId)),
-      ]).then(([userResult, webexResult]) => {
+      if (userIdentityCredentials) {
+        // The SDK's Core-JS 2 Promise shim does not implement allSettled().
+        const settle = <T>(promise: Promise<T>) =>
+          promise.then(
+            (value) => ({status: 'fulfilled' as const, value}),
+            (reason: unknown) => ({status: 'rejected' as const, reason})
+          );
+
+        const [userResult, webexResult] = await Promise.all([
+          settle(userIdentityCredentials),
+          settle(this.getWebexCredentials(contactId)),
+        ]);
+
         if (userResult.status === 'rejected') {
           this.logger.warn(
             `identity: custom credentials request failed: ${String(userResult.reason)}`
@@ -184,10 +211,14 @@ class Identity extends WebexPlugin {
         }
 
         return credentials;
-      });
-    }
+      }
 
-    return this.getWebexCredentials(contactId).then((credentials) => [credentials]);
+      const credentials = await this.getWebexCredentials(contactId);
+
+      return [credentials];
+    } finally {
+      this.inFlightCredentialRetrievals -= 1;
+    }
   }
 
   /**
@@ -211,7 +242,6 @@ class Identity extends WebexPlugin {
   /**
    * Requests a customer-signed certificate for an SDK-generated identity key.
    * @param {string} contactId
-   * @param {UserIdentityCertificateProvider} provider
    * @returns {Promise<IdentityCredentials>}
    */
   private async requestUserIdentityProviderCredentials(
@@ -230,17 +260,12 @@ class Identity extends WebexPlugin {
     if (!provider) {
       throw new Error('No user identity certificate provider is configured');
     }
+
     const {certificateChainPem} = await provider.issueCertificate({
       contactId,
       identity: {email},
       csrPem,
     });
-
-    const retryAfterIssuance = this.retryIfProviderChanged(contactId, provider);
-
-    if (retryAfterIssuance) {
-      return retryAfterIssuance;
-    }
 
     const credentials = this.parseCredentials(privKeyDer, certificateChainPem, 'custom');
 
@@ -251,34 +276,7 @@ class Identity extends WebexPlugin {
     await verifyIdentityCredentials(privKeyDer, credentials.certChain[0]);
     await verifyIdentityCertificateChain(credentials.certChain, this.userIdentityRoots, email);
 
-    const retryAfterValidation = this.retryIfProviderChanged(contactId, provider);
-
-    if (retryAfterValidation) {
-      return retryAfterValidation;
-    }
-
     return credentials;
-  }
-
-  private retryIfProviderChanged(
-    contactId: string,
-    provider: UserIdentityCertificateProvider
-  ): Promise<IdentityCredentials> | undefined {
-    const currentProvider = this.userIdentityCertificateProvider;
-
-    if (currentProvider === provider) {
-      return undefined;
-    }
-
-    if (!currentProvider) {
-      throw new Error('No user identity certificate provider is configured');
-    }
-
-    this.logger.info(
-      `identity: custom: provider changed during issuance for contactId=${contactId}; retrying with current provider`
-    );
-
-    return this.requestUserIdentityProviderCredentials(contactId);
   }
 
   /**

@@ -699,49 +699,54 @@ describe('plugin-identity', () => {
         assert.calledOnce(webexRequest);
       });
 
-      it('issues through the new provider when the provider is replaced before issuance starts', async () => {
+      it('rejects configuration changes before issuance starts', async () => {
         const firstProvider = setUpCustomProvider();
         const secondProvider = makeReplacementProvider();
         const resolveUser = deferCurrentUser();
 
         const pendingCredentials = identity.getCredentials('user-1');
-        identity.setUserIdentityCertificateProvider(secondProvider);
+        assert.throws(
+          () => identity.setUserIdentityCertificateProvider(secondProvider),
+          /^Cannot change user identity configuration while credential retrieval is in progress$/
+        );
+        assert.throws(
+          () => identity.setUserIdentityRoots({userIdentityRootsPem: CUSTOMER_ROOTS_PEM}),
+          /^Cannot change user identity configuration while credential retrieval is in progress$/
+        );
         resolveUser({emails: [USER_EMAIL]});
 
-        assert.deepEqual(sourcesOf(await pendingCredentials), ['new custom', 'webex']);
-        assert.notCalled(firstProvider.issueCertificate);
-        assert.calledOnce(secondProvider.issueCertificate);
+        assert.deepEqual(sourcesOf(await pendingCredentials), ['custom', 'webex']);
+        assert.calledOnce(firstProvider.issueCertificate);
+        assert.notCalled(secondProvider.issueCertificate);
       });
 
-      it('discards a pending response and retries when its provider is replaced', async () => {
+      it('rejects configuration changes while the provider is issuing a certificate', async () => {
         const firstProvider = setUpCustomProvider();
         const secondProvider = makeReplacementProvider();
         const {issueStarted, resolveCertificate} = deferIssuance(firstProvider);
 
         const pendingCredentials = identity.getCredentials('user-1');
         await issueStarted;
-        identity.setUserIdentityCertificateProvider(secondProvider);
+        assert.throws(
+          () => identity.setUserIdentityCertificateProvider(secondProvider),
+          /^Cannot change user identity configuration while credential retrieval is in progress$/
+        );
         resolveCertificate({certificateChainPem: CUSTOM_CHAIN_PEM});
 
         const credentials = await pendingCredentials;
 
-        assert.deepEqual(sourcesOf(credentials), ['new custom', 'webex']);
+        assert.deepEqual(sourcesOf(credentials), ['custom', 'webex']);
         assert.calledOnce(firstProvider.issueCertificate);
-        assert.calledOnce(secondProvider.issueCertificate);
-        // The stale response is discarded before it is verified.
+        assert.notCalled(secondProvider.issueCertificate);
         assert.calledOnceWithExactly(
           identityUtils.verifyIdentityCertificateChain,
           credentials[0].certChain,
           CUSTOMER_ROOTS_PEM,
           USER_EMAIL
         );
-        assert.calledWithMatch(
-          identity.logger.info,
-          /^identity: custom: provider changed during issuance for contactId=user-1; retrying with current provider$/
-        );
       });
 
-      it('discards credentials and retries when the provider is replaced during validation', async () => {
+      it('rejects configuration changes while validating the certificate chain', async () => {
         const firstProvider = setUpCustomProvider();
         const secondProvider = makeReplacementProvider();
         let resolveValidation;
@@ -760,26 +765,31 @@ describe('plugin-identity', () => {
 
         const pendingCredentials = identity.getCredentials('user-1');
         await validationStarted;
-        identity.setUserIdentityCertificateProvider(secondProvider);
+        assert.throws(
+          () => identity.setUserIdentityCertificateProvider(secondProvider),
+          /^Cannot change user identity configuration while credential retrieval is in progress$/
+        );
         resolveValidation();
 
-        assert.deepEqual(sourcesOf(await pendingCredentials), ['new custom', 'webex']);
+        assert.deepEqual(sourcesOf(await pendingCredentials), ['custom', 'webex']);
         assert.calledOnce(firstProvider.issueCertificate);
-        assert.calledOnce(secondProvider.issueCertificate);
+        assert.notCalled(secondProvider.issueCertificate);
       });
 
-      it('discards a pending response when its provider is removed', async () => {
+      it('rejects removing the provider while its certificate is pending', async () => {
         const provider = setUpCustomProvider();
         const {issueStarted, resolveCertificate} = deferIssuance(provider);
 
         const pendingCredentials = identity.getCredentials('user-1');
         await issueStarted;
-        identity.setUserIdentityCertificateProvider(null);
+        assert.throws(
+          () => identity.setUserIdentityCertificateProvider(null),
+          /^Cannot change user identity configuration while credential retrieval is in progress$/
+        );
         resolveCertificate({certificateChainPem: CUSTOM_CHAIN_PEM});
         const credentials = await pendingCredentials;
 
-        assert.deepEqual(sourcesOf(credentials), ['webex']);
-        assert.strictEqual((await identity.getCredentials('user-1'))[0], credentials[0]);
+        assert.deepEqual(sourcesOf(credentials), ['custom', 'webex']);
         assert.calledOnce(provider.issueCertificate);
         assert.calledOnce(webexRequest);
       });
