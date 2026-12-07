@@ -6345,7 +6345,9 @@ function getIdleCodeName(auxCodeId) {
   return auxCodeId ? granularAllIdleCodes.find((code) => code.id === auxCodeId)?.name : undefined;
 }
 
-const isGranularIdle = (state) => state.agentState === GRANULAR_AGENT_STATE_IDLE;
+function isGranularIdle(state) {
+  return state.agentState === GRANULAR_AGENT_STATE_IDLE;
+}
 
 /** Idle-code name when Idle, "Pending <code>" when Idle is pending, else the raw SDK state. */
 function getGranularDisplayState(state) {
