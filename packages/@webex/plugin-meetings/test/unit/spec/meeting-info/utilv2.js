@@ -25,7 +25,11 @@ describe('plugin-meetings', () => {
 
   describe('Meeting Info Utils V2', () => {
     beforeEach(() => {
-      MeetingInfoUtil.getHydraId = sinon.stub().returns(false);
+      sinon.stub(MeetingInfoUtil, 'getHydraId').returns(false);
+    });
+
+    afterEach(() => {
+      sinon.restore();
     });
 
     describe('#getDestinationType', () => {
@@ -67,7 +71,7 @@ describe('plugin-meetings', () => {
       });
 
       it('for conversation url ', async () => {
-        MeetingInfoUtil.isConversationUrl = sinon.stub().returns(true);
+        sinon.stub(MeetingInfoUtil, 'isConversationUrl').returns(true);
         const res = await MeetingInfoUtil.getDestinationType({
           destination: 'https://conv-a.wbx2.com/conversation/api/v1/conversations/bfb49280',
         });
