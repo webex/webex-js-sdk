@@ -573,7 +573,7 @@ CLOUD contacts are resolved via SCIM with filter queries:
 id eq "uuid1" or id eq "uuid2" or id eq "uuid3"...
 ```
 
-Batched in groups of 50. Uses the `scimQuery` utility from `common/Utils.ts`, which GETs the
+Both batched resolution and the lookup after a CLOUD contact is created escape each ID with the shared `escapeScimFilterValue` utility before placing it in a quoted SCIM clause. The utility escapes backslashes and double quotes. Batched resolution groups up to 50 IDs and uses the `scimQuery` utility from `common/Utils.ts`, which GETs the
 identity SCIM Users endpoint for the device's organization on the production or integration Webex
 API host (chosen from the WDM device URL) with the URL-encoded filter.
 

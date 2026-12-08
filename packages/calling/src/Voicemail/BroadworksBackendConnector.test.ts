@@ -734,6 +734,9 @@ describe('Voicemail Broadworks Backend Connector Test case', () => {
       '/v2.0/user/foo\\bar/VoiceMessagingMessages/1',
       '',
       '//v2.0/user/foo/VoiceMessagingMessages/1',
+      `${validMessageId}?`,
+      `${validMessageId}#`,
+      `${validMessageId}\n`,
     ];
 
     beforeEach(() => {

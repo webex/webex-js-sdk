@@ -4,7 +4,7 @@ import {getTestUtilsWebex} from '../../../common/testUtil';
 import {createCallerId} from '.';
 import log from '../../../Logger';
 import {ICallerId} from './types';
-import {CALLER_ID_FILE, UTILS_FILE} from '../../constants';
+import {UTILS_FILE} from '../../constants';
 
 const waitForMsecs = (msec: number) =>
   new Promise((resolve) => {
@@ -267,123 +267,79 @@ describe('CallerId tests', () => {
     expect(callerId['callerInfo'].num).toStrictEqual('5888');
   });
 
-  describe('parseSipUri hardening', () => {
-    const warnSpy = jest.spyOn(log, 'warn');
-    let sipUriCallerId: ICallerId;
-
-    beforeAll(() => {
-      sipUriCallerId = createCallerId(webex, () => log.log('dummy print', {}));
+  it.each([
+    ['sip', 'sip:5550100@example.test', '5550100'],
+    ['uppercase SIP', 'SIP:5550100@example.test', '5550100'],
+    ['SIPS', 'sips:5550100@example.test', '5550100'],
+    ['TEL', 'tel:+15550100', '+15550100'],
+  ])('publishes recognized caller identity for %s', (_label, identity, number) => {
+    const emit = jest.fn();
+    const resolver = createCallerId(webex, emit);
+    const result = resolver.fetchCallerDetails({
+      'p-asserted-identity': identity,
+      from: '"Desk" <sip:5550199@example.test>',
     });
 
-    beforeEach(() => {
-      warnSpy.mockClear();
+    expect(result).toMatchObject({name: 'Desk', num: number});
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({name: 'Desk', num: number}));
+  });
+
+  describe('caller identity from headers', () => {
+    it.each([
+      ['"Mira" <sips:+15550100@example.test>', 'Mira', '+15550100'],
+      ['"Front <Desk>" <sips:+15550100@example.test>', 'Front <Desk>', '+15550100'],
+      ['"Mira" <TEL:+15550100;ext=4>', 'Mira', '+15550100'],
+      ['"Jean D\'Arc" <sip:5550100@example.test>;tag=sample', "Jean D'Arc", '5550100'],
+      ['sip:5550100@example.test', undefined, '5550100'],
+      ['Display only', 'Display only', undefined],
+      ['', undefined, undefined],
+    ])('derives display information for %p', (identity, name, num) => {
+      const emit = jest.fn();
+      const resolver = createCallerId(webex, emit);
+      const result = resolver.fetchCallerDetails({'p-asserted-identity': identity});
+
+      expect(result).toMatchObject({name, num});
+      if (name || num) {
+        expect(emit).toHaveBeenCalledTimes(1);
+        expect(emit).toHaveBeenCalledWith(expect.objectContaining({name, num}));
+      } else {
+        expect(emit).not.toHaveBeenCalled();
+      }
     });
 
-    it('handles crafted SIP URI safely', () => {
-      const cases: {
-        input: string;
-        expectedName?: string;
-        expectedNum?: string;
-        nameWarn: boolean;
-        numWarn: boolean;
-      }[] = [
-        {
-          input: '"Eve" <sip:12ab34@domain>',
-          expectedName: 'Eve',
-          expectedNum: undefined,
-          nameWarn: false,
-          numWarn: true,
-        },
-        {
-          input: '<sip:@domain>',
-          expectedName: undefined,
-          expectedNum: undefined,
-          nameWarn: true,
-          numWarn: true,
-        },
-        {
-          input: 'sip:1234567890@domain',
-          expectedName: undefined,
-          expectedNum: '1234567890',
-          nameWarn: true,
-          numWarn: false,
-        },
-        {
-          input: '"Mallory" <tel:1234567890@domain>',
-          expectedName: 'Mallory',
-          expectedNum: undefined,
-          nameWarn: false,
-          numWarn: true,
-        },
-        {
-          input: 'garbage-with-no-delimiters',
-          expectedName: 'garbage-with-no-delimiters',
-          expectedNum: undefined,
-          nameWarn: false,
-          numWarn: true,
-        },
-        {
-          input: '',
-          expectedName: undefined,
-          expectedNum: undefined,
-          nameWarn: true,
-          numWarn: true,
-        },
-      ];
-
-      cases.forEach(({input, expectedName, expectedNum, nameWarn, numWarn}) => {
-        warnSpy.mockClear();
-
-        let result: DisplayInformation | undefined;
-
-        expect(() => {
-          result = sipUriCallerId['parseSipUri'](input);
-        }).not.toThrow();
-
-        expect(result?.name).toStrictEqual(expectedName);
-        expect(result?.num).toStrictEqual(expectedNum);
-
-        if (nameWarn) {
-          expect(warnSpy).toHaveBeenCalledWith('Name field not found!', {
-            file: CALLER_ID_FILE,
-            method: 'parseSipUri',
-          });
-        }
-
-        if (numWarn) {
-          expect(warnSpy).toHaveBeenCalledWith('Number field not found!', {
-            file: CALLER_ID_FILE,
-            method: 'parseSipUri',
-          });
-        }
+    it.each([
+      ['non-phone user', '"Primary" <sip:person@example.test>'],
+      ['phone punctuation only', '"Primary" <sip:+-@example.test>'],
+      ['empty user', '"Primary" <sip:@example.test>'],
+    ])('fills only the missing number from From for %s', (_label, identity) => {
+      const emit = jest.fn();
+      const resolver = createCallerId(webex, emit);
+      const result = resolver.fetchCallerDetails({
+        'p-asserted-identity': identity,
+        from: '"Fallback" <sip:5550199@example.test>',
       });
+
+      expect(result).toMatchObject({name: 'Primary', num: '5550199'});
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({name: 'Primary', num: '5550199'}));
     });
 
-    it('valid SIP URI parsed unchanged', () => {
-      const cases: {input: string; expectedName?: string; expectedNum?: string}[] = [
-        {
-          input: `"John O' Connor - (Guest)" <sip:1234567890@domain>`,
-          expectedName: "John O' Connor - (Guest)",
-          expectedNum: '1234567890',
-        },
-        {
-          input: '"John O\'Connor - ( Guest )" <sip:5888@10.155.4.7;user=phone>',
-          expectedName: "John O'Connor - ( Guest )",
-          expectedNum: '5888',
-        },
-        {
-          input: '"Alice" <sip:5889@64941297.int10.bcld.webex.com>;tag=1932136170-1654008881246',
-          expectedName: 'Alice',
-          expectedNum: '5889',
-        },
-      ];
-
-      cases.forEach(({input, expectedName, expectedNum}) => {
-        const result = sipUriCallerId['parseSipUri'](input);
-
-        expect(result.name).toStrictEqual(expectedName);
-        expect(result.num).toStrictEqual(expectedNum);
+    it('strips control characters and limits display names before publishing', () => {
+      const emit = jest.fn();
+      const resolver = createCallerId(webex, emit);
+      const name = 'A'.repeat(300);
+      const result = resolver.fetchCallerDetails({
+        'p-asserted-identity': [
+          '"',
+          String.fromCharCode(27),
+          name,
+          '" <sip:5550100@example.test>',
+        ].join(''),
       });
+      const expected = {name: 'A'.repeat(256), num: '5550100'};
+
+      expect(result).toMatchObject(expected);
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining(expected));
     });
   });
 });

@@ -1117,10 +1117,10 @@ describe('ContactClient Tests', () => {
     });
 
     it('normal contactId resolves unchanged', async () => {
-      // escapeScimValue must be a no-op for a well-formed value with no metacharacters.
+      // escapeScimFilterValue must be a no-op for a well-formed value with no metacharacters.
       const normalContactId = '801bb994-343b-4f6b-97ae-d13c91d4b877';
 
-      expect(utils.escapeScimValue(normalContactId)).toEqual(normalContactId);
+      expect(utils.escapeScimFilterValue(normalContactId)).toEqual(normalContactId);
 
       // End-to-end: createContact for a normal CLOUD contactId still produces the
       // byte-identical SCIM filter/URL as before escaping was introduced.

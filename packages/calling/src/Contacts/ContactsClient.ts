@@ -37,7 +37,12 @@ import {
   GroupType,
 } from './types';
 
-import {escapeScimValue, scimQuery, serviceErrorCodeHandler, uploadLogs} from '../common/Utils';
+import {
+  escapeScimFilterValue,
+  scimQuery,
+  serviceErrorCodeHandler,
+  uploadLogs,
+} from '../common/Utils';
 
 /**
  * `ContactsClient` module is designed to offer a set of APIs for retrieving and updating contacts and groups from the contacts-service.
@@ -390,7 +395,7 @@ export class ContactsClient implements IContacts {
           try {
             const contactIdListChunk = contactIdList.slice(i, i + MAX_CONTACTS_PER_QUERY);
             const query = contactIdListChunk
-              .map((item) => `${SCIM_ID_FILTER} "${escapeScimValue(item)}"`)
+              .map((item) => `${SCIM_ID_FILTER} "${escapeScimFilterValue(item)}"`)
               .join(OR);
             const result = await scimQuery(query);
 
@@ -799,7 +804,7 @@ export class ContactsClient implements IContacts {
       };
 
       if (contact.contactType === ContactType.CLOUD && newContact.contactId) {
-        const query = `${SCIM_ID_FILTER} "${escapeScimValue(newContact.contactId)}"`;
+        const query = `${SCIM_ID_FILTER} "${escapeScimFilterValue(newContact.contactId)}"`;
         const res = await scimQuery(query);
         const resolvedContact = this.resolveCloudContacts(
           Object.fromEntries([[newContact.contactId, newContact]]) as ContactIdContactInfo,

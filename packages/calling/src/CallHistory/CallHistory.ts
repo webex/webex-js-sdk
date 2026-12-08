@@ -123,7 +123,7 @@ export class CallHistory extends Eventing<CallHistoryEventTypes> implements ICal
    * @returns The clamped/validated limit to use in the Janus query.
    */
   private clampLimit(limit: number): number {
-    if (typeof limit !== 'number' || Number.isNaN(limit) || !Number.isFinite(limit)) {
+    if (!Number.isFinite(limit)) {
       return LIMIT;
     }
 
@@ -145,20 +145,25 @@ export class CallHistory extends Eventing<CallHistoryEventTypes> implements ICal
     sort: SORT = SORT.DEFAULT,
     sortBy: SORT_BY = SORT_BY.DEFAULT
   ): Promise<JanusResponseEvent> {
-    /*
-      1. Mandatory field for Janus API - fromDate
-      2. Calculating the fromDate by deducting the NUMBER_OF_DAYS with the current date
-     */
     const date = new Date();
+    const now = date.getTime();
+    const dayOfMonth = date.getDate();
+    let normalizedDays = Number.isFinite(days) ? Math.max(0, Math.floor(days)) : NUMBER_OF_DAYS;
+
+    if (!Number.isFinite(date.setDate(dayOfMonth - normalizedDays))) {
+      normalizedDays = NUMBER_OF_DAYS;
+      date.setTime(now);
+      date.setDate(dayOfMonth - normalizedDays);
+    }
+
     const callingBackend = getCallingBackEnd(this.webex);
-    date.setDate(date.getDate() - days);
     this.fromDate = date.toISOString();
     const sortByParam = Object.values(SORT_BY).includes(sortBy) ? sortBy : SORT_BY.DEFAULT;
     const sortParam = Object.values(SORT).includes(sort) ? sort : SORT.DEFAULT;
     const clampedLimit = this.clampLimit(limit);
 
     log.info(
-      `${METHOD_START_MESSAGE} with days=${days}, limit=${limit}, sort=${sortParam}, sortBy=${sortByParam}`,
+      `${METHOD_START_MESSAGE} with days=${normalizedDays}, limit=${clampedLimit}, sort=${sortParam}, sortBy=${sortByParam}`,
       this.loggerContext
     );
 
