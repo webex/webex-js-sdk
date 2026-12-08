@@ -148,6 +148,27 @@ describe('plugin-metrics', () => {
       });
     });
 
+    describe('#shutdownBatchers()', () => {
+      it('cancels pending sends and settles submissions during and after shutdown', async () => {
+        const pending = [
+          metrics.submit('generic'),
+          metrics.submitClientMetrics('client'),
+          metrics.submitClientMetrics('prelogin', {}, preLoginId),
+        ];
+        await promiseTick(50);
+        assert.isAbove(clock.countTimers(), 0);
+
+        pending.push(metrics.submitClientMetrics('preparing'));
+        metrics.shutdownBatchers();
+        metrics.shutdownBatchers();
+
+        assert.deepEqual(await Promise.all(pending), new Array(pending.length).fill(undefined));
+        assert.isUndefined(await metrics.submitClientMetrics('after-shutdown'));
+        assert.equal(clock.countTimers(), 0);
+        assert.notCalled(webex.request);
+      });
+    });
+
     describe('#getClientMetricsPayload()', () => {
       it('returns the expected payload', () => {
         webex.credentials.supertoken = new Token(

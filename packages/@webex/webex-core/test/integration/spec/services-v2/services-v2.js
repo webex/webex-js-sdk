@@ -38,6 +38,18 @@ describe('webex-core', () => {
     let servicesEU;
     let catalog;
     let catalogEU;
+    const testClients = [];
+
+    const createTestClient = (options) => {
+      const client = new WebexCore(options);
+      testClients.push(client);
+
+      return client;
+    };
+
+    afterEach('shut down metrics batchers', () => {
+      testClients.splice(0).forEach((client) => client.internal.metrics.shutdownBatchers());
+    });
 
     before('create users', () =>
       Promise.all([
@@ -68,8 +80,8 @@ describe('webex-core', () => {
         },
         replace: true,
       });
-      webex = new WebexCore({credentials: {supertoken: webexUser.token}});
-      webexEU = new WebexCore({credentials: {supertoken: webexUserEU.token}});
+      webex = createTestClient({credentials: {supertoken: webexUser.token}});
+      webexEU = createTestClient({credentials: {supertoken: webexUserEU.token}});
       services = webex.internal.services;
       servicesEU = webexEU.internal.services;
       catalog = services._getCatalog();
@@ -322,7 +334,7 @@ describe('webex-core', () => {
         assert.notDeepEqual(catalog._getAllServiceDetails(), catalogEU._getAllServiceDetails()));
 
       it('should not attempt to collect catalogs without authorization', (done) => {
-        const otherWebex = new WebexCore();
+        const otherWebex = createTestClient();
         const initServiceCatalogs = sinon.stub(otherWebex.internal.services, 'initServiceCatalogs');
 
         setTimeout(() => {
@@ -334,7 +346,7 @@ describe('webex-core', () => {
       });
 
       it('blocks webex.ready until services.ready flips when waitForCatalogInit is enabled', async () => {
-        const gatedWebex = new WebexCore({
+        const gatedWebex = createTestClient({
           credentials: {supertoken: webexUser.token},
           config: {services: {waitForCatalogInit: true}},
         });
@@ -783,6 +795,9 @@ describe('webex-core', () => {
     describe('#validateUser()', () => {
       const unauthWebex = new WebexCore();
       const unauthServices = unauthWebex.internal.services;
+      after('shut down unauthenticated metrics batchers', () =>
+        unauthWebex.internal.metrics.shutdownBatchers()
+      );
       let sandbox = null;
 
       const getActivationRequest = (requestStub, useUserOnboarding = false) => {
@@ -979,7 +994,7 @@ describe('webex-core', () => {
       });
 
       it('uses the user-onboarding service when useUserOnboardingServiceForActivations config is true', () => {
-        const userOnboardingWebex = new WebexCore({
+        const userOnboardingWebex = createTestClient({
           config: {
             services: {
               useUserOnboardingServiceForActivations: true,
@@ -1062,8 +1077,9 @@ describe('webex-core', () => {
             const waitForService = services.waitForService({name, timeout});
 
             assert.called(submitMetrics);
-            assert.isRejected(waitForService);
             assert.isTrue(catalog.isReady);
+
+            return assert.isRejected(waitForService);
           });
         });
 
@@ -1145,6 +1161,9 @@ describe('webex-core', () => {
       const unauthWebex = new WebexCore({config: {credentials: {federation: true}}});
       const unauthServices = unauthWebex.internal.services;
       const forceRefresh = true;
+      after('shut down unauthenticated metrics batchers', () =>
+        unauthWebex.internal.metrics.shutdownBatchers()
+      );
 
       it('updates the preauth catalog with email along with additional timestamp to address cache control', (done) => {
         const updateServiceSpy = sinon.spy(unauthServices, 'updateServices');
@@ -1188,6 +1207,9 @@ describe('webex-core', () => {
     describe('#collectSigninCatalog()', () => {
       const unauthWebex = new WebexCore({config: {credentials: {federation: true}}});
       const unauthServices = unauthWebex.internal.services;
+      after('shut down unauthenticated metrics batchers', () =>
+        unauthWebex.internal.metrics.shutdownBatchers()
+      );
 
       it('requires an email as the parameter', () =>
         unauthServices.collectSigninCatalog().catch((e) => {

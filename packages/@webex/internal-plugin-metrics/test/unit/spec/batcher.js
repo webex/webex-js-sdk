@@ -54,6 +54,49 @@ describe('plugin-metrics', () => {
       clock.uninstall();
     });
 
+    describe('#shutdown()', () => {
+      [false, true].forEach((retryScheduled) => {
+        it(`stops retries when the failed request ${
+          retryScheduled ? 'has scheduled a retry' : 'is still in flight'
+        }`, async () => {
+          const {batcher} = webex.internal.metrics;
+          webex.request.restore();
+          let failRequest;
+          const request = sinon.stub(webex, 'request').callsFake(
+            (options) =>
+              new Promise((resolve, reject) => {
+                failRequest = () =>
+                  reject(
+                    new WebexHttpError.NetworkOrCORSError({
+                      statusCode: 0,
+                      options: {...options, headers: {}},
+                    })
+                  );
+              })
+          );
+
+          const pending = batcher.request({key: 'testMetric'});
+          await promiseTick(50);
+          await clock.tickAsync(config.metrics.batcherWait);
+          assert.calledOnce(request);
+
+          if (retryScheduled) {
+            failRequest();
+            await promiseTick(50);
+            assert.equal(clock.countTimers(), 1);
+          }
+
+          batcher.shutdown();
+          if (!retryScheduled) failRequest();
+
+          assert.isUndefined(await pending);
+          await promiseTick(50);
+          assert.equal(clock.countTimers(), 0);
+          assert.calledOnce(request);
+        });
+      });
+    });
+
     describe('#request()', () => {
       describe('when the request completes successfully', () => {
         it('clears the queue', () => {

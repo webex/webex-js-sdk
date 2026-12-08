@@ -59,6 +59,8 @@ describe('webex-core', () => {
       );
     });
 
+    afterEach('shut down metrics batchers', () => webex?.internal.metrics?.shutdownBatchers());
+
     describe('#status()', () => {
       it('updates ready when services ready', () => {
         assert.equal(catalog.status.postauth.ready, true);
@@ -433,12 +435,11 @@ describe('webex-core', () => {
           return Promise.resolve();
         }));
 
-      it('returns a resolved promise once ready', () => {
+      it('returns a resolved promise once ready', () =>
         catalog
           .waitForCatalog('postauth', 1)
           .then(() => assert(true, 'promise resolved'))
-          .finally(() => catalog.updateServiceGroups('postauth', formattedHM.services));
-      });
+          .finally(() => catalog.updateServiceGroups('postauth', formattedHM.services)));
     });
 
     describe('#updateServiceGroups()', () => {

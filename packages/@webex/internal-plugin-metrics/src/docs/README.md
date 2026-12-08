@@ -24,6 +24,11 @@ broader facts.
 Related context: [documentation index](../../docs/index.md) ·
 [documentation agent instructions](../../AGENTS.md)
 
+Call `webex.internal.metrics.shutdownBatchers()` when disposing of a test client or other
+short-lived client. It closes that instance's legacy, client, and pre-login metrics queues,
+cancels scheduled flushes and retries, and resolves discarded submissions with `undefined`.
+An HTTP request already started can settle under its normal timeout.
+
 ## Metadata
 
 | Field         | Value                                                        |

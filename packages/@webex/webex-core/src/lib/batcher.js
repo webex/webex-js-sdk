@@ -26,6 +26,10 @@ const Batcher = WebexPlugin.extend({
         return [];
       },
     },
+    isShutdown: {
+      type: 'boolean',
+      default: false,
+    },
   },
 
   derived: {
@@ -45,12 +49,22 @@ const Batcher = WebexPlugin.extend({
    * @returns {Promise<mixed>}
    */
   request(item) {
+    if (this.isShutdown) {
+      return Promise.resolve();
+    }
+
     // So far, I can't find a way to avoid three layers of nesting here.
     /* eslint max-nested-callbacks: [0] */
     const defer = new Defer();
 
     this.fingerprintRequest(item)
       .then((idx) => {
+        if (this.isShutdown) {
+          defer.resolve();
+
+          return;
+        }
+
         if (this.deferreds.has(idx)) {
           defer.resolve(this.deferreds.get(idx).promise);
 
@@ -67,7 +81,9 @@ const Batcher = WebexPlugin.extend({
             );
 
             this.enqueue(req)
-              .then(() => this.bounce())
+              .then(() => {
+                if (!this.isShutdown) this.bounce();
+              })
               .catch((reason) => defer.reject(reason));
           })
           .catch((reason) => defer.reject(reason));
@@ -78,13 +94,27 @@ const Batcher = WebexPlugin.extend({
   },
 
   /**
+   * Closes this queue and resolves discarded requests with undefined.
+   * @returns {void}
+   */
+  shutdown() {
+    if (this.isShutdown) return;
+
+    this.isShutdown = true;
+    this.bounce.cancel();
+    this.queue = [];
+    this.deferreds.forEach((defer) => defer.resolve());
+    this.deferreds.clear();
+  },
+
+  /**
    * Adds an item to the queue.
    * Intended to be overridden
    * @param {mixed} req
    * @returns {Promise<undefined>}
    */
   enqueue(req) {
-    this.queue.push(req);
+    if (!this.isShutdown) this.queue.push(req);
 
     return Promise.resolve();
   },
@@ -105,15 +135,23 @@ const Batcher = WebexPlugin.extend({
    * @returns {Promise<undefined>}
    */
   executeQueue() {
+    if (this.isShutdown) return Promise.resolve();
+
     const queue = this.queue.splice(0, this.config.batcherMaxCalls);
 
     return new Promise((resolve) => {
       resolve(
         this.prepareRequest(queue)
-          .then((payload) =>
-            this.submitHttpRequest(payload).then((res) => this.handleHttpSuccess(res))
-          )
+          .then((payload) => {
+            if (this.isShutdown) return undefined;
+
+            return this.submitHttpRequest(payload).then((res) =>
+              this.isShutdown ? undefined : this.handleHttpSuccess(res)
+            );
+          })
           .catch((reason) => {
+            if (this.isShutdown) return undefined;
+
             if (reason instanceof WebexHttpError) {
               // Some batched requests (for example GET-based batches) do not
               // have reason.options.body, so handleHttpError() may reject
@@ -140,7 +178,9 @@ const Batcher = WebexPlugin.extend({
           })
       );
     }).catch((reason) => {
-      this.logger.error(process.env.NODE_ENV === 'production' ? reason : reason.stack);
+      if (!this.isShutdown) {
+        this.logger.error(process.env.NODE_ENV === 'production' ? reason : reason.stack);
+      }
       // executeQueue() is triggered via cappedDebounce(), which does not
       // propagate promise chains. Re-throwing here causes global unhandled
       // promise rejections even when request callers handle their own promise.

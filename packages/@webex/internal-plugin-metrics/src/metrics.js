@@ -158,6 +158,16 @@ const Metrics = WebexPlugin.extend({
     return this.networkTelemetry.stop();
   },
 
+  /**
+   * Closes this plugin's three delivery queues and discards pending metrics.
+   * @returns {void}
+   */
+  shutdownBatchers() {
+    this.batcher.shutdown();
+    this.clientMetricsBatcher.shutdown();
+    this.clientMetricsPreloginBatcher.shutdown();
+  },
+
   submit(key, value) {
     return this.batcher.request({key, ...value});
   },
