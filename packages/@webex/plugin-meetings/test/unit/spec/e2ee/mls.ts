@@ -806,6 +806,16 @@ describe('plugin-meetings', () => {
 
     describe('joining before the LLM is connected', () => {
       const urlWithoutFeature = 'https://mes.webex.com/group-1#v4';
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+      });
+
+      afterEach(() => {
+        session.cleanUp();
+        clock.restore();
+      });
 
       const initializeWithUrl = (serviceUrl) => session.initialize({...config, serviceUrl});
 
@@ -888,19 +898,13 @@ describe('plugin-meetings', () => {
       });
 
       describe('LLM connect timeout', () => {
-        let clock;
         let joinFailure;
 
         beforeEach(async () => {
-          clock = sinon.useFakeTimers();
           joinFailure = sinon.stub();
           stubLogger();
           await initializeWithUrl(urlWithoutFeature);
           session.on('joinFailure', joinFailure);
-        });
-
-        afterEach(() => {
-          clock.restore();
         });
 
         it('emits joinFailure when the LLM does not connect in time', () => {
