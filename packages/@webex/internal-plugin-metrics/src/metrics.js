@@ -188,6 +188,7 @@ const Metrics = WebexPlugin.extend({
    */
   waitForNewSession() {
     this.restoreBatcher('clientMetricsPreloginBatcher');
+    // Keep one credential listener when logout runs again before the next sign-in.
     this.stopListening(this.webex, 'change:credentials.supertoken', this.restoreSessionBatchers);
     this.listenTo(this.webex, 'change:credentials.supertoken', this.restoreSessionBatchers);
   },
