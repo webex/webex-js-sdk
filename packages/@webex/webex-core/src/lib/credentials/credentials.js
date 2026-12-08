@@ -17,7 +17,6 @@ import grantErrors, {OAuthError} from './grant-errors';
 import {filterScope, diffScopes, sortScope} from './scope';
 import Token from './token';
 import TokenCollection from './token-collection';
-import {METRICS} from '../constants';
 
 /**
  * @class
@@ -355,12 +354,6 @@ const Credentials = WebexPlugin.extend({
       const failReason = reason?.body ?? reason;
       this.logger.warn(`credentials: failed to downscope supertoken to "${scope}"`, failReason);
       this.logger.trace(`credentials: falling back to supertoken for ${scope}`);
-      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED, {
-        fields: {
-          requestedScope: scope,
-          failReason,
-        },
-      });
 
       return Promise.resolve(new Token({scope, ...this.supertoken.serialize()}), {
         parent: this,
@@ -638,10 +631,6 @@ const Credentials = WebexPlugin.extend({
         if (invalidScopes !== '') {
           this.logger.warn(
             `credentials: "${invalidScopes}" scope(s) are invalid because not listed in the supertoken, they will be excluded from user token requests.`
-          );
-          this.webex.internal.metrics.submitClientMetrics(
-            METRICS.JS_SDK_CREDENTIALS_TOKEN_REFRESH_SCOPE_MISMATCH,
-            {fields: {invalidScopes}}
           );
         }
 

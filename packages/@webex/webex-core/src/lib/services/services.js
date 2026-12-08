@@ -3,7 +3,7 @@ import sha256 from 'crypto-js/sha256';
 import {union, forEach, isString} from 'lodash';
 import WebexPlugin from '../webex-plugin';
 
-import METRICS from '../metrics';
+import {reportServiceNotFound} from '../metrics';
 import {
   clearCatalogAuthFailure,
   getCatalogAuthFailure,
@@ -893,9 +893,7 @@ const Services = WebexPlugin.extend({
         return Promise.resolve(url);
       }
 
-      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
-        fields: {service_name: name},
-      });
+      reportServiceNotFound(this.webex, name);
 
       return Promise.reject(
         this._serviceLookupError(`services: service '${name}' was not found in any of the catalogs`)
@@ -918,9 +916,7 @@ const Services = WebexPlugin.extend({
           .catch(() => undefined);
 
       Promise.all(groupsToCheck.map((group) => checkCatalog(group))).then(() => {
-        this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
-          fields: {service_name: name},
-        });
+        reportServiceNotFound(this.webex, name);
         reject(this._serviceLookupError(`services: service '${name}' was not found after waiting`));
       });
     });

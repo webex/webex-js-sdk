@@ -906,13 +906,10 @@ describe('webex-core', () => {
             assert.equal(t.access_token, credentials.supertoken.access_token);
             assert.calledWith(
               credentials.logger.warn,
-              'credentials: failed to downscope supertoken to "scope2"'
+              'credentials: failed to downscope supertoken to "scope2"',
+              failReason
             );
-            assert.calledWith(
-              webex.internal.metrics.submitClientMetrics,
-              'JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED',
-              {fields: {failReason, requestedScope: 'scope2'}}
-            );
+            assert.notCalled(webex.internal.metrics.submitClientMetrics);
           });
         });
       });
@@ -1427,11 +1424,7 @@ describe('webex-core', () => {
             credentials.logger.warn,
             `credentials: "${invalidScopes}" scope(s) are invalid because not listed in the supertoken, they will be excluded from user token requests.`
           );
-          assert.calledWith(
-            webex.internal.metrics.submitClientMetrics,
-            'JS_SDK_CREDENTIALS_TOKEN_REFRESH_SCOPE_MISMATCH',
-            {fields: {invalidScopes}}
-          );
+          assert.notCalled(webex.internal.metrics.submitClientMetrics);
           assert.calledWith(credentials.downscope, 'scope1');
         });
       });
