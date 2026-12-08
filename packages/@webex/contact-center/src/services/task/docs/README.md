@@ -497,7 +497,8 @@ object can be reachable under an old and a new key while it is re-keyed; `update
 alias other than the new `interactionId`, and removal deletes all aliases.
 
 On a region switch, TaskManager retires the old tasks, stops their actors and timers, and releases
-WebRTC microphone tracks. The replacement socket uses the same TaskManager listeners to hydrate
+WebRTC microphone tracks, while retaining the Calling call reference and its listeners for the normal
+call lifecycle. The replacement socket uses the same TaskManager listeners to hydrate
 fresh tasks. Applications pause task controls during recovery and read the current tasks when the
 station is ready. ContactCenter clears pending AI summaries when it pauses the old RTD subscription.
 If microphone permission is granted after the old Task is retired, WebRTC releases the granted

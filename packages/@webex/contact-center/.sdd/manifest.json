@@ -430,6 +430,7 @@
       "path": "src/services/core",
       "canonical_spec": "src/services/core/docs/README.md",
       "coverage_status": "Partial",
+      "characterization_baseline": "test/unit/spec/services/core/websocket/connection-service.ts",
       "coverage_evidence": "Canonical spec is structurally complete with 15/15 required documentation fields and source/test evidence mapped by requirement. Independent PR #5088 remediation validation completed on claude-code (2026-07-15); coverage remains Partial until post-baseline promotion criteria are satisfied. Migrated on 2026-11-16 from the older ai-docs layout to the source-local repo-standards spec; coverage is carried, not reassessed, and coverage review remains pending. Independent validation on 2026-11-17 passed with warnings (0 Blocking, 0 Important, 4 Minor; validator runtime 01a1e76f-2293-79a0-9f8f-f060038448dd); no coverage promotion was performed.",
       "contracts": {
         "provides": [
@@ -481,6 +482,7 @@
       "path": "src/services/task",
       "canonical_spec": "src/services/task/docs/README.md",
       "coverage_status": "Partial",
+      "characterization_baseline": "test/unit/spec/services/task/TaskManager.ts",
       "coverage_evidence": "Canonical spec is structurally complete with 15/15 required documentation fields and source/test evidence mapped by requirement. Independent PR #5088 remediation validation completed on claude-code (2026-07-15); AI summary method, delivery, enablement, and cleanup updates are pending independent review (2026-10-06); coverage remains Partial until post-baseline promotion criteria are satisfied. Migrated on 2026-11-16 from the older ai-docs layout to the source-local repo-standards spec; coverage is carried, not reassessed, and coverage review remains pending. Independent validation on 2026-11-17 passed with warnings (0 Blocking, 0 Important, 4 Minor; validator runtime 01a1e76f-2293-79a0-9f8f-f060038448dd); no coverage promotion was performed.",
       "contracts": {
         "provides": [
@@ -670,7 +672,7 @@
         "publication": "internal",
         "source_kind": "repository-path",
         "source": "src/services/core/aqm-reqs.ts",
-        "summary": "AqmReqs request/notification correlation, WebexRequest HTTP calls, WebSocketManager socket lifecycle, ConnectionService subscribe/connect, ordinary reconnect, recognized primary 409 effective-region routing, and shared error helpers. Recognized 409s without an accepted gateway change preserve Tasks/media; HTTP 429/5xx subscribe failures retain the ordinary retry interval. ConnectionService owns regional timing, filtering, snapshots and diagnostics, and requests ContactCenter station restoration through events with explicit success/failure acknowledgement. ContactCenter owns station operations and availability without an application callback configuration. Specified in src/services/core/docs/README.md."
+        "summary": "AqmReqs request/notification correlation, WebexRequest HTTP calls, WebSocketManager socket lifecycle, ConnectionService subscribe/connect, ordinary reconnect, recognized primary 409 effective-region routing, and shared error helpers. Recognized 409s without an accepted gateway change preserve Tasks/media; Network errors, offline checks, timeouts and HTTP 429/5xx subscribe failures retain the ordinary retry interval after a mismatch. ConnectionService owns regional timing, filtering, snapshots and diagnostics, and requests ContactCenter station restoration through events with explicit success/failure acknowledgement. ContactCenter owns station operations and availability without an application callback configuration. Specified in src/services/core/docs/README.md."
       },
       "contact-center-metrics": {
         "kind": "event",

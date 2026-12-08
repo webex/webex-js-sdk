@@ -120,8 +120,6 @@ export default class TaskManager extends EventEmitter {
       this.removeTaskFromCollection(task);
     }
     this.taskCollection = {};
-    this.call = undefined;
-    this.webCallingService.cleanUpCall();
   }
 
   public handleRealtimeWebsocketEvent(event: string) {

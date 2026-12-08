@@ -1317,10 +1317,6 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
 
       const resp = await this.stationLoginInternal(data);
-      const dialNumber =
-        data.loginOption === LoginOption.BROWSER
-          ? this.getDeviceId(data.loginOption, data.dialNumber)
-          : data.dialNumber;
       this.updateWellnessSession(resp.data.agentSessionId);
       Object.assign(this.agentConfig, {
         currentTeamId: resp.data.teamId || this.agentConfig.currentTeamId,
@@ -1329,9 +1325,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         lastIdleCodeChangeTimestamp: resp.data.lastIdleCodeChangeTimestamp ?? undefined,
         isAgentLoggedIn: true,
         deviceType: data.loginOption,
-        defaultDn: dialNumber,
-        dn: dialNumber,
       });
+      if (data.loginOption !== LoginOption.BROWSER) {
+        this.agentConfig.defaultDn = data.dialNumber;
+        this.agentConfig.dn = data.dialNumber;
+      }
       if (manual && data.loginOption === LoginOption.BROWSER) {
         this.configureStationCalling(data.loginOption);
         this.webCallingService.ensureWebCallingLine();
@@ -2646,6 +2644,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         !this.webCallingService.isVoiceReady())
     )
       return;
+    if (channelType?.length === 0) {
+      this.cancelAutoAvailable();
+
+      return;
+    }
     this.pendingAutoAvailable = false;
     connection.publishRegionState({...state, autoAvailable: 'requesting'});
     const startedAt = Date.now();
@@ -2885,14 +2888,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       if (!dialNumber && profile.deviceType === loginOption) dialNumber = profile.dn;
     }
     if (loginOption) {
-      if (loginOption === LoginOption.BROWSER)
-        dialNumber = this.getDeviceId(loginOption, dialNumber);
       this.configureStationCalling(loginOption);
-      Object.assign(this.agentConfig, {
-        deviceType: loginOption,
-        defaultDn: dialNumber,
-        dn: dialNumber,
-      });
+      this.agentConfig.deviceType = loginOption;
+      if (loginOption !== LoginOption.BROWSER) {
+        this.agentConfig.defaultDn = dialNumber;
+        this.agentConfig.dn = dialNumber;
+      }
       if (loginOption === LoginOption.BROWSER && (regional || stage !== 'reload'))
         this.webCallingService.ensureWebCallingLine();
       else await this.handleDeviceType(loginOption);

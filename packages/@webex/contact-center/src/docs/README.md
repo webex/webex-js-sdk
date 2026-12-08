@@ -377,8 +377,9 @@ station-recovery call has its own bounded retry budget, as in Desktop. Public st
 login and recovery fallback share the private `stationLoginInternal()` request. The retry loop selects
 the accepted reload or fallback response. After the loop, ContactCenter applies that session once and
 restores Calling and the existing Webex App hooks. Station values are resolved in the reload path.
-The accepted Profile holds the station team, device type, and dial number; reload updates returned
-values and retains omitted station details for a later fallback login.
+The accepted Profile holds the station team, device type, and dial preferences; DN/Extension login
+and reload update returned dial values. Browser login and recovery preserve the saved preferences
+and derive the WebRTC device ID when building the login request.
 Logout marks the station logged out without clearing its team, device, or dial-number preferences;
 the logged-in flag determines whether recovery can restore it.
 After station acknowledgement, ConnectionService resumes ordinary monitoring and publishes
@@ -395,7 +396,8 @@ retry driver. Only an actual gateway change from discovery or the fallback on a 
 Ordinary reconnect then uses the existing reload/fallback policy and reconnects RTD after station
 restoration. If automatic relogin is disabled or the station is logged out, it publishes
 `stationLoginRequired` and resumes RTD. An unexpected restoration failure ends recovery as unavailable.
-HTTP 429/5xx subscribe or discovery failures keep the existing ordinary reconnect interval running.
+Network errors, offline checks, timeouts and HTTP 429/5xx subscribe or discovery failures keep the
+existing ordinary reconnect interval running after a mismatch.
 
 `rtdSubscriptionStarted` starts false and records pending or active RTD setup. Setup failure,
 socket closure, and explicit teardown clear it so later initialization can subscribe again.
@@ -405,7 +407,8 @@ Station reload, login, and agent-state requests retain the existing AQM matching
 ContactCenter schedules Auto-Available after required browser voice is ready and invokes the existing
 `setAgentState()` (CONTACT_CENTER-R-015). Initial reload, ordinary reconnect, and regional recovery
 share this path. The pending flag is cleared before sending the request, and the accepted response
-updates the profile. Completion updates the Available outcome on the latest recovery snapshot,
+updates the profile. If no V2 channel still needs disconnect recovery, the pending action is cancelled
+without a state-change request. Completion updates the Available outcome on the latest recovery snapshot,
 preserving its current status and switch details. A confirmed station logout after recovery retains
 the recovered socket.
 

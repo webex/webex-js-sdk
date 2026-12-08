@@ -2840,13 +2840,18 @@ describe('TaskManager', () => {
     taskManager.taskCollection[taskId] = oldTask;
     const retire = jest.spyOn(oldTask, 'invalidateForRegionRecovery');
     const stop = jest.spyOn(oldTask.stateMachineService, 'stop');
+    const call = webCallingService.call;
 
     taskManager.invalidateRegionalTasks();
 
     expect(retire).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(taskManager.getAllTasks()).toEqual({});
-    expect(webCallingService.cleanUpCall).toHaveBeenCalledTimes(1);
+    expect(webCallingService.cleanUpCall).not.toHaveBeenCalled();
+    expect(webCallingService.call).toBe(call);
+    expect(taskManager.call).toBe(call);
+    expect(call.off).not.toHaveBeenCalled();
+    expect(call.end).not.toHaveBeenCalled();
 
     expect(webCallingService.listenerCount(LINE_EVENTS.INCOMING_CALL)).toBe(1);
     expect(webSocketManagerMock.listenerCount('message')).toBe(1);

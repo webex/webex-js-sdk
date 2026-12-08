@@ -547,6 +547,32 @@ describe('ConnectionService', () => {
     expect(events).toHaveBeenLastCalledWith({...lost, isConnectionLost: false, isSocketReconnected: true});
   });
 
+  it.each([
+    ['network error', new Error('Network error')],
+    ['network status zero', {statusCode: 0}],
+    ['subscribe timeout', new Error('Service.aqm.reqs.Timeout')],
+    ['Welcome timeout', new Error('Welcome timeout')],
+    ['offline browser', undefined],
+  ])('continues reconnecting after a 409 followed by %s', async (_name, error) => {
+    mockWebSocketManager.initWebSocket.mockRejectedValueOnce({statusCode: 409, headers: {
+      'x-wxcc-region-reason': 'REGION_MISMATCH_REGION_FAILOVER',
+    }});
+    lose();
+    await tick(5000);
+    if (error) mockWebSocketManager.initWebSocket.mockRejectedValueOnce(error);
+    else Object.defineProperty(global, 'navigator', {value: {onLine: false}, configurable: true});
+    await tick(5000);
+
+    expect(connectionService.getRecoveryState()).toEqual({
+      status: 'recovering', reason: 'region-mismatch',
+    });
+    expect(mockWebSocketManager.shouldReconnect).toBe(true);
+    Object.defineProperty(global, 'navigator', {value: {onLine: true}, configurable: true});
+    await tick(5000);
+    expect(mockWebSocketManager.hasUsableSocket()).toBe(true);
+    expect(events).toHaveBeenLastCalledWith({...lost, isConnectionLost: false, isSocketReconnected: true});
+  });
+
   it('keeps one pending connection while retry slots elapse', async () => {
     const pending = createDeferred<any>();
     mockWebSocketManager.initWebSocket.mockReturnValueOnce(pending.promise);

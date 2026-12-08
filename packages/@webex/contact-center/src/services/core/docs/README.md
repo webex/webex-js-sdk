@@ -492,7 +492,7 @@ retry timing, snapshots and diagnostics. ContactCenter owns station retry budget
 profile/device changes, and task/RTD effects. Both paths reuse the existing subscribe-and-connect WebSocketManager.
 
 An actual gateway change from U2C or its regional fallback emits `recoveryStarted`; ContactCenter pauses RTD and invalidates
-regional tasks only for an already signed-in session. A refresh or fallback that leaves the gateway unchanged retries without that cleanup. HTTP 429 and 5xx subscribe or discovery failures continue
+regional tasks only for an already signed-in session. A refresh or fallback that leaves the gateway unchanged retries without that cleanup. Network errors, offline checks, timeouts and HTTP 429/5xx subscribe or discovery failures continue
 on the existing five-second ordinary reconnect interval; 401/403 remain terminal.
 
 ## Class and component relationships

@@ -508,7 +508,8 @@ export class ConnectionService extends EventEmitter {
       }
       // Keep transient failures on the existing ordinary reconnect interval after a 409.
       const {status} = normalizeRecoveryFailure(error);
-      if (getSubscriptionMismatchReason(error) || status === 429 || status >= 500) return;
+      if (!status || getSubscriptionMismatchReason(error) || status === 429 || status >= 500)
+        return;
       this.handleReconnectFailed(error);
     }
   };

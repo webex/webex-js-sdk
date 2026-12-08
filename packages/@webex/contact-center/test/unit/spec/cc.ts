@@ -2058,8 +2058,8 @@ describe('webex.cc', () => {
       expect(webex.cc.agentConfig.deviceType).toBe(LoginOption.BROWSER);
       expect(webex.cc.agentConfig).toMatchObject({
         currentTeamId: 'teamId',
-        defaultDn: 'webrtc-agentId',
-        dn: 'webrtc-agentId',
+        defaultDn: 'saved-default-dn',
+        dn: 'saved-dn',
       });
 
       const ccEmitSpy = jest.spyOn(webex.cc, 'emit');
@@ -6683,6 +6683,40 @@ describe('webex.cc', () => {
     });
 
     describe('silentRelogin recovery', () => {
+      it('cancels deferred Available when no channel still has a disconnect reason', async () => {
+        jest.spyOn(webex.cc.webCallingService, 'isBrowserVoiceRequired').mockReturnValue(true);
+        const voiceReady = jest.spyOn(webex.cc.webCallingService, 'isVoiceReady').mockReturnValue(false);
+        send({
+          type: 'AgentChannelReloginSuccess',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            channelsMap: LOGIN_CHANNELS,
+            agentChannelStateDetailMap: {
+              telephony: channelDetail('Idle', {stateChangeReason: 'agent-wss-disconnect'}),
+              chat: channelDetail('Idle'),
+            },
+          },
+        });
+        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
+          data: {type: 'AgentChannelReloginSuccess', deviceType: LoginOption.BROWSER},
+        });
+        await webex.cc['silentRelogin']();
+        expect(webex.cc.services.connectionService.getRecoveryState()).toEqual({
+          status: 'ready', reason: 'region-switch', autoAvailable: 'waitingForVoice',
+        });
+
+        send(channelNotification('telephony', 'Idle', 'supervisor-state-change'));
+        voiceReady.mockReturnValue(true);
+        await webex.cc['requestAutoAvailable']();
+
+        expect(stateChangeV2).not.toHaveBeenCalled();
+        expect(webex.cc['pendingAutoAvailable']).toBe(false);
+        expect(webex.cc.services.connectionService.getRecoveryState()).toEqual({
+          status: 'ready', reason: 'region-switch', autoAvailable: 'cancelled',
+        });
+      });
+
       it.each([false, true])('restores only disconnected channels with browser voice required: %s', async (browserVoiceRequired) => {
         jest.spyOn(webex.cc['webCallingService'], 'isBrowserVoiceRequired').mockReturnValue(browserVoiceRequired);
         jest.spyOn(webex.cc['webCallingService'], 'isVoiceReady').mockReturnValue(false);
@@ -7174,6 +7208,7 @@ describe('regional recovery wiring', () => {
       expect(requests.filter(({resource}) => resource === '/v1/agents/reload')).toHaveLength(1);
       expect(requests.filter(({resource}) => resource === 'v1/realtime/subscribe')).toHaveLength(0);
 
+      Object.assign(cc.agentConfig, {dn: 'saved-dn', defaultDn: 'saved-default-dn'});
       primary.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS, {
         agentSessionId: 'restored-session',
         deviceType: browserVoice ? LoginOption.BROWSER : LoginOption.EXTENSION,
@@ -7199,7 +7234,8 @@ describe('regional recovery wiring', () => {
         isAgentLoggedIn: true,
         currentTeamId: 'team',
         deviceType: browserVoice ? LoginOption.BROWSER : LoginOption.EXTENSION,
-        dn: browserVoice ? `${WEB_RTC_PREFIX}agent` : '1234',
+        dn: browserVoice ? 'saved-default-dn' : '1234',
+        defaultDn: browserVoice ? 'saved-default-dn' : '1234',
         lastStateAuxCodeId: browserVoice ? '0' : 'idle',
       });
       await flush();
@@ -7387,8 +7423,13 @@ describe('regional recovery wiring', () => {
     'reuses the accepted %s profile when reload omits station details',
     async (loginOption) => {
       await withRouting(async ({cc, requests, currentRouting, connectBackup, startSwitch, advanceSwitch, login}) => {
+        Object.assign(cc.agentConfig, {dn: 'saved-dn', defaultDn: 'saved-default-dn'});
         await login(loginOption);
         const dialNumber = loginOption === LoginOption.BROWSER ? 'webrtc-agent' : '1234';
+        const preferences = {
+          dn: loginOption === LoginOption.BROWSER ? 'saved-dn' : dialNumber,
+          defaultDn: loginOption === LoginOption.BROWSER ? 'saved-default-dn' : dialNumber,
+        };
         const backup = await connectBackup();
         backup.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS, {
           teamId: undefined,
@@ -7399,7 +7440,7 @@ describe('regional recovery wiring', () => {
         }));
         await flush();
         expect(cc.agentConfig).toMatchObject({
-          currentTeamId: 'team', deviceType: loginOption, dn: dialNumber,
+          currentTeamId: 'team', deviceType: loginOption, ...preferences,
         });
 
         startSwitch('FAILBACK');
@@ -7419,6 +7460,7 @@ describe('regional recovery wiring', () => {
         });
         await flush();
         expect(cc.services.connectionService.getRecoveryState()).toMatchObject({status: 'ready'});
+        expect(cc.agentConfig).toMatchObject(preferences);
       });
     }
   );
@@ -8141,6 +8183,7 @@ describe('regional recovery wiring', () => {
       const registerLine = jest.spyOn(calling, 'registerWebCallingLine').mockImplementation(async () => {
         calling['line'] = line;
       });
+      Object.assign(cc.agentConfig, {dn: 'saved-dn', defaultDn: 'saved-default-dn'});
       await login(loginOption);
       const dialNumber = loginOption === LoginOption.BROWSER ? 'webrtc-agent' : '1234';
       const state = jest.fn();
@@ -8196,7 +8239,11 @@ describe('regional recovery wiring', () => {
         expect(calling['line']).toBe(line);
         expect(line.deregister).not.toHaveBeenCalled();
       }
-      expect([cc.agentConfig.deviceType, cc.agentConfig.dn]).toEqual([loginOption, dialNumber]);
+      expect(cc.agentConfig).toMatchObject({
+        deviceType: loginOption,
+        dn: loginOption === LoginOption.BROWSER ? 'saved-dn' : dialNumber,
+        defaultDn: loginOption === LoginOption.BROWSER ? 'saved-default-dn' : dialNumber,
+      });
       expect(requests.slice(start).map(({resource}) => resource)).toEqual([
         SUBSCRIBE_API,
         SUBSCRIBE_API,
