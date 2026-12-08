@@ -1960,6 +1960,20 @@ describe('plugin-meetings', () => {
           );
         });
 
+        it('does not register lifecycle handlers again on a Locus meeting returned for a meeting link', async () => {
+          const locusMeeting = {destinationType: DESTINATION_TYPE.LOCUS_ID, on: sinon.stub()};
+          webex.meetings.meetingInfo.fetchInfoOptions = sinon.stub().resolves({});
+          webex.meetings.createMeeting = sinon.stub().resolves(locusMeeting);
+
+          const meeting = await webex.meetings.create(
+            'meeting-link',
+            DESTINATION_TYPE.MEETING_LINK
+          );
+
+          assert.equal(meeting, locusMeeting);
+          assert.notCalled(locusMeeting.on);
+        });
+
         describe('wasm runtime performance telemetry', () => {
           const correlationId = 'wasm-corr-id';
           const benchmarkMeasurements = {
@@ -3246,7 +3260,10 @@ describe('plugin-meetings', () => {
           describe('when a meeting was already created from a Locus event for the same meeting', () => {
             const LOCUS_URL = 'https://locus.example.com/locus/api/v1/loci/1';
             const MEETING_NUMBER = '123456789';
-            const callStateForMetrics = {correlationId: 'app-correlation-id', joinTrigger: 'calendar'};
+            const callStateForMetrics = {
+              correlationId: 'app-correlation-id',
+              joinTrigger: 'calendar',
+            };
 
             let locusMeeting;
 
@@ -3256,6 +3273,7 @@ describe('plugin-meetings', () => {
                 destinationType: DESTINATION_TYPE.LOCUS_ID,
                 locusUrl: LOCUS_URL,
                 meetingNumber: MEETING_NUMBER,
+                destination: {url: LOCUS_URL, info: {webExMeetingId: MEETING_NUMBER}},
                 joinedWith: undefined,
                 updateCallStateForMetrics: sinon.stub(),
                 injectMeetingInfo: sinon.stub().resolves(),
@@ -3264,10 +3282,24 @@ describe('plugin-meetings', () => {
               webex.meetings.meetingCollection.set(locusMeeting);
             };
 
-            const mockMeetingInfo = (body) => {
-              webex.meetings.meetingInfo.fetchMeetingInfo = sinon
-                .stub()
-                .resolves({body, url: 'meetingLookupUrl'});
+            const mockMeetingInfo = (body, duringFetch = () => {}) => {
+              webex.meetings.meetingInfo.fetchMeetingInfo = sinon.stub().callsFake(async () => {
+                duringFetch();
+
+                return {body, url: 'meetingLookupUrl'};
+              });
+            };
+
+            // the new meeting exists only while its meeting info is fetched, so stub its cleanup then
+            let cleanUpStubs;
+            const stubNewMeetingCleanUp = () => {
+              const newMeeting = Object.values(webex.meetings.meetingCollection.getAll()).find(
+                (meeting) => meeting instanceof Meeting
+              );
+
+              cleanUpStubs = ['breakouts', 'webinar', 'simultaneousInterpretation'].map((key) =>
+                sinon.stub(newMeeting[key], 'cleanUp')
+              );
             };
 
             const createWithMeetingLink = () =>
@@ -3300,7 +3332,7 @@ describe('plugin-meetings', () => {
             ].forEach(({description, meetingInfo}) => {
               it(`returns the Locus meeting with ${description} and discards the new meeting`, async () => {
                 addLocusMeeting();
-                mockMeetingInfo(meetingInfo);
+                mockMeetingInfo(meetingInfo, stubNewMeetingCleanUp);
 
                 const meeting = await createWithMeetingLink();
 
@@ -3318,8 +3350,44 @@ describe('plugin-meetings', () => {
                 assert.deepEqual(Object.keys(webex.meetings.meetingCollection.getAll()), [
                   'locus-meeting-id',
                 ]);
+                cleanUpStubs.forEach((cleanUp) => assert.calledOnceWithExactly(cleanUp));
                 assertMeetingAddedNotTriggered();
               });
+            });
+
+            it('returns the Locus meeting when the Locus event created it while meeting info was being fetched', async () => {
+              mockMeetingInfo({locusUrl: LOCUS_URL}, () => {
+                stubNewMeetingCleanUp();
+                addLocusMeeting();
+              });
+
+              const meeting = await createWithMeetingLink();
+
+              assert.equal(meeting, locusMeeting);
+              assert.deepEqual(Object.keys(webex.meetings.meetingCollection.getAll()), [
+                'locus-meeting-id',
+              ]);
+              assertMeetingAddedNotTriggered();
+            });
+
+            it('keeps the new meeting when the meeting info cannot be moved to the Locus meeting', async () => {
+              addLocusMeeting({
+                injectMeetingInfo: sinon.stub().rejects(new Error('inject failed')),
+              });
+              mockMeetingInfo({locusUrl: LOCUS_URL});
+
+              const meeting = await createWithMeetingLink();
+
+              assert.instanceOf(meeting, Meeting);
+              assert.notCalled(locusMeeting.updateCallStateForMetrics);
+              assert.equal(webex.meetings.meetingCollection.get(meeting.id), meeting);
+              assert.calledWith(
+                TriggerProxy.trigger,
+                sinon.match.instanceOf(Meetings),
+                sinon.match.any,
+                EVENT_TRIGGERS.MEETING_ADDED,
+                sinon.match((payload) => payload.meeting === meeting)
+              );
             });
 
             [
@@ -3345,6 +3413,11 @@ describe('plugin-meetings', () => {
                 description: 'has no Locus URL',
                 locusMeetingOverrides: {locusUrl: undefined},
                 meetingInfo: {meetingNumber: MEETING_NUMBER},
+              },
+              {
+                description: 'has not finished its initial Locus setup',
+                locusMeetingOverrides: {destination: {url: LOCUS_URL}},
+                meetingInfo: {locusUrl: LOCUS_URL},
               },
             ].forEach(({description, locusMeetingOverrides, meetingInfo}) => {
               it(`keeps the new meeting when the other meeting ${description}`, async () => {

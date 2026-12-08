@@ -1702,6 +1702,15 @@ export default class Meetings extends WebexPlugin {
               meetingLookupUrl,
               classificationId
             ).then((createdMeeting: any) => {
+              // createMeeting() returns a Locus-created meeting in place of a new one for the same meeting
+              // (see replaceWithLocusMeeting()); its own create() already registered the handlers below.
+              if (
+                type !== DESTINATION_TYPE.LOCUS_ID &&
+                createdMeeting?.destinationType === DESTINATION_TYPE.LOCUS_ID
+              ) {
+                return Promise.resolve(createdMeeting);
+              }
+
               // If the meeting was successfully created.
               if (createdMeeting && createdMeeting.on) {
                 // Create a destruction event for the meeting.
@@ -1827,6 +1836,9 @@ export default class Meetings extends WebexPlugin {
         meeting !== newMeeting &&
         meeting.destinationType === DESTINATION_TYPE.LOCUS_ID &&
         !!meeting.locusUrl &&
+        // a meeting created from a partial hash-tree Locus has no info until its initial Locus setup finishes,
+        // and parseMeetingInfo() needs it
+        !!(meeting.destination as LocusDTO)?.info &&
         meeting.joinedWith?.state !== _JOINED_ &&
         (locusUrl ? meeting.locusUrl === locusUrl : meeting.meetingNumber === meetingNumber)
     ) as Meeting | undefined;
@@ -1835,14 +1847,15 @@ export default class Meetings extends WebexPlugin {
   /**
    * Replaces a meeting created by create() with the Locus-created meeting for the same meeting.
    *
-   * The new meeting has not been announced with MEETING_ADDED, so it is only removed from the collection.
-   * The Locus meeting takes over the caller's metrics state and the fetched meeting info.
+   * The Locus meeting takes over the fetched meeting info and the caller's metrics state. Only then is the new
+   * meeting discarded: it has not been announced with MEETING_ADDED, so it is removed from the collection and its
+   * listeners on shared Webex events are cleaned up, without a destroy or MEETING_REMOVED.
    *
    * @param {Meeting} newMeeting meeting created by create(), which is discarded
    * @param {Meeting} locusMeeting meeting created from the Locus event, which create() returns instead
    * @param {Object} meetingInfoOptions options used to fetch the meeting info of `newMeeting`
    * @param {CallStateForMetrics} callStateForMetrics call state passed to create()
-   * @returns {Promise<void>}
+   * @returns {Promise<boolean>} false if the meeting info could not be moved, in which case `newMeeting` is kept
    * @private
    * @memberof Meetings
    */
@@ -1851,20 +1864,34 @@ export default class Meetings extends WebexPlugin {
     locusMeeting: Meeting,
     meetingInfoOptions: object,
     callStateForMetrics: CallStateForMetrics | undefined
-  ) {
-    LoggerProxy.logger.info(
-      `Meetings:index#replaceWithLocusMeeting --> reusing meeting ${locusMeeting.id} created from Locus ${locusMeeting.locusUrl} instead of ${newMeeting.id}`
-    );
+  ): Promise<boolean> {
+    // setMeetingInfo() stores the lookup URL inside meetingInfo; injectMeetingInfo() takes it separately
+    const {meetingLookupUrl, ...meetingInfo} = newMeeting.meetingInfo || {};
 
-    this.meetingCollection.delete(newMeeting.id);
+    try {
+      await locusMeeting.injectMeetingInfo(meetingInfo, meetingInfoOptions, meetingLookupUrl);
+    } catch (error) {
+      LoggerProxy.logger.warn(
+        `Meetings:index#replaceWithLocusMeeting --> keeping meeting ${newMeeting.id}, failed to move its meeting info to meeting ${locusMeeting.id}: ${error.message}`
+      );
+
+      return false;
+    }
 
     if (callStateForMetrics) {
       locusMeeting.updateCallStateForMetrics(callStateForMetrics);
     }
 
-    const {meetingLookupUrl, ...meetingInfo} = newMeeting.meetingInfo || {};
+    this.meetingCollection.delete(newMeeting.id);
+    newMeeting.breakouts.cleanUp();
+    newMeeting.webinar.cleanUp();
+    newMeeting.simultaneousInterpretation.cleanUp();
 
-    await locusMeeting.injectMeetingInfo(meetingInfo, meetingInfoOptions, meetingLookupUrl);
+    LoggerProxy.logger.info(
+      `Meetings:index#replaceWithLocusMeeting --> reusing meeting ${locusMeeting.id} created from a Locus event instead of ${newMeeting.id}`
+    );
+
+    return true;
   }
 
   /**
@@ -1968,15 +1995,18 @@ export default class Meetings extends WebexPlugin {
           await meeting.fetchMeetingInfo(meetingInfoOptions);
 
           if (type !== DESTINATION_TYPE.LOCUS_ID) {
-            meetingForSameLocus = this.getUnjoinedLocusMeetingForSameMeeting(meeting);
+            const locusMeeting = this.getUnjoinedLocusMeetingForSameMeeting(meeting);
 
-            if (meetingForSameLocus) {
-              await this.replaceWithLocusMeeting(
+            if (
+              locusMeeting &&
+              (await this.replaceWithLocusMeeting(
                 meeting,
-                meetingForSameLocus,
+                locusMeeting,
                 meetingInfoOptions,
                 callStateForMetrics
-              );
+              ))
+            ) {
+              meetingForSameLocus = locusMeeting;
             }
           }
         } else {
