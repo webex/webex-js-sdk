@@ -71,13 +71,32 @@ skipInNode(describe)('plugin-meetings', () => {
           space = conversation;
         })
         .then(async () => {
+          const {services} = alice.webex.internal;
+          const clusterId = services.getClusterId(space.url);
+
+          // Log routing metadata only, not the conversation ID or credentials.
+          // eslint-disable-next-line no-console
+          console.warn('space-meeting destination diagnostics', {
+            hostname: new URL(space.url).hostname,
+            clusterId,
+            serviceName: services.getServiceFromUrl(space.url)?.name,
+            isConversationUrl: MeetingInfoUtil.isConversationUrl(space.url, alice.webex),
+            enableAdhocMeetings: alice.webex.config.meetings.experimental.enableAdhocMeetings,
+            hasPreferredWebexSite: Boolean(alice.webex.meetings.preferredWebexSite),
+          });
+          // eslint-disable-next-line no-console
+          console.warn('space-meeting: fetching meeting info with CONVERSATION_URL');
           const destinationWithType = await alice.webex.meetings.meetingInfo.fetchMeetingInfo(
             space.url,
             'CONVERSATION_URL'
           );
+          // eslint-disable-next-line no-console
+          console.warn('space-meeting: typed lookup succeeded; fetching without a type');
           const destinationNoType = await alice.webex.meetings.meetingInfo.fetchMeetingInfo(
             space.url
           );
+          // eslint-disable-next-line no-console
+          console.warn('space-meeting: untyped lookup succeeded');
 
           assert.exists(destinationNoType);
           assert.exists(destinationWithType);
