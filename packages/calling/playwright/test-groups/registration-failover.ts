@@ -1,12 +1,6 @@
 import {test, expect} from '@playwright/test';
 import {TestManager} from '../test-manager';
-import {
-  isLineRegistered,
-  getActiveMobiusUrl,
-  getDiscoveredMobiusUrls,
-  isKnownMobiusUrl,
-  DiscoveredMobiusUrls,
-} from '../utils/registration';
+import {isLineRegistered, getActiveMobiusUrl, MobiusUrlCatalog} from '../utils/registration';
 import {isMobiusWsMode} from '../test-data';
 import {CALLING_SELECTORS, AWAIT_TIMEOUT, REGISTRATION_TIMEOUT} from '../constants';
 import {MOBIUS_WS_MESSAGE, MobiusWsInterceptor} from '../utils/mobius-ws';
@@ -29,9 +23,9 @@ export function registrationFailoverTests() {
     let failback429Attempts = 0;
     const FAILBACK_RETRY_AFTER_SECONDS = 5;
     const MAX_FAILURES = 6;
-    // Populated after SDK init below; the interceptors read them lazily, and the first
-    // registration request only happens once REGISTER_BTN is clicked.
-    let mobiusUrls: DiscoveredMobiusUrls = {primary: [], backup: []};
+    // Discovered after SDK init below; the interceptors await it before classifying a
+    // registration request, so neither ordering can misattribute an attempt.
+    const mobiusUrls = new MobiusUrlCatalog();
     const mobiusWsMode = isMobiusWsMode();
 
     test.beforeAll(async ({browser}, testInfo) => {
@@ -39,7 +33,7 @@ export function registrationFailoverTests() {
       let interceptor: MobiusWsInterceptor | undefined;
       if (mobiusWsMode) {
         interceptor = new MobiusWsInterceptor({
-          onRequest: (frame, context) => {
+          onRequest: async (frame, context) => {
             if (frame.type !== MOBIUS_WS_MESSAGE.REGISTER) {
               return undefined;
             }
@@ -56,7 +50,7 @@ export function registrationFailoverTests() {
             }
 
             if (phase === 'failback-429') {
-              if (isKnownMobiusUrl(context.url, mobiusUrls.primary)) {
+              if (await mobiusUrls.matchesPrimary(context.url)) {
                 failback429Attempts += 1;
 
                 return {
@@ -86,9 +80,7 @@ export function registrationFailoverTests() {
           : undefined,
       });
 
-      mobiusUrls = await getDiscoveredMobiusUrls(testManager.page);
-      expect(mobiusUrls.primary.length).toBeGreaterThan(0);
-      expect(mobiusUrls.backup.length).toBeGreaterThan(0);
+      await mobiusUrls.discover(testManager.page);
 
       if (!mobiusWsMode) {
         // Intercept registration POST — behavior depends on current phase
@@ -106,7 +98,7 @@ export function registrationFailoverTests() {
             } else if (phase === 'failback-429') {
               const url = route.request().url();
 
-              if (isKnownMobiusUrl(url, mobiusUrls.primary)) {
+              if (await mobiusUrls.matchesPrimary(url)) {
                 // Primary attempts get 429
                 failback429Attempts += 1;
                 await route.fulfill({
@@ -168,7 +160,7 @@ export function registrationFailoverTests() {
 
       // After failover, active Mobius should be the backup server
       const activeMobius = await getActiveMobiusUrl(page);
-      expect(isKnownMobiusUrl(activeMobius, mobiusUrls.backup)).toBe(true);
+      expect(await mobiusUrls.matchesBackup(activeMobius)).toBe(true);
     });
 
     test('REG-017: 429 during failback exhausts retry budget, stays on backup', async () => {
@@ -177,7 +169,7 @@ export function registrationFailoverTests() {
       const page = testManager.page;
 
       // Device is on backup from REG-006
-      expect(isKnownMobiusUrl(await getActiveMobiusUrl(page), mobiusUrls.backup)).toBe(true);
+      expect(await mobiusUrls.matchesBackup(await getActiveMobiusUrl(page))).toBe(true);
 
       // Switch to failback-429 phase — primary POSTs get 429, backup POSTs pass through
       phase = 'failback-429';
@@ -217,7 +209,7 @@ export function registrationFailoverTests() {
       expect(failback429Attempts).toBeGreaterThanOrEqual(5);
 
       // Device must still be on backup — failback should have given up
-      expect(isKnownMobiusUrl(await getActiveMobiusUrl(page), mobiusUrls.backup)).toBe(true);
+      expect(await mobiusUrls.matchesBackup(await getActiveMobiusUrl(page))).toBe(true);
       await expect
         .poll(() => isLineRegistered(page), {
           message: 'Line should remain registered on backup after failback 429 exhaustion',
@@ -244,7 +236,7 @@ export function registrationFailoverTests() {
 
       // Record the backup URL from REG-006
       const backupUrl = await getActiveMobiusUrl(page);
-      expect(isKnownMobiusUrl(backupUrl, mobiusUrls.backup)).toBe(true);
+      expect(await mobiusUrls.matchesBackup(backupUrl)).toBe(true);
 
       // Switch to failback phase — all registration POSTs now succeed
       phase = 'failback';
@@ -284,7 +276,7 @@ export function registrationFailoverTests() {
 
       // Verify moved from backup to primary
       const newActiveMobiusUrl = await getActiveMobiusUrl(page);
-      expect(isKnownMobiusUrl(newActiveMobiusUrl, mobiusUrls.primary)).toBe(true);
+      expect(await mobiusUrls.matchesPrimary(newActiveMobiusUrl)).toBe(true);
     });
   });
 }

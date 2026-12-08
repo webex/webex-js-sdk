@@ -92,6 +92,47 @@ export const isKnownMobiusUrl = (url: string | undefined, urls: string[]): boole
   return urls.map(normalizeMobiusUrl).some((knownUrl) => normalized.startsWith(knownUrl));
 };
 
+/**
+ * The discovered URLs are only readable once the SDK has initialized, but the route
+ * interceptors that classify a registration request as primary or backup have to be
+ * installed before that — the WebSocket interceptor in particular has to be in place
+ * before the socket is opened.
+ *
+ * The catalog bridges that gap. Interceptors await a classification instead of reading
+ * a set that may still be empty, so a request arriving before discovery waits for the
+ * URLs rather than being silently treated as backup. Awaiting cannot deadlock:
+ * `discover` only reads client state through `page.evaluate`, so it never waits on an
+ * intercepted request.
+ */
+export class MobiusUrlCatalog {
+  private resolveUrls!: (urls: DiscoveredMobiusUrls) => void;
+
+  private readonly urls = new Promise<DiscoveredMobiusUrls>((resolve) => {
+    this.resolveUrls = resolve;
+  });
+
+  /**
+   * Reads the URLs off the live CallingClient. Call once after SDK init and before
+   * anything triggers a registration request.
+   */
+  async discover(page: Page, mobiusWss: boolean = isMobiusWsMode()): Promise<void> {
+    const urls = await getDiscoveredMobiusUrls(page, mobiusWss);
+
+    expect(urls.primary, 'SDK discovered no primary Mobius URLs').not.toHaveLength(0);
+    expect(urls.backup, 'SDK discovered no backup Mobius URLs').not.toHaveLength(0);
+
+    this.resolveUrls(urls);
+  }
+
+  async matchesPrimary(url: string | undefined): Promise<boolean> {
+    return isKnownMobiusUrl(url, (await this.urls).primary);
+  }
+
+  async matchesBackup(url: string | undefined): Promise<boolean> {
+    return isKnownMobiusUrl(url, (await this.urls).backup);
+  }
+}
+
 export const getDeviceInfo = (page: Page) =>
   page.evaluate(() => {
     const ln = Object.values((window as any).callingClient.getLines())[0] as any;
