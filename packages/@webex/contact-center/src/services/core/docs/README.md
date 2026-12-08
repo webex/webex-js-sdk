@@ -397,7 +397,8 @@ by U2C, then falls back to replacing the region label of the existing trusted HT
 `<prefix>.<dc>.ciscoccservice.com` base URL. The header is validated as a single DNS label,
 without a hardcoded data-center list or a URL from the error body.
 
-Only CC gateway and discovered AI service corrections use `services.updateCatalog('override', ...)`.
+Only CC gateway and discovered AI service corrections use `services.updateCatalog('override', ...)`,
+with the native host-map format for Services V1 or the default Services V2 catalogue.
 Each service keeps its own application override; other services can still follow the effective
 region. Unrelated services, RTMS domains and nonregional host shapes stay unchanged.
 SDK-created fallback overrides are removed when refreshed discovery catches up. Cleanup follows an

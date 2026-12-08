@@ -162,6 +162,13 @@ type ServiceHost = {
   homeCluster?: boolean;
 };
 
+/** Native Services V2 catalogue entry used by internal routing. */
+type DiscoveredService = {
+  id: string;
+  serviceName: string;
+  serviceUrls: {baseUrl: string; priority: number; host?: string}[];
+};
+
 /**
  * Configuration options for the Contact Center Plugin.
  * @interface CCPluginConfig
@@ -351,17 +358,24 @@ interface IWebexInternal {
   /** Services discovery and management */
   services: {
     /** Get a service URL by name */
-    get: (service: string) => string;
+    get: (service: string, serviceGroup?: string) => string;
     /** Read the URLs in a service group. */
-    list: (priorityHost?: boolean, serviceGroup?: string) => Record<string, string>;
+    list?: (priorityHost?: boolean, serviceGroup?: string) => Record<string, string>;
     /** Update a service group using the existing U2C host-map format. */
     updateCatalog: (
       serviceGroup: string,
-      hostMap: {
-        serviceLinks: Record<string, string>;
-        hostCatalog: Record<string, ServiceHost[]>;
-      }
+      hostMap:
+        | {
+            serviceLinks: Record<string, string>;
+            hostCatalog: Record<string, ServiceHost[]>;
+          }
+        | {services: DiscoveredService[]}
     ) => unknown;
+    /** Native V2 catalogue and advertised services. */
+    _getCatalog?: () => {
+      serviceGroups: {override: (DiscoveredService & {get: () => string})[]};
+    };
+    _services?: DiscoveredService[];
     /** Wait for service catalog to be loaded */
     waitForCatalog: (service: string) => Promise<void>;
     /** Refresh authenticated service routing from U2C. */

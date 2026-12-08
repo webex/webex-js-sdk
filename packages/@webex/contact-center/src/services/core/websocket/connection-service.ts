@@ -114,17 +114,29 @@ export class ConnectionService extends EventEmitter {
     if (!regionFailover) await services.updateServices({forceRefresh: true});
     const region = getSubscriptionEffectiveRegion(error);
     if (regionFailover && !region) return false;
-    const overrides = services.list(false, 'override');
-    const discovered = services.list(false, POST_AUTH);
+    const overrides = services.list
+      ? services.list(false, 'override')
+      : Object.fromEntries(
+          services
+            ._getCatalog()
+            .serviceGroups.override.map((service) => [service.serviceName, service.get()])
+        );
+    const discovered = services.list ? services.list(false, POST_AUTH) : undefined;
     let changed = false;
     [WCC_API_GATEWAY, API_AI_ASSISTANT].forEach((name) => {
       // Application overrides stay fixed; only entries installed here follow another switch.
       if (overrides[name] && !this.regionalServiceNames.has(name)) return;
-      const current = discovered[name] ?? services.get(name);
-      const hosts = Object.values(services._hostCatalog ?? {})
-        .flat()
-        .filter(({id}) => id.endsWith(`:${name}`))
-        .map(({host}) => host);
+      const current = discovered
+        ? discovered[name] ?? services.get(name)
+        : services.get(name, POST_AUTH);
+      const hosts = services.list
+        ? Object.values(services._hostCatalog ?? {})
+            .flat()
+            .filter(({id}) => id.endsWith(`:${name}`))
+            .map(({host}) => host)
+        : services._services
+            .filter(({serviceName}) => serviceName === name)
+            .flatMap(({serviceUrls}) => serviceUrls.map(({baseUrl}) => new URL(baseUrl).host));
       const next = region ? getRegionalServiceUrl(current, region, hosts) : current;
       if (next !== current) {
         if (overrides[name] !== next) changed = true;
@@ -137,7 +149,18 @@ export class ConnectionService extends EventEmitter {
     });
     // Keep overrides only while the catalogue still needs a regional correction.
     if (changed)
-      await services.updateCatalog('override', {serviceLinks: overrides, hostCatalog: {}});
+      await services.updateCatalog(
+        'override',
+        services.list
+          ? {serviceLinks: overrides, hostCatalog: {}}
+          : {
+              services: Object.entries(overrides).map(([serviceName, baseUrl]) => ({
+                id: serviceName,
+                serviceName,
+                serviceUrls: [{baseUrl, priority: 1}],
+              })),
+            }
+      );
 
     const gateway = services.get(WCC_API_GATEWAY);
 

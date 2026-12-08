@@ -42,6 +42,76 @@ webex.request({
 
 ## Configuration
 
+### Continue using Services V1
+
+Services V2 is now the default service-discovery plugin. Services V1 remains
+available as the named `Services` export from `@webex/webex-core`. Importing it
+alone does not activate it.
+
+To keep using V1, register it as the internal `services` plugin during application
+startup, before creating any SDK instances:
+
+```js
+import WebexCore, {
+  registerInternalPlugin,
+  Services,
+  ServiceInterceptor,
+  ServerErrorInterceptor,
+} from '@webex/webex-core';
+
+registerInternalPlugin('services', Services, {
+  replace: true,
+  interceptors: {
+    ServiceInterceptor: ServiceInterceptor.create,
+    ServerErrorInterceptor: ServerErrorInterceptor.create,
+  },
+});
+
+const webex = new WebexCore({
+  credentials: {
+    access_token: 'your-access-token',
+  },
+});
+
+console.log(webex.internal.services instanceof Services); // true
+```
+
+`replace: true` is required because V2 has already registered the same plugin
+name. Use the internal registration function and include both interceptor
+factories as shown above. There is no per-instance configuration flag to select
+V1.
+
+Registration is shared by SDK instances that use the same loaded copy of
+`@webex/webex-core`. Run it once before constructing clients. It does not convert
+existing instances, and it must not be used to switch live clients between V1
+and V2.
+
+This also applies when using the `webex` or `webex-node` packages. Import the
+registration function, `Services`, and the two interceptors from
+`@webex/webex-core`, run the same registration, and then create the client with
+`Webex.init(...)` or `WebexNode.init(...)` instead of `new WebexCore(...)`. For
+example, with `webex`:
+
+```js
+import Webex from 'webex';
+
+// Run the V1 registration shown above before this call.
+const webex = Webex.init({
+  credentials: {
+    access_token: 'your-access-token',
+  },
+});
+```
+
+Add `@webex/webex-core` as a direct dependency if your application imports it.
+Keep its version aligned with the other SDK packages and ensure that they
+resolve to the same copy of core; a second copy has a separate plugin registry.
+For browser applications, use these module imports through your bundler.
+
+If your application supplies `config.interceptors`, that setting replaces the
+entire request interceptor chain, including plugin-registered interceptors.
+Retain the service and server-error interceptors in your custom chain.
+
 ### Client Scope Requirements
 
 To utilize the basic functionality of the services plugin, the following scopes must be present in the client's scopes:

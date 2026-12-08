@@ -1,6 +1,6 @@
 import {EventEmitter} from 'events';
 import MockWebex from '@webex/test-helper-mock-webex';
-import {Services, ServiceInterceptor} from '@webex/webex-core';
+import {Services, ServicesV2, ServiceInterceptor} from '@webex/webex-core';
 import {ConnectionService} from '../../../../../../src/services/core/websocket/connection-service';
 import LoggerProxy from '../../../../../../src/logger-proxy';
 import MetricsManager from '../../../../../../src/metrics/MetricsManager';
@@ -99,180 +99,202 @@ describe('ConnectionService', () => {
     });
   };
 
-  const useCatalog = (overrides: Record<string, string> = {}) => {
-    const host = new MockWebex({
-      children: {services: Services},
-      config: {services: {servicesNotNeedValidation: []}},
+  describe.each([['v1', Services], ['v2', ServicesV2]])('%s routing', (_version, ServicesImplementation) => {
+    const resolvedUrl = (url: string) => ServicesImplementation === ServicesV2 ? new URL(url).href : url;
+    const useCatalog = (overrides: Record<string, string> = {}) => {
+      const host = new MockWebex({
+        children: {services: ServicesImplementation},
+        config: {services: {servicesNotNeedValidation: []}},
+      });
+      const services = host.internal.services;
+      const catalog = services._getCatalog();
+      const setServiceUrls = (group, entries) => {
+        if (services.list) catalog.updateServiceUrls(group, entries);
+        else {
+          const formatted = services._formatReceivedHostmap({services: entries.map(({name, defaultUrl}) => ({
+            id: name, serviceName: name, serviceUrls: [{baseUrl: defaultUrl, priority: 1}],
+          }))});
+          catalog.updateServiceGroups(group, formatted.services);
+        }
+      };
+      const getOverrides = () => services.list
+        ? services.list(false, 'override')
+        : Object.fromEntries(catalog.serviceGroups.override.map((service) => [service.serviceName, service.get()]));
+      setServiceUrls('postauth', [
+        {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus1.ciscoccservice.com'},
+        {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
+        {name: 'identity', defaultUrl: 'https://identity.webex.com'},
+      ]);
+      setServiceUrls('override', Object.entries(overrides).map(([name, defaultUrl]) => ({name, defaultUrl})));
+      connectionService['webex'].internal.services = services;
+      jest.spyOn(services, 'updateServices').mockResolvedValue(undefined);
+
+      return {host, services, setServiceUrls, getOverrides};
+    };
+
+    const connectAfterMismatch = async (
+      region = 'loadus2', reason = 'REGION_MISMATCH_ORG_OVERRIDE'
+    ) => {
+      mockWebSocketManager.initWebSocket.mockRejectedValueOnce({statusCode: 409, headers: {
+        'x-wxcc-region-reason': reason, 'x-wxcc-effective-region': region,
+      }});
+      const connected = connectionService.connect();
+      await flush();
+      await tick(1500);
+      await connected;
+    };
+
+    it.each([
+      'REGION_MISMATCH_REGION_FAILOVER', 'REGION_MISMATCH_ORG_OVERRIDE',
+      'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED', 'REGION_MISMATCH_NO_OVERRIDE',
+    ])('uses effective-region routing for %s before profile settings are available', async (reason) => {
+      const {host, services, setServiceUrls} = useCatalog({mercury: 'https://mercury.example.com'});
+      const update = jest.spyOn(services, 'updateServices');
+      const started = jest.fn();
+      connectionService.on('recoveryStarted', started);
+      for (const region of ['loadus2', 'loadus1']) {
+        await connectAfterMismatch(region, reason);
+        expect(services.get('wcc-api-gateway')).toBe(resolvedUrl(`https://api-mr.${region}.ciscoccservice.com`));
+        expect(services.get('api-ai-assistant')).toBe(resolvedUrl(`https://api-ai-assistant.${region}.ciscoccservice.com`));
+      }
+      expect(started).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenCalledTimes(reason === 'REGION_MISMATCH_REGION_FAILOVER' ? 0 : 2);
+      expect(services.get('identity')).toBe(resolvedUrl('https://identity.webex.com'));
+      expect(services.get('mercury')).toBe(resolvedUrl('https://mercury.example.com'));
+      // Discovery is authoritative once it satisfies the header and the fallback is removed.
+      setServiceUrls('postauth', [{name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'}]);
+      const interceptor = new ServiceInterceptor({webex: host});
+      for (const resource of [SUBSCRIBE_API, 'v1/agents/reload', 'v1/agents/login', 'v1/realtime/subscribe']) {
+        const request = await interceptor.onRequest({service: 'wcc-api-gateway', resource});
+        expect(request.uri).toBe(`https://api-mr.loadus2.ciscoccservice.com/${resource}`);
+      }
     });
-    const services = host.internal.services;
-    const catalog = services._getCatalog();
-    catalog.updateServiceUrls('postauth', [
-      {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus1.ciscoccservice.com'},
-      {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
-      {name: 'identity', defaultUrl: 'https://identity.webex.com'},
-    ]);
-    catalog.updateServiceUrls('override', Object.entries(overrides).map(([name, defaultUrl]) => ({name, defaultUrl})));
-    connectionService['webex'].internal.services = services;
-    jest.spyOn(services, 'updateServices').mockResolvedValue(undefined);
 
-    return {host, services, catalog};
-  };
+    it.each(['', 'bad.region'])(
+      'keeps the selected region when a later region-failover response has header "%s"', async (region) => {
+        const {services} = useCatalog();
+        const update = jest.spyOn(services, 'updateCatalog');
+        await connectAfterMismatch('loadus2', 'REGION_MISMATCH_REGION_FAILOVER');
+        update.mockClear();
+        await connectAfterMismatch(region, 'REGION_MISMATCH_REGION_FAILOVER');
+        expect(services.get('wcc-api-gateway')).toBe(resolvedUrl('https://api-mr.loadus2.ciscoccservice.com'));
+        expect(services.get('api-ai-assistant')).toBe(resolvedUrl('https://api-ai-assistant.loadus2.ciscoccservice.com'));
+        expect(services.updateServices).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+      }
+    );
 
-  const connectAfterMismatch = async (
-    region = 'loadus2', reason = 'REGION_MISMATCH_ORG_OVERRIDE'
-  ) => {
-    mockWebSocketManager.initWebSocket.mockRejectedValueOnce({statusCode: 409, headers: {
-      'x-wxcc-region-reason': reason, 'x-wxcc-effective-region': region,
-    }});
-    const connected = connectionService.connect();
-    await flush();
-    await tick(1500);
-    await connected;
-  };
+    it('uses refreshed U2C routing without installing regional overrides', async () => {
+      const {services, setServiceUrls} = useCatalog();
+      const update = jest.spyOn(services, 'updateCatalog');
+      const started = jest.fn();
+      connectionService.on('recoveryStarted', started);
+      services.updateServices.mockImplementationOnce(async () => {
+        setServiceUrls('postauth', [
+          {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.devus2.ciscoccservice.com'},
+          {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.devus2.ciscoccservice.com'},
+        ]);
+      });
+      await connectAfterMismatch('devus2', 'REGION_MISMATCH_ORG_OVERRIDE');
+      expect(services.updateServices).toHaveBeenCalledWith({forceRefresh: true});
+      expect(services.get('wcc-api-gateway')).toBe(resolvedUrl('https://api-mr.devus2.ciscoccservice.com'));
+      expect(services.get('api-ai-assistant')).toBe(resolvedUrl('https://api-ai-assistant.devus2.ciscoccservice.com'));
+      expect(update).not.toHaveBeenCalled();
+      expect(started).toHaveBeenCalledTimes(1);
+    });
 
-  it.each([
-    'REGION_MISMATCH_REGION_FAILOVER', 'REGION_MISMATCH_ORG_OVERRIDE',
-    'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED', 'REGION_MISMATCH_NO_OVERRIDE',
-  ])('uses effective-region routing for %s before profile settings are available', async (reason) => {
-    const {host, services, catalog} = useCatalog({mercury: 'https://mercury.example.com'});
-    const update = jest.spyOn(services, 'updateServices');
-    const started = jest.fn();
-    connectionService.on('recoveryStarted', started);
-    for (const region of ['loadus2', 'loadus1']) {
-      await connectAfterMismatch(region, reason);
-      expect(services.get('wcc-api-gateway')).toBe(`https://api-mr.${region}.ciscoccservice.com`);
-      expect(services.get('api-ai-assistant')).toBe(`https://api-ai-assistant.${region}.ciscoccservice.com`);
-    }
-    expect(started).toHaveBeenCalledTimes(2);
-    expect(update).toHaveBeenCalledTimes(reason === 'REGION_MISMATCH_REGION_FAILOVER' ? 0 : 2);
-    expect(services.get('identity')).toBe('https://identity.webex.com');
-    expect(services.get('mercury')).toBe('https://mercury.example.com');
-    // Discovery is authoritative once it satisfies the header and the fallback is removed.
-    catalog.updateServiceUrls('postauth', [{name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'}]);
-    const interceptor = new ServiceInterceptor({webex: host});
-    for (const resource of [SUBSCRIBE_API, 'v1/agents/reload', 'v1/agents/login', 'v1/realtime/subscribe']) {
-      const request = await interceptor.onRequest({service: 'wcc-api-gateway', resource});
-      expect(request.uri).toBe(`https://api-mr.loadus2.ciscoccservice.com/${resource}`);
-    }
-  });
+    it('keeps cleanup idle when U2C only adds a trailing slash to the same gateway', async () => {
+      const {services, setServiceUrls} = useCatalog();
+      const started = jest.fn();
+      connectionService.on('recoveryStarted', started);
+      services.updateServices.mockImplementationOnce(async () => {
+        setServiceUrls('postauth', [
+          {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus1.ciscoccservice.com/'},
+          {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
+        ]);
+      });
+      await connectAfterMismatch('loadus1', 'REGION_MISMATCH_ORG_OVERRIDE');
+      expect(started).not.toHaveBeenCalled();
+    });
 
-  it.each(['', 'bad.region'])(
-    'keeps the selected region when a later region-failover response has header "%s"', async (region) => {
+    it('corrects only AI routing when U2C already moved the gateway', async () => {
+      const {services, setServiceUrls} = useCatalog();
+      const update = jest.spyOn(services, 'updateCatalog');
+      services.updateServices.mockImplementationOnce(async () => {
+        setServiceUrls('postauth', [
+          {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'},
+          {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
+        ]);
+      });
+      await connectAfterMismatch('loadus2', 'REGION_MISMATCH_ORG_OVERRIDE');
+      expect(services.get('wcc-api-gateway')).toBe(resolvedUrl('https://api-mr.loadus2.ciscoccservice.com'));
+      expect(update).toHaveBeenCalledWith('override', services.list ? {
+        serviceLinks: {'api-ai-assistant': 'https://api-ai-assistant.loadus2.ciscoccservice.com'},
+        hostCatalog: {},
+      } : {services: [{id: 'api-ai-assistant', serviceName: 'api-ai-assistant', serviceUrls: [
+        {baseUrl: 'https://api-ai-assistant.loadus2.ciscoccservice.com', priority: 1},
+      ]}]});
+    });
+
+    it('uses the alternate gateway that U2C advertises for the effective region', async () => {
+      const {services} = useCatalog();
+      services._hostCatalog = {
+        'api.loadus2.ciscoccservice.com': [
+          {host: 'api.loadus2.ciscoccservice.com', id: 'urn:TEAM:loadus2:wcc-api-gateway', priority: 5, ttl: -1},
+        ],
+      };
+      services._services = [{
+        id: 'urn:TEAM:loadus2:wcc-api-gateway', serviceName: 'wcc-api-gateway',
+        serviceUrls: [{baseUrl: 'https://api.loadus2.ciscoccservice.com', priority: 5}],
+      }];
+      await connectAfterMismatch('loadus2', 'REGION_MISMATCH_ORG_OVERRIDE');
+      expect(services.get('wcc-api-gateway')).toBe(resolvedUrl('https://api.loadus2.ciscoccservice.com'));
+    });
+
+    it('removes a fallback override when U2C catches up to the effective region', async () => {
+      const {services, setServiceUrls, getOverrides} = useCatalog({mercury: 'https://mercury.example.com'});
+      await connectAfterMismatch();
+      expect(getOverrides()['wcc-api-gateway']).toBe(resolvedUrl('https://api-mr.loadus2.ciscoccservice.com'));
+      services.updateServices.mockImplementationOnce(async () => {
+        setServiceUrls('postauth', [
+          {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'},
+          {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus2.ciscoccservice.com'},
+        ]);
+      });
+      await connectAfterMismatch();
+      expect(getOverrides()).toEqual({mercury: resolvedUrl('https://mercury.example.com')});
+      expect(services.get('wcc-api-gateway')).toBe(resolvedUrl('https://api-mr.loadus2.ciscoccservice.com'));
+    });
+
+    it.each([
+      {name: 'api-ai-assistant', url: 'https://ai.example.test'},
+      {name: 'wcc-api-gateway', url: 'https://localhost:3000'},
+      {name: 'wcc-api-gateway', url: 'https://api-mr.loadus1.ciscoccservice.com'},
+    ])('preserves the explicit $name override at $url while moving the other service', async ({name, url}) => {
+      const {services} = useCatalog({[name]: url});
+      const started = jest.fn();
+      connectionService.on('recoveryStarted', started);
+      await connectAfterMismatch('loadus2', 'REGION_MISMATCH_REGION_FAILOVER');
+      expect(services.get(name)).toBe(resolvedUrl(url));
+      const other = name === 'wcc-api-gateway' ? 'api-ai-assistant' : 'wcc-api-gateway';
+      const host = other === 'wcc-api-gateway' ? 'api-mr' : other;
+      expect(services.get(other)).toBe(resolvedUrl(`https://${host}.loadus2.ciscoccservice.com`));
+      expect(started).toHaveBeenCalledTimes(name === 'wcc-api-gateway' ? 0 : 1);
+    });
+
+    it.each([
+      {region: 'loadus1'}, {region: ''}, {region: 'bad.region'},
+      {region: 'https://api-mr.loadus2.ciscoccservice.com'},
+    ])('does not clean up an unchanged host: %o', async ({region}) => {
       const {services} = useCatalog();
       const update = jest.spyOn(services, 'updateCatalog');
-      await connectAfterMismatch('loadus2', 'REGION_MISMATCH_REGION_FAILOVER');
-      update.mockClear();
-      await connectAfterMismatch(region, 'REGION_MISMATCH_REGION_FAILOVER');
-      expect(services.get('wcc-api-gateway')).toBe('https://api-mr.loadus2.ciscoccservice.com');
-      expect(services.get('api-ai-assistant')).toBe('https://api-ai-assistant.loadus2.ciscoccservice.com');
-      expect(services.updateServices).not.toHaveBeenCalled();
+      const started = jest.fn();
+      connectionService.on('recoveryStarted', started);
+      await connectAfterMismatch(region);
       expect(update).not.toHaveBeenCalled();
-    }
-  );
-
-  it('uses refreshed U2C routing without installing regional overrides', async () => {
-    const {services, catalog} = useCatalog();
-    const update = jest.spyOn(services, 'updateCatalog');
-    const started = jest.fn();
-    connectionService.on('recoveryStarted', started);
-    services.updateServices.mockImplementationOnce(async () => {
-      catalog.updateServiceUrls('postauth', [
-        {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.devus2.ciscoccservice.com'},
-        {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.devus2.ciscoccservice.com'},
-      ]);
+      expect(started).not.toHaveBeenCalled();
     });
-    await connectAfterMismatch('devus2', 'REGION_MISMATCH_ORG_OVERRIDE');
-    expect(services.updateServices).toHaveBeenCalledWith({forceRefresh: true});
-    expect(services.get('wcc-api-gateway')).toBe('https://api-mr.devus2.ciscoccservice.com');
-    expect(services.get('api-ai-assistant')).toBe('https://api-ai-assistant.devus2.ciscoccservice.com');
-    expect(update).not.toHaveBeenCalled();
-    expect(started).toHaveBeenCalledTimes(1);
-  });
 
-  it('keeps cleanup idle when U2C only adds a trailing slash to the same gateway', async () => {
-    const {services, catalog} = useCatalog();
-    const started = jest.fn();
-    connectionService.on('recoveryStarted', started);
-    services.updateServices.mockImplementationOnce(async () => {
-      catalog.updateServiceUrls('postauth', [
-        {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus1.ciscoccservice.com/'},
-        {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
-      ]);
-    });
-    await connectAfterMismatch('loadus1', 'REGION_MISMATCH_ORG_OVERRIDE');
-    expect(started).not.toHaveBeenCalled();
-  });
-
-  it('corrects only AI routing when U2C already moved the gateway', async () => {
-    const {services, catalog} = useCatalog();
-    const update = jest.spyOn(services, 'updateCatalog');
-    services.updateServices.mockImplementationOnce(async () => {
-      catalog.updateServiceUrls('postauth', [
-        {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'},
-        {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus1.ciscoccservice.com'},
-      ]);
-    });
-    await connectAfterMismatch('loadus2', 'REGION_MISMATCH_ORG_OVERRIDE');
-    expect(services.get('wcc-api-gateway')).toBe('https://api-mr.loadus2.ciscoccservice.com');
-    expect(update).toHaveBeenCalledWith('override', {
-      serviceLinks: {'api-ai-assistant': 'https://api-ai-assistant.loadus2.ciscoccservice.com'},
-      hostCatalog: {},
-    });
-  });
-
-  it('uses the alternate gateway that U2C advertises for the effective region', async () => {
-    const {services} = useCatalog();
-    services._hostCatalog = {
-      'api.loadus2.ciscoccservice.com': [
-        {host: 'api.loadus2.ciscoccservice.com', id: 'urn:TEAM:loadus2:wcc-api-gateway', priority: 5, ttl: -1},
-      ],
-    };
-    await connectAfterMismatch('loadus2', 'REGION_MISMATCH_ORG_OVERRIDE');
-    expect(services.get('wcc-api-gateway')).toBe('https://api.loadus2.ciscoccservice.com');
-  });
-
-  it('removes a fallback override when U2C catches up to the effective region', async () => {
-    const {services, catalog} = useCatalog({mercury: 'https://mercury.example.com'});
-    await connectAfterMismatch();
-    expect(services.list(false, 'override')['wcc-api-gateway']).toBe('https://api-mr.loadus2.ciscoccservice.com');
-    services.updateServices.mockImplementationOnce(async () => {
-      catalog.updateServiceUrls('postauth', [
-        {name: 'wcc-api-gateway', defaultUrl: 'https://api-mr.loadus2.ciscoccservice.com'},
-        {name: 'api-ai-assistant', defaultUrl: 'https://api-ai-assistant.loadus2.ciscoccservice.com'},
-      ]);
-    });
-    await connectAfterMismatch();
-    expect(services.list(false, 'override')).toEqual({mercury: 'https://mercury.example.com'});
-    expect(services.get('wcc-api-gateway')).toBe('https://api-mr.loadus2.ciscoccservice.com');
-  });
-
-  it.each([
-    {name: 'api-ai-assistant', url: 'https://ai.example.test'},
-    {name: 'wcc-api-gateway', url: 'https://localhost:3000'},
-    {name: 'wcc-api-gateway', url: 'https://api-mr.loadus1.ciscoccservice.com'},
-  ])('preserves the explicit $name override at $url while moving the other service', async ({name, url}) => {
-    const {services} = useCatalog({[name]: url});
-    const started = jest.fn();
-    connectionService.on('recoveryStarted', started);
-    await connectAfterMismatch('loadus2', 'REGION_MISMATCH_REGION_FAILOVER');
-    expect(services.get(name)).toBe(url);
-    const other = name === 'wcc-api-gateway' ? 'api-ai-assistant' : 'wcc-api-gateway';
-    const host = other === 'wcc-api-gateway' ? 'api-mr' : other;
-    expect(services.get(other)).toBe(`https://${host}.loadus2.ciscoccservice.com`);
-    expect(started).toHaveBeenCalledTimes(name === 'wcc-api-gateway' ? 0 : 1);
-  });
-
-  it.each([
-    {region: 'loadus1'}, {region: ''}, {region: 'bad.region'},
-    {region: 'https://api-mr.loadus2.ciscoccservice.com'},
-  ])('does not clean up an unchanged host: %o', async ({region}) => {
-    const {services} = useCatalog();
-    const update = jest.spyOn(services, 'updateCatalog');
-    const started = jest.fn();
-    connectionService.on('recoveryStarted', started);
-    await connectAfterMismatch(region);
-    expect(update).not.toHaveBeenCalled();
-    expect(started).not.toHaveBeenCalled();
   });
 
   it.each([
