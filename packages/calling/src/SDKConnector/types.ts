@@ -124,6 +124,7 @@ export interface WebexSDK {
     calendar: unknown;
     device: WDMDevice;
     encryption: {
+      decryptBinaryData: (encryptionKeyUrl: string, encryptedData: string) => Promise<Uint8Array>;
       decryptText: (encryptionKeyUrl: string, encryptedData?: string) => Promise<string>;
       encryptText: (encryptionKeyUrl: string, text?: string) => Promise<string>;
       kms: {

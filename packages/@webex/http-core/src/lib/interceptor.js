@@ -43,7 +43,12 @@ export default class Interceptor {
     // prepend a header for the interceptor
     logger.info('/***** Interceptor ****************************************************\\');
 
-    logger.info(`${this.constructor.name} - ${JSON.stringify(options, null, 2)}`);
+    const sensitive = /\/telephony\/voiceMessages|[?&]X-Amz-/i.test(
+      options.uri || options.url || ''
+    );
+    logger.info(
+      `${this.constructor.name} - ${sensitive ? '[REDACTED]' : JSON.stringify(options, null, 2)}`
+    );
   }
 
   /**

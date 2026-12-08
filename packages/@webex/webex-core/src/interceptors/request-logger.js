@@ -25,9 +25,10 @@ export default class RequestLoggerInterceptor extends Interceptor {
    */
   onRequest(options) {
     const logger = get(this, 'webex.logger', console);
+    const sensitive = /\/telephony\/voiceMessages|[?&]X-Amz-/i.test(options.uri || '');
 
     logger.info('/**********************************************************************\\ ');
-    logger.info('Request:', options.method || 'GET', options.uri);
+    logger.info('Request:', options.method || 'GET', sensitive ? '[REDACTED]' : options.uri);
     logger.info('WEBEX_TRACKINGID: ', get(options, 'headers.trackingid'));
     /* istanbul ignore next */
     if (has(options, 'headers.x-trans-id')) {
@@ -40,7 +41,9 @@ export default class RequestLoggerInterceptor extends Interceptor {
       try {
         // Determine if body is a buffer without relying on Buffer to avoid
         // node/browser conflicts.
-        if (
+        if (sensitive) {
+          logger.info('Request Options:', '[REDACTED]');
+        } else if (
           options.body &&
           options.body.length &&
           !isArray(options.body) &&
@@ -70,7 +73,10 @@ export default class RequestLoggerInterceptor extends Interceptor {
     this.onRequest(options);
     const logger = get(this, 'webex.logger', console);
 
-    logger.error('Request Failed: ', reason.stack);
+    logger.error(
+      'Request Failed: ',
+      /\/telephony\/voiceMessages|[?&]X-Amz-/i.test(options.uri || '') ? '[REDACTED]' : reason.stack
+    );
     logger.info('\\**********************************************************************/');
 
     return Promise.reject(reason);

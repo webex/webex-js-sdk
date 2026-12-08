@@ -90,6 +90,9 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
   output: {
     path: path.resolve(__dirname),
     filename: (pathData) => {
+      if (pathData.chunk.name === 'calling' && env && env.NODE_ENV === 'development') {
+        return 'samples/calling.min.js';
+      }
       if (pathData.chunk.name === 'contact-center' && env && env.umd) {
         return 'packages/@webex/contact-center/umd/[name].min.js';
       }

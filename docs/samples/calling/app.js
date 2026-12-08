@@ -1799,7 +1799,7 @@ async function deleteVoicemail(msgId, rowId) {
   const deleteVmResponse = await voicemail.deleteVoicemail(msgId);
 
   console.log(`deleteVmResponse status code : ${deleteVmResponse.statusCode}`);
-  if (deleteVmResponse.statusCode === 200) {
+  if (deleteVmResponse.statusCode === 200 || deleteVmResponse.statusCode === 204) {
     createVoiceMail();
   }
 }

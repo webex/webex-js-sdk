@@ -45,7 +45,9 @@ function doRequest(options) {
 
     const r = request(options, (error, response) => {
       if (error) {
-        logger.warn(error);
+        logger.warn(
+          /\/telephony\/voiceMessages|[?&]X-Amz-/i.test(options.uri || '') ? '[REDACTED]' : error
+        );
       }
 
       if (response) {

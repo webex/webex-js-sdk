@@ -39,7 +39,7 @@ export type MessageInfo = {
   callingPartyInfo: CallingPartyInfo;
   time: ResponseNumber$;
   messageId: ResponseString$;
-  read: ResponseString$ | object;
+  read?: ResponseString$ | object;
 };
 
 export type FilteredVoicemail = {
@@ -309,10 +309,7 @@ export interface IVoicemail {
   resolveContact(callingPartyInfo: CallingPartyInfo): Promise<DisplayInformation | null>;
 }
 
-export interface IWxCallBackendConnector extends IVoicemail {
-  xsiEndpoint: WebexRequestPayload;
-  userId: string;
-}
+export type IWxCallBackendConnector = IVoicemail;
 
 export interface IBroadworksCallBackendConnector extends IVoicemail {
   xsiEndpoint: WebexRequestPayload;

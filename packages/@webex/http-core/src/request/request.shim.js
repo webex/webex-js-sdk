@@ -21,6 +21,9 @@ import detect from '../lib/detect';
  * @returns {Promise}
  */
 export default function _request(options) {
+  const sensitive = /\/telephony\/voiceMessages|[?&]X-Amz-/i.test(options.uri || '');
+  const logUri = sensitive ? '[REDACTED]' : options.uri;
+
   return new Promise((resolve) => {
     const params = pick(
       options,
@@ -45,16 +48,14 @@ export default function _request(options) {
     setPayload(params, options);
     setQs(params, options);
 
-    options.logger.debug(
-      `start http ${options.method ? options.method : 'request'} to ${options.uri}`
-    );
+    options.logger.debug(`start http ${options.method ? options.method : 'request'} to ${logUri}`);
 
     const x = xhr(params, (error, response) => {
       /* istanbul ignore next */
       if (error) {
         options.logger.warn(
-          `XHR error for ${options.method || 'request'} to ${options.uri} :`,
-          error
+          `XHR error for ${options.method || 'request'} to ${logUri} :`,
+          sensitive ? '[REDACTED]' : error
         );
       }
 
@@ -65,14 +66,14 @@ export default function _request(options) {
 
         if (response.statusCode >= 400) {
           options.logger.warn(
-            `http ${options.method ? options.method : 'request'} to ${options.uri} result: ${
+            `http ${options.method ? options.method : 'request'} to ${logUri} result: ${
               response.statusCode
             } body:`,
-            response.body
+            sensitive ? '[REDACTED]' : response.body
           );
         } else {
           options.logger.debug(
-            `http ${options.method ? options.method : 'request'} to ${options.uri} result: ${
+            `http ${options.method ? options.method : 'request'} to ${logUri} result: ${
               response.statusCode
             }`
           );
@@ -93,7 +94,7 @@ export default function _request(options) {
 
     x.onprogress = options.download.emit.bind(options.download, 'progress');
   }).catch((error) => {
-    options.logger.warn(error);
+    options.logger.warn(sensitive ? '[REDACTED]' : error);
 
     /* eslint arrow-body-style: [0] */
     /* istanbul ignore next */
