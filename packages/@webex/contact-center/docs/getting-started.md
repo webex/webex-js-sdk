@@ -186,27 +186,31 @@ reconnect. Attach essential listeners before registration and remove them at tea
 
 ## Automatic service discovery recovery
 
-When primary subscribe returns `409` with `REGION_MISMATCH_REGION_FAILOVER`, the SDK retries
-without refreshing U2C. Initial registration gets four retries at 1/2/4/8-second base delays,
-with up to 50% added jitter, then `register()` rejects and recovery reports `unavailable`.
-Established-session recovery continues on the regional retry schedule. The routing reasons
-`REGION_MISMATCH_ORG_OVERRIDE`,
-`REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED`, and `REGION_MISMATCH_NO_OVERRIDE` refresh discovery with
-`updateServices({forceRefresh: true})` and retry subscribe immediately once. If a routing mismatch
-persists, the SDK waits on the regional retry schedule before refreshing discovery and trying again.
-Recognized mismatches can outlast the ordinary reconnect deadline and keep the original `register()`
-promise pending during initial registration. The consumer page is not reloaded.
+When primary subscribe returns `409` with `REGION_MISMATCH_ORG_OVERRIDE`,
+`REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED`, or `REGION_MISMATCH_NO_OVERRIDE`, the SDK refreshes
+U2C first and reads `x-wxcc-effective-region`. If discovery already selects that region, recovery
+continues without a gateway override. `REGION_MISMATCH_REGION_FAILOVER` uses the effective-region
+header directly without refreshing U2C: the catalogue may correctly retain the original hostname
+while subscribe still reaches the old region.
 
-A temporary `REGION_MISMATCH_REGION_FAILOVER` during ordinary reconnect preserves existing Tasks
-and browser-call media. Actual system region switches and routing mismatches still start cleanup.
-If discovery refresh or subscribe returns HTTP 429 or 5xx during ordinary reconnect, the SDK
-continues on its existing five-second retry interval rather than reporting `unavailable`.
+If gateway or AI routing points elsewhere, the SDK uses the advertised regional service host or
+constructs it from the trusted base URL. Only this correction uses a catalogue override; it is
+removed when discovery catches up. Application overrides and unrelated services are preserved.
+Region labels are validated as single DNS labels without a fixed data-center inventory.
+The consumer page is not reloaded.
 
-The refreshed catalog supplies the gateway, and subscribe supplies the WebSocket URL. Welcome,
-session reload and station-login fallback then complete recovery. Keep displaying recovery until
-`ready` or an action-required state arrives. Authentication failures use `authentication-failed`;
-other failures follow the existing registration or reconnection policy. An unrelated `409` keeps
-its ordinary retry behavior.
+Initial registration gets four retries at 1/2/4/8-second base delays, with up to 50% added jitter,
+then `register()` rejects and recovery reports `unavailable`. Established connections retain their
+five-second ordinary retry slots or existing regional recovery schedule. A refresh or fallback
+that leaves the gateway unchanged retries without regional cleanup. These attempts still
+count against the initial retry budget. Other 409 reasons never change routing.
+
+An actual host change from U2C or its fallback on a signed-in session reuses the existing task cleanup, station reload,
+fallback login, browser calling and RTD restoration. Initial registration continues with the new
+host without clearing session state. Subscribe supplies the WebSocket URL; the SDK connects that
+returned URL unchanged. Keep displaying recovery until `ready` or an action-required state arrives.
+HTTP 429/5xx subscribe or discovery failures retain the ordinary reconnect interval; authentication failures
+use `authentication-failed`. Production `api-mr` endpoint availability remains deployment verification.
 
 The [Contact Center sample](../../../../docs/samples/contact-center/app.js) displays recovery in a
 loading dialog and enables its existing Register button after `unavailable`.

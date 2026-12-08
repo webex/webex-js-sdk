@@ -6349,9 +6349,9 @@ describe('regional recovery wiring', () => {
 
   type SubscribeFailure = {statusCode: number; headers?: Record<string, string>};
 
-  const subscribeConflict = (reason: string): SubscribeFailure => ({
+  const subscribeConflict = (reason: string, region = 'produs2'): SubscribeFailure => ({
     statusCode: 409,
-    headers: {'x-wxcc-region-reason': reason},
+    headers: {'x-wxcc-region-reason': reason, 'x-wxcc-effective-region': region},
   });
 
   type RoutingOptions = {
@@ -6429,10 +6429,16 @@ describe('regional recovery wiring', () => {
         submitOperationalEvent: jest.fn(),
         submitBusinessEvent: jest.fn(),
       };
+      const serviceLinks = {
+        [WCC_API_GATEWAY]: 'https://api-mr.produs1.ciscoccservice.com',
+        'api-ai-assistant': 'https://api-ai-assistant.produs1.ciscoccservice.com',
+      };
+      let serviceOverrides = {};
       webex.internal.services = {
         isIntegrationEnvironment: () => true,
         waitForCatalog: jest.fn().mockResolvedValue(undefined),
-        get: jest.fn(),
+        get: jest.fn((name) => serviceOverrides[name] ?? serviceLinks[name]),
+        list: jest.fn((_priority, group) => ({...(group === 'postauth' ? serviceLinks : serviceOverrides)})),
       };
       webex.internal.support = {submitLogs: jest.fn().mockResolvedValue({trackingid: 'logs'})};
       const requests = [];
@@ -6446,10 +6452,21 @@ describe('regional recovery wiring', () => {
       let subscribeFailure = initialSubscribeFailure;
       let refreshedRoutingHost: string | undefined;
       const updateServices = jest.fn(async () => {
-        subscribeFailure = undefined;
-        refreshedRoutingHost = 'routing.produs2.cisco.com';
+        const region = subscribeFailure?.headers?.['x-wxcc-effective-region'];
+        if (region && /^[a-z0-9-]+$/.test(region)) {
+          serviceLinks[WCC_API_GATEWAY] = `https://api-mr.${region}.ciscoccservice.com`;
+          serviceLinks['api-ai-assistant'] = `https://api-ai-assistant.${region}.ciscoccservice.com`;
+          subscribeFailure = undefined;
+          refreshedRoutingHost = `routing.${region}.cisco.com`;
+        }
       });
       webex.internal.services.updateServices = updateServices;
+      const updateCatalog = jest.fn(async (_group, {serviceLinks: overrides}) => {
+        serviceOverrides = overrides;
+        subscribeFailure = undefined;
+        refreshedRoutingHost = `routing.${new URL(overrides[WCC_API_GATEWAY] ?? serviceLinks[WCC_API_GATEWAY]).hostname.split('.')[1]}.cisco.com`;
+      });
+      webex.internal.services.updateCatalog = updateCatalog;
 
       webex.request = jest.fn(async (request) => {
         requests.push(request);
@@ -6577,6 +6594,7 @@ describe('regional recovery wiring', () => {
         connectBackup,
         login,
         updateServices,
+        updateCatalog,
         setSubscribeFailure: (failure?: SubscribeFailure) => {
           subscribeFailure = failure;
         },
@@ -7216,11 +7234,11 @@ describe('regional recovery wiring', () => {
     }
   );
 
-  it('refreshes U2C after a regional subscribe conflict and restores the accepted station', async () => {
+  it('follows the effective region after a regional subscribe conflict and restores the accepted station', async () => {
     await withRouting(
       async ({
         cc, requests, currentRouting, startSwitch, advanceSwitch, setSubscribeFailure, login,
-        updateServices,
+        updateServices, updateCatalog,
       }) => {
         await login();
         const state = jest.fn();
@@ -7231,6 +7249,8 @@ describe('regional recovery wiring', () => {
 
         expect(updateServices).toHaveBeenCalledTimes(1);
         expect(updateServices).toHaveBeenCalledWith({forceRefresh: true});
+        expect(updateCatalog).not.toHaveBeenCalled();
+        await advanceSwitch();
         const backup = currentRouting();
         expect(new URL(backup.url).hostname).toBe('routing.produs2.cisco.com');
         backup.welcome();
@@ -7258,9 +7278,9 @@ describe('regional recovery wiring', () => {
     );
   });
 
-  it.each([true, null])('completes registration after a subscribe conflict with enablement %s', async (multiRegionEnabled) => {
+  it.each([true, false, null])('completes registration after a subscribe conflict with enablement %s', async (multiRegionEnabled) => {
     await withRouting(
-      async ({cc, requests, currentRouting, updateServices}) => {
+      async ({cc, requests, currentRouting, updateServices, updateCatalog}) => {
         const state = jest.fn();
         cc.on('region:stateChange', state);
         const registration = cc.register();
@@ -7270,6 +7290,9 @@ describe('regional recovery wiring', () => {
         );
         expect(updateServices).toHaveBeenCalledTimes(1);
         expect(updateServices).toHaveBeenCalledWith({forceRefresh: true});
+        expect(updateCatalog).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1050);
+        await flush();
         const socket = currentRouting();
         expect(new URL(socket.url).hostname).toBe('routing.produs2.cisco.com');
         socket.welcome();
@@ -7303,7 +7326,7 @@ describe('regional recovery wiring', () => {
       currentRouting().welcome();
       await expect(registration).resolves.toMatchObject({agentId: 'agent'});
       expect(updateServices).not.toHaveBeenCalled();
-    }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER')});
+    }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER', '')});
   });
 
   it('reports initial registration failure after four REGION failover retries', async () => {
@@ -7322,34 +7345,7 @@ describe('regional recovery wiring', () => {
       await flush();
       expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(5);
       expect(updateServices).not.toHaveBeenCalled();
-    }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER')});
-  });
-
-  it.each([
-    'REGION_MISMATCH_ORG_OVERRIDE',
-    'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED',
-    'REGION_MISMATCH_NO_OVERRIDE',
-  ])('repeats in-place discovery when initial subscribe keeps returning %s', async (reason) => {
-    await withRouting(async ({cc, requests, currentRouting, updateServices}) => {
-      updateServices.mockImplementationOnce(async () => undefined);
-      const registration = cc.register();
-      await flush();
-      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(2);
-      expect(updateServices).toHaveBeenCalledTimes(1);
-      expect(cc.services.connectionService.getRecoveryState()).toMatchObject({
-        status: 'recovering', retryAfterMs: 105000,
-      });
-      jest.advanceTimersByTime(104999);
-      await flush();
-      expect(updateServices).toHaveBeenCalledTimes(1);
-      jest.advanceTimersByTime(1);
-      await flush();
-      expect(updateServices).toHaveBeenCalledTimes(2);
-      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(3);
-      expect(new URL(currentRouting().url).hostname).toBe('routing.produs2.cisco.com');
-      currentRouting().welcome();
-      await expect(registration).resolves.toMatchObject({agentId: 'agent'});
-    }, {initialSubscribeFailure: subscribeConflict(reason)});
+    }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_REGION_FAILOVER', '')});
   });
 
   it.each([401, 403])('stops initial discovery recovery when U2C returns %s', async (statusCode) => {
@@ -7365,6 +7361,23 @@ describe('regional recovery wiring', () => {
       await flush();
       expect(updateServices).toHaveBeenCalledTimes(1);
       expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(1);
+      expect(sockets).toHaveLength(0);
+    }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_NO_OVERRIDE')});
+  });
+
+  it.each([401, 403])('stops initial admission when the redirected subscribe returns %s', async (statusCode) => {
+    await withRouting(async ({cc, requests, sockets, setSubscribeFailure, updateServices}) => {
+      const rejected = expect(cc.register()).rejects.toMatchObject({statusCode});
+      await flush();
+      setSubscribeFailure({statusCode});
+      jest.advanceTimersByTime(1050);
+      await flush();
+      await rejected;
+      expect(cc.services.connectionService.getRecoveryState()).toMatchObject({
+        status: 'unavailable', reason: 'authentication-failed',
+      });
+      expect(updateServices).toHaveBeenCalledTimes(1);
+      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(2);
       expect(sockets).toHaveLength(0);
     }, {initialSubscribeFailure: subscribeConflict('REGION_MISMATCH_NO_OVERRIDE')});
   });
@@ -7541,30 +7554,28 @@ describe('regional recovery wiring', () => {
     });
   });
 
-  it('continues ordinary discovery recovery past the transport deadline when a mismatch persists', async () => {
+  it('keeps retrying a missing effective-region header beyond the ordinary deadline', async () => {
     await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, updateServices, login}) => {
       await login();
-      const state = jest.fn();
-      cc.on('region:stateChange', state);
-      updateServices.mockImplementationOnce(async () => undefined);
-      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE', ''));
+      const cleanup = jest.spyOn(cc.taskManager, 'invalidateRegionalTasks');
       currentRouting().lose();
+      for (let attempt = 0; attempt < 12; attempt++) {
+        jest.advanceTimersByTime(5000);
+        await flush();
+      }
+      expect(cc.services.connectionService.getRecoveryState()?.status).toBe('recovering');
+      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(13);
+      expect(updateServices).toHaveBeenCalledTimes(12);
+      expect(cleanup).not.toHaveBeenCalled();
+      setSubscribeFailure();
       jest.advanceTimersByTime(5000);
       await flush();
-      expect(updateServices).toHaveBeenCalledTimes(1);
-      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(3);
-      jest.advanceTimersByTime(50000);
-      await flush();
-      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'recovering'}));
-      jest.advanceTimersByTime(55000);
-      await flush();
-      expect(updateServices).toHaveBeenCalledTimes(2);
-      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(4);
       currentRouting().welcome();
       await flush();
       currentRouting().message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
       await flush();
-      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'ready'}));
+      expect(cc.services.connectionService.getRecoveryState()?.status).toBe('ready');
     });
   });
 
@@ -7574,20 +7585,20 @@ describe('regional recovery wiring', () => {
       await login(LoginOption.BROWSER);
       const invalidateTasks = jest.spyOn(cc.taskManager, 'invalidateRegionalTasks');
       const cleanUpCall = jest.spyOn(cc.webCallingService, 'cleanUpCall');
-      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_REGION_FAILOVER'));
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_REGION_FAILOVER', ''));
       currentRouting().lose();
       jest.advanceTimersByTime(5000);
       await flush();
 
       expect(cc.services.connectionService.getRecoveryState()).toEqual({
-        status: 'recovering', reason: 'region-mismatch', retryAfterMs: 105000,
+        status: 'recovering', reason: 'region-mismatch',
         homeRegion: 'produs1',
       });
       expect(invalidateTasks).not.toHaveBeenCalled();
       expect(cleanUpCall).not.toHaveBeenCalled();
       expect(updateServices).not.toHaveBeenCalled();
       setSubscribeFailure();
-      jest.advanceTimersByTime(105000);
+      jest.advanceTimersByTime(5000);
       await flush();
       currentRouting().welcome();
       await flush();
@@ -7602,16 +7613,21 @@ describe('regional recovery wiring', () => {
     }, {browserVoice: true});
   });
 
-  it.each(['U2C', 'subscribe'])('retries a transient %s failure after an ordinary routing 409', async (stage) => {
-    await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, login, updateServices}) => {
+  it.each([
+    ['U2C', 429], ['U2C', 503], ['subscribe', 429], ['subscribe', 503],
+  ])('retries a transient %s failure %s after an ordinary routing 409', async (stage, statusCode) => {
+    await withRouting(async ({cc, requests, currentRouting, setSubscribeFailure, login, updateServices, updateCatalog}) => {
       await login();
       setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
-      if (stage === 'U2C') updateServices.mockRejectedValueOnce({statusCode: 503});
-      else updateServices.mockImplementationOnce(async () => setSubscribeFailure({statusCode: 503}));
+      if (stage === 'U2C') updateServices.mockRejectedValueOnce({statusCode});
       currentRouting().lose();
       jest.advanceTimersByTime(5000);
       await flush();
-
+      if (stage === 'subscribe') {
+        setSubscribeFailure({statusCode});
+        jest.advanceTimersByTime(5000);
+        await flush();
+      }
       expect(cc.services.connectionService.getRecoveryState()).toEqual({
         status: 'recovering', reason: 'region-mismatch', homeRegion: 'produs1',
       });
@@ -7624,11 +7640,15 @@ describe('regional recovery wiring', () => {
       jest.advanceTimersByTime(1);
       await flush();
       expect(updateServices).toHaveBeenCalledTimes(stage === 'U2C' ? 2 : 1);
+      expect(updateCatalog).not.toHaveBeenCalled();
+      if (stage === 'U2C') {
+        jest.advanceTimersByTime(5000);
+        await flush();
+      }
       currentRouting().welcome();
       await flush();
       currentRouting().message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
       await flush();
-
       expect(cc.services.connectionService.getRecoveryState()?.status).toBe('ready');
       expect(cc.services.webSocketManager.hasUsableSocket()).toBe(true);
     });
@@ -7641,7 +7661,7 @@ describe('regional recovery wiring', () => {
     {title: 'preserves the browser line after 1035', loginFailure: 1035, loginOption: LoginOption.BROWSER},
   ])('refreshes ordinary reconnect routing and $title', async ({loginFailure, loginOption}) => {
     await withRouting(async ({
-      cc, requests, currentRouting, setSubscribeFailure, login, updateServices,
+      cc, requests, currentRouting, setSubscribeFailure, login, updateServices, updateCatalog,
     }) => {
       const calling = cc.webCallingService;
       const line = {mobiusDeviceId: 'browser-line', deregister: jest.fn()};
@@ -7660,12 +7680,15 @@ describe('regional recovery wiring', () => {
       await flush();
 
       expect(updateServices).toHaveBeenCalledTimes(1);
+      expect(updateCatalog).not.toHaveBeenCalled();
       expect(invalidateTasks).toHaveBeenCalledTimes(1);
-      expect(invalidateTasks.mock.invocationCallOrder[0])
-        .toBeLessThan(updateServices.mock.invocationCallOrder[0]);
+      expect(updateServices.mock.invocationCallOrder[0])
+        .toBeLessThan(invalidateTasks.mock.invocationCallOrder[0]);
       expect(state).toHaveBeenLastCalledWith(
         expect.objectContaining({status: 'recovering', reason: 'region-mismatch'})
       );
+      jest.advanceTimersByTime(5000);
+      await flush();
       const replacement = currentRouting();
       expect(new URL(replacement.url).hostname).toBe('routing.produs2.cisco.com');
       replacement.welcome();
@@ -7724,6 +7747,8 @@ describe('regional recovery wiring', () => {
       currentRouting().lose();
       jest.advanceTimersByTime(5000);
       await flush();
+      jest.advanceTimersByTime(5000);
+      await flush();
       const replacement = currentRouting();
       replacement.welcome();
       await flush();
@@ -7772,6 +7797,8 @@ describe('regional recovery wiring', () => {
       cc.on('region:stateChange', state);
       setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
       currentRouting().lose();
+      jest.advanceTimersByTime(5000);
+      await flush();
       jest.advanceTimersByTime(5000);
       await flush();
       currentRouting().welcome();
@@ -7849,11 +7876,28 @@ describe('regional recovery wiring', () => {
       setSubscribeFailure();
       refresh.resolve();
       await flush();
+      jest.advanceTimersByTime(5000);
+      await flush();
 
       expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(3);
       currentRouting().welcome();
       await flush();
       expect(cc.services.webSocketManager.hasUsableSocket()).toBe(true);
+    });
+  });
+
+  it('ends regional recovery when the redirected subscribe rejects credentials', async () => {
+    await withRouting(async ({cc, requests, startSwitch, advanceSwitch, setSubscribeFailure, updateServices}) => {
+      setSubscribeFailure(subscribeConflict('REGION_MISMATCH_NO_OVERRIDE'));
+      startSwitch('FAILOVER');
+      await advanceSwitch();
+      setSubscribeFailure({statusCode: 401});
+      await advanceSwitch();
+      expect(updateServices).toHaveBeenCalledTimes(1);
+      expect(cc.services.connectionService.getRecoveryState()).toMatchObject({
+        status: 'unavailable', reason: 'authentication-failed',
+      });
+      expect(requests.filter(({resource}) => resource === SUBSCRIBE_API)).toHaveLength(3);
     });
   });
 
@@ -8014,19 +8058,24 @@ describe('regional recovery wiring', () => {
   });
 
   it('reconnects RTD after ordinary 409 discovery and station restoration', async () => {
-    await withRouting(async ({cc, requests, sockets, currentRouting, setSubscribeFailure, login}) => {
+    await withRouting(async ({cc, requests, sockets, currentRouting, setSubscribeFailure, login, updateServices, updateCatalog}) => {
       const originalRtd = sockets.find((socket) => socket.url.includes('rtd.'));
       originalRtd.welcome();
       await flush();
       await login();
 
+      updateServices.mockResolvedValueOnce(undefined);
       setSubscribeFailure(subscribeConflict('REGION_MISMATCH_ORG_OVERRIDE'));
       currentRouting().lose();
       jest.advanceTimersByTime(5000);
       await flush();
+      expect(updateServices).toHaveBeenCalledTimes(1);
+      expect(updateCatalog).toHaveBeenCalledTimes(1);
       expect(originalRtd.close).toHaveBeenCalledTimes(1);
       const rtdRequests = () => requests.filter(({resource}) => resource === RTD_SUBSCRIBE_API);
       expect(rtdRequests()).toHaveLength(1);
+      jest.advanceTimersByTime(5000);
+      await flush();
       const replacement = currentRouting();
       replacement.welcome();
       await flush();

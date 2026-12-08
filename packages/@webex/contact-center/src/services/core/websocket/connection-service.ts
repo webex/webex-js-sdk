@@ -22,11 +22,12 @@ import {
 } from '../constants';
 import {CONNECTION_SERVICE_FILE} from '../../../constants';
 import {SubscribeRequest} from '../../../types';
-import {SUBSCRIBE_API} from '../../constants';
+import {API_AI_ASSISTANT, POST_AUTH, SUBSCRIBE_API, WCC_API_GATEWAY} from '../../constants';
 import {
   isRecord,
-  createRegionRecoveryError,
   getSubscriptionMismatchReason,
+  getSubscriptionEffectiveRegion,
+  getRegionalServiceUrl,
   normalizeRecoveryFailure,
   normalizeRegionSwitch,
   sanitizeForObservability,
@@ -57,6 +58,7 @@ export class ConnectionService extends EventEmitter {
   private multiRegionSettings?: MultiRegionSettings;
   private regionState?: RegionRecoveryState;
   private sessionRestoreRequest?: SessionRestoreRequest;
+  private regionalServiceNames = new Set<string>();
 
   constructor(options: ConnectionServiceOptions) {
     super();
@@ -73,51 +75,75 @@ export class ConnectionService extends EventEmitter {
 
   public async connect(attempt = 0): Promise<WelcomeResponse> {
     const options = {body: this.subscribeRequest, resource: SUBSCRIBE_API};
-    const ordinaryReconnect = this.pending;
     const initialRetryDelays =
-      !ordinaryReconnect && attempt === 0 ? [1000, 2000, 4000, 8000] : undefined;
-    let refreshed = false;
+      !this.pending && attempt === 0 ? [1000, 2000, 4000, 8000] : undefined;
     /* eslint-disable no-await-in-loop -- Subscribe conflicts must be retried serially. */
     for (;;) {
-      if (ordinaryReconnect && !this.pending)
-        throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
-
       try {
         return await this.webSocketManager.initWebSocket(options);
       } catch (error) {
-        const reason = getSubscriptionMismatchReason(error);
-        if (!reason) throw error;
+        if (!getSubscriptionMismatchReason(error)) throw error;
         // A region mismatch can outlast the ordinary reconnect deadline.
         clearTimeout(this.restoreTimer);
         this.restoreTimer = undefined;
-        if (reason !== 'REGION_MISMATCH_REGION_FAILOVER') this.emit(RECOVERY_EVENTS.STARTED);
         this.publishRegionState({status: 'recovering', reason: 'region-mismatch'});
-        if (reason === 'REGION_MISMATCH_REGION_FAILOVER' || refreshed) {
-          let delay: number;
-          if (initialRetryDelays && reason === 'REGION_MISMATCH_REGION_FAILOVER') {
-            const base = initialRetryDelays.shift();
-            if (base === undefined) throw error;
-            delay = Math.floor(base * (1 + 0.5 * Math.random()));
-          } else {
-            attempt += 1;
-            delay = this.getRegionRetryDelay(attempt);
-          }
-          this.publishRegionState({
-            status: 'recovering',
-            reason: 'region-mismatch',
-            retryAfterMs: delay,
-          });
-          await new Promise<void>((resolve) => {
-            setTimeout(resolve, delay);
-          });
-        }
-        if (reason !== 'REGION_MISMATCH_REGION_FAILOVER') {
-          await this.webex.internal.services.updateServices({forceRefresh: true});
-          refreshed = true;
-        }
+        const base = initialRetryDelays?.shift();
+        if (initialRetryDelays && base === undefined) throw error;
+        if (await this.refreshRegionRouting(error)) this.emit(RECOVERY_EVENTS.STARTED);
+        // Established sessions keep their existing ordinary or regional retry driver.
+        if (!initialRetryDelays) throw error;
+        const delay = Math.floor(base * (1 + 0.5 * Math.random()));
+        this.publishRegionState({
+          status: 'recovering',
+          reason: 'region-mismatch',
+          retryAfterMs: delay,
+        });
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delay);
+        });
       }
     }
     /* eslint-enable no-await-in-loop */
+  }
+
+  private async refreshRegionRouting(error: unknown): Promise<boolean> {
+    const services = this.webex.internal.services;
+    const previousGateway = services.get(WCC_API_GATEWAY);
+    const regionFailover =
+      getSubscriptionMismatchReason(error) === 'REGION_MISMATCH_REGION_FAILOVER';
+    if (!regionFailover) await services.updateServices({forceRefresh: true});
+    const region = getSubscriptionEffectiveRegion(error);
+    if (regionFailover && !region) return false;
+    const overrides = services.list(false, 'override');
+    const discovered = services.list(false, POST_AUTH);
+    let changed = false;
+    [WCC_API_GATEWAY, API_AI_ASSISTANT].forEach((name) => {
+      // Application overrides stay fixed; only entries installed here follow another switch.
+      if (overrides[name] && !this.regionalServiceNames.has(name)) return;
+      const current = discovered[name] ?? services.get(name);
+      const hosts = Object.values(services._hostCatalog ?? {})
+        .flat()
+        .filter(({id}) => id.endsWith(`:${name}`))
+        .map(({host}) => host);
+      const next = region ? getRegionalServiceUrl(current, region, hosts) : current;
+      if (next !== current) {
+        if (overrides[name] !== next) changed = true;
+        overrides[name] = next;
+        this.regionalServiceNames.add(name);
+      } else if (this.regionalServiceNames.delete(name)) {
+        delete overrides[name];
+        changed = true;
+      }
+    });
+    // Keep overrides only while the catalogue still needs a regional correction.
+    if (changed)
+      await services.updateCatalog('override', {serviceLinks: overrides, hostCatalog: {}});
+
+    const gateway = services.get(WCC_API_GATEWAY);
+
+    return Boolean(
+      gateway && previousGateway && new URL(gateway).host !== new URL(previousGateway).host
+    );
   }
 
   public setRecoverySettings(settings?: MultiRegionSettings): void {
@@ -459,7 +485,7 @@ export class ConnectionService extends EventEmitter {
       }
       // Keep transient failures on the existing ordinary reconnect interval after a 409.
       const {status} = normalizeRecoveryFailure(error);
-      if (status === 429 || status >= 500) return;
+      if (getSubscriptionMismatchReason(error) || status === 429 || status >= 500) return;
       this.handleReconnectFailed(error);
     }
   };

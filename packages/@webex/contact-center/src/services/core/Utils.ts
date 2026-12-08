@@ -158,6 +158,48 @@ export const getSubscriptionMismatchReason = (error: any): string | undefined =>
   return SUBSCRIPTION_MISMATCH_REASONS.find((candidate) => candidate === reason);
 };
 
+/** Reads a single DNS label from the subscribe response, without a region inventory. */
+export const getSubscriptionEffectiveRegion = (error: any): string | undefined => {
+  const value =
+    getHeader(error.headers, 'x-wxcc-effective-region') ??
+    getHeader(error.response?.headers, 'x-wxcc-effective-region');
+  const region = typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(region ?? '') ? region : undefined;
+};
+
+const REGIONAL_HOSTNAME = /^([a-z0-9-]+)\.([a-z0-9-]+)\.ciscoccservice\.com$/;
+
+/** Prefers a discovered regional host, then swaps only the region of a trusted CC URL. */
+export const getRegionalServiceUrl = (
+  serviceUrl: string,
+  region: string,
+  catalogHosts: string[] = []
+): string => {
+  try {
+    const url = new URL(serviceUrl);
+    const match = REGIONAL_HOSTNAME.exec(url.hostname);
+    if (
+      !match ||
+      match[2] === region ||
+      url.protocol !== 'https:' ||
+      url.port ||
+      url.username ||
+      url.password
+    )
+      return serviceUrl;
+    const candidate = `${match[1]}.${region}.ciscoccservice.com`;
+    url.hostname =
+      catalogHosts.find((host) => host === candidate) ??
+      catalogHosts.find((host) => REGIONAL_HOSTNAME.exec(host)?.[2] === region) ??
+      candidate;
+
+    return url.pathname === '/' && !url.search && !url.hash ? url.origin : url.href;
+  } catch {
+    return serviceUrl;
+  }
+};
+
 /** Creates a lifecycle error with a reason usable by applications. */
 export const createRegionRecoveryError = (
   reason: RegionRecoveryErrorCode

@@ -16,6 +16,9 @@ export const POST_AUTH = 'postauth';
  */
 export const WCC_API_GATEWAY = 'wcc-api-gateway';
 
+/** Discovered AI Assistant service. @internal */
+export const API_AI_ASSISTANT = 'api-ai-assistant';
+
 /**
  * Domain identifier for WCC Calling RTMS.
  * @type {string}

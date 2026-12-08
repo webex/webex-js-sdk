@@ -124,7 +124,7 @@ services/core/
 | Component | File | Description |
 |---|---|---|
 | `WebSocketManager` | [`WebSocketManager.ts`](../websocket/WebSocketManager.ts) | Subscribes, validates and connects the returned URL, waits for Welcome, dispatches messages, and manages the socket's keepalive worker. Reports explicit or admitted socket closure through `socketClose({shouldReconnect})`. |
-| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Owns subscribe/connect, recognized 409/U2C refresh, ordinary reconnect, and regional recovery coordination on top of WebSocketManager. It requests station restoration from ContactCenter and waits for acknowledgement before publishing the outcome. |
+| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Owns subscribe/connect, recognized 409 effective-region routing, ordinary reconnect, and regional recovery coordination on top of WebSocketManager. It requests station restoration from ContactCenter and waits for acknowledgement before publishing the outcome. |
 | `WebexRequest` | [`WebexRequest.ts`](../WebexRequest.ts) | Singleton HTTP client that forwards service/resource/method/body options to the authenticated host request API and provides `uploadLogs` diagnostics. |
 | `AqmReqs` | [`aqm-reqs.ts`](../aqm-reqs.ts) | Factory for creating request methods that send HTTP requests and wait for correlated WebSocket notifications (success or failure): the AQM request/response pattern and WebSocket notification binding, with the pending maps and timeout. Used by routing and task services to implement their API methods. |
 | `Utils` | [`Utils.ts`](../Utils.ts) | Shared utility functions including `getErrorDetails()` for standardized error handling, `generateTaskErrorObject()` for task-specific errors, and `createErrDetailsObject()` for constructing error detail objects; also `getStationLoginErrorData`, `getStationRecoveryFailureCategory`, `isAllowedUrlHost`, `isValidDialNumber`, `stripDialPlanChars`, and the consult utilities (`getConsultedAgentId`, `getDestAgentIdForCBT`, `calculateDestAgentId`, `calculateDestType`, `buildConsultConferenceParamData`, `deriveConsultTransferDestinationType`). |
@@ -206,7 +206,7 @@ Do not remove or reinterpret exported symbols/events without a documented consum
 | CORE-R-014 | `uploadLogs(metaData)` submits diff logs with a fresh `feedbackId`, tracks `UPLOAD_LOGS_SUCCESS` or `UPLOAD_LOGS_FAILED`, resolves `{trackingid, feedbackId}` plus any returned `url`, `userId`, `correlationId`, and rethrows a failure. | The JSDoc: logs are uploaded to the backend for diagnostics; the `feedbackId` and `correlationId` let support find them. | `src/services/core/WebexRequest.ts` | `test/unit/spec/services/core/WebexRequest.ts` | None. | PRESENT |
 | CORE-R-015 | `getErrorDetails` and `generateTaskErrorObject` keep the error shapes and the logging and log-upload side effects specified under Caller-visible failure modes. | Callers rely on one error shape per flow for metrics, UI messages, and station-login field hints. | `src/services/core/Utils.ts` | `test/unit/spec/services/core/Utils.ts` | `generateTaskErrorObject` has no unit case in this module's tests. | PRESENT |
 | CORE-R-016 | Socket initialization owns the subscription, socket, 30-second Welcome deadline after subscription, and keepalive resources. Supersession, timeout, or explicit close disposes that attempt; a late subscription response cannot open its socket. | An obsolete socket or unresolved Welcome cannot claim the current transport. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | ConnectionService owns recovery policy. | PRESENT |
-| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. A stopped or expired attempt cannot open a late socket. Recognized primary subscribe mismatches leave the ordinary watchdog and stay pending on the regional retry schedule. REGION_MISMATCH_REGION_FAILOVER retries without U2C refresh, with four short retries during initial registration; the other recognized reasons refresh U2C, retry immediately once, then repeat discovery after scheduled waits if the mismatch persists. ConnectionService owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
+| CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. Recognized primary subscribe mismatches leave the ordinary watchdog. Org-related mismatches refresh U2C; REGION_MISMATCH_REGION_FAILOVER follows the effective-region header directly without a discovery request. A valid `x-wxcc-effective-region` is a fallback when discovery still selects another region; the SDK prefers a matching advertised host before constructing one from the trusted regional base URL. Initial registration has four retries at 1/2/4/8-second bases plus up to 50 percent jitter. Established sessions use the current five-second ordinary slots or regional schedule. Cleanup follows an actual gateway change from either discovery or the fallback; an unchanged or explicitly overridden gateway retries without cleanup. ConnectionService owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
 | CORE-R-018 | ContactCenter's regional station retries use the same AQM notification bindings, duplicate-request handling, and timeout as ordinary station requests, after ConnectionService requests station restoration on an admitted socket. | The region switch changes the notification connection. | `src/services/core/aqm-reqs.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/cc.ts` | Live station recovery remains release verification. | PRESENT |
 
 ## Design overview
@@ -389,10 +389,21 @@ sequenceDiagram
 ```
 
 Callers use `SUBSCRIBE_API` for the primary notification subscription and `RTD_SUBSCRIBE_API`
-for RTD. ConnectionService's `connect()` keeps recognized primary subscribe mismatches pending and
-retries with regional delays, except initial REGION_MISMATCH_REGION_FAILOVER gets four short retries
-before rejecting. REGION_MISMATCH_REGION_FAILOVER does not refresh U2C; routing mismatches
-refresh discovery before retrying. WebSocketManager owns subscription and socket admission.
+for RTD. ConnectionService refreshes U2C for org-related primary subscribe mismatches.
+`REGION_MISMATCH_REGION_FAILOVER` follows the effective-region header directly without a U2C
+request. Discovery supplies the service URL whenever it agrees with the
+`x-wxcc-effective-region` header. Otherwise the SDK prefers a matching service host advertised
+by U2C, then falls back to replacing the region label of the existing trusted HTTPS
+`<prefix>.<dc>.ciscoccservice.com` base URL. The header is validated as a single DNS label,
+without a hardcoded data-center list or a URL from the error body.
+
+Only CC gateway and discovered AI service corrections use `services.updateCatalog('override', ...)`.
+Each service keeps its own application override; other services can still follow the effective
+region. Unrelated services, RTMS domains and nonregional host shapes stay unchanged.
+SDK-created fallback overrides are removed when refreshed discovery catches up. Cleanup follows an
+actual gateway change from either discovery or the correction. WebSocketManager continues to connect
+the successful subscribe response's `webSocketUrl` unchanged. Initial registration retries four times;
+established sessions return to their current ordinary or regional retry driver.
 
 ### Correlated request
 
@@ -439,7 +450,7 @@ sequenceDiagram
   CS-->>CC: Welcome
   CC->>CC: Fetch Profile, connect Mercury, optionally restore station
   CC->>CS: reset()
-  Note over CS,WS: connect() retries recognized primary 409s; only routing mismatches refresh U2C
+  Note over CS,WS: org mismatch: refresh U2C; region failover: follow the effective-region header directly
   alt Ordinary socket loss
     WS-->>CS: socketClose
     CS->>CS: connect()
@@ -475,14 +486,13 @@ sequenceDiagram
 ```
 
 ConnectionService owns the ordinary 8-second loss detection, five-second retry slots, and
-50-second restore watchdog, plus subscription mismatch/U2C handling. It also owns regional
+50-second restore watchdog, plus subscription mismatch/effective-region routing. It also owns regional
 retry timing, snapshots and diagnostics. ContactCenter owns station retry budgets, deferred Available,
 profile/device changes, and task/RTD effects. Both paths reuse the existing subscribe-and-connect WebSocketManager.
 
-A temporary `REGION_MISMATCH_REGION_FAILOVER` does not emit `recoveryStarted`, preserving Tasks
-and browser media during ordinary reconnect. System region switches and routing mismatches still
-start cleanup. HTTP 429 and 5xx failures from subscribe or discovery refresh continue on the existing
-five-second ordinary reconnect interval, including after a recognized 409; 401/403 remain terminal.
+An actual gateway change from U2C or its regional fallback emits `recoveryStarted`; ContactCenter pauses RTD and invalidates
+regional tasks only for an already signed-in session. A refresh or fallback that leaves the gateway unchanged retries without that cleanup. HTTP 429 and 5xx subscribe or discovery failures continue
+on the existing five-second ordinary reconnect interval; 401/403 remain terminal.
 
 ## Class and component relationships
 
@@ -603,9 +613,10 @@ Stop clears pending work and listeners.
 | `TIMEOUT_REQ`                      | 20 000 ms | Default AQM timeout and subscribe deadline   |
 | `WELCOME_TIMEOUT`                  | 30 000 ms | Deadline after subscribe returns through socket Welcome |
 
-Initial registration retries REGION_MISMATCH_REGION_FAILOVER at 1/2/4/8-second bases with up to
-50% added jitter, then rejects after the fourth retry. Established-session REGION conflicts
-continue with the regional schedule below. Routing-mismatch discovery retries are not capped.
+Initial registration retries all four recognized region mismatches at 1/2/4/8-second bases with
+up to 50% added jitter, then rejects after the fourth retry. A changed host, missing header and a
+same-region response all count against that budget. Established connections retain their current
+ordinary or regional retry schedule; no extra mismatch retry loop is created.
 
 ORG recovery attempts use a 50-second base delay every time. REGION recovery attempts use 100, 60,
 then 50 seconds, repeating the 50-second base; missing or unknown scope uses the REGION schedule.
@@ -640,7 +651,7 @@ notification.
 
 ## Protocol and wire format
 
-`WebSocketManager.initWebSocket` accepts `{body: SubscribeRequest, resource: string}`. It subscribes through the authenticated host request API, validates that the returned URL uses `wss` and an allowed host, and connects that socket. ConnectionService owns recognized primary mismatch handling and U2C refresh. AQM sends authenticated HTTP through WebexRequest and matches notifications by the existing event binding.
+`WebSocketManager.initWebSocket` accepts `{body: SubscribeRequest, resource: string}`. It subscribes through the authenticated host request API, validates that the returned URL uses `wss` and an allowed host, and connects that socket. ConnectionService refreshes U2C for org-related primary mismatches. REGION_MISMATCH_REGION_FAILOVER applies the effective-region header directly; catalogue overrides correct regional differences. AQM sends authenticated HTTP through WebexRequest and matches notifications by the existing event binding.
 
 The `service` field in request options is a **service identifier string** that the Webex SDK's internal service catalog (`this.webex.request()`) resolves to a base URL at runtime. All contact center API calls use:
 
@@ -683,7 +694,7 @@ Source: [`keepalive.worker.js`](../websocket/keepalive.worker.js) — a Web Work
 
 | Condition | Signal or result | Caller behavior | Retry or recovery | Evidence |
 | --------- | ---------------- | --------------- | ----------------- | -------- |
-| HTTP subscribe rejects through the host HTTP interceptor | `initWebSocket` rejects with the host error | ContactCenter handles registration failure; ConnectionService owns primary retry policy | Recognized primary 409s remain pending and retry; only routing mismatches refresh U2C. Other failures follow ordinary or regional recovery policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
+| HTTP subscribe rejects through the host HTTP interceptor | `initWebSocket` rejects with the host error | ContactCenter handles registration failure; ConnectionService owns primary retry policy | Org-related 409s refresh U2C before any remaining regional correction. REGION_MISMATCH_REGION_FAILOVER uses the effective-region header without discovery refresh. Other failures follow ordinary or regional recovery policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` |
 | Subscribe exceeds the 20-second HTTP request timeout | The host request rejects socket initialization | Registration or resubscription fails | ConnectionService applies ordinary and regional connection retry policy | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/websocket/connection-service.ts` |
 | No Welcome within 30 seconds after subscription completes | `Error('Welcome deadline exceeded')` | `register()` fails; the attempt's socket and timers are disposed, and the worker's keepalive loop is stopped | Caller retries `register()`; recovery driver applies its own retry policy | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` (“starts the Welcome deadline after subscription completes”) |
 | Socket initialization is explicitly closed or superseded, including during subscription | `Error` named `AbortError` | Pending `initWebSocket` rejects and releases the socket | The caller owns subsequent attempts | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |
@@ -702,7 +713,7 @@ Generic HTTP errors retain the status, tracking ID, and original body in `detail
 reads the backend reason and reason code from that body without copying them into the wrapper.
 `normalizeRecoveryFailure` adapts Webex HTTP, Axios, and AQM errors into `RecoveryFailure` at this
 boundary. It validates numeric status and reason-code values once; ContactCenter uses the typed
-result without repeating those checks. Region-switch identity and recognized subscribe-409 reasons
+result without repeating those checks. Region-switch identity, effective-region labels and recognized subscribe-409 reasons
 are checked where the remote message or response enters the recovery flow.
 HTTP header lookup remains case-insensitive; diagnostic identifier checks stay at the ContactCenter
 log/metric emission point.

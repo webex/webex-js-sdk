@@ -2511,8 +2511,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
   private prepareRegionRecovery = (): void => {
     this.cancelAutoAvailable();
-    this.pauseRtd();
-    this.taskManager.invalidateRegionalTasks();
+    if (this.agentConfig?.isAgentLoggedIn) {
+      this.pauseRtd();
+      this.taskManager.invalidateRegionalTasks();
+    }
   };
 
   private handleRecoveryStateChange = (state: RegionRecoveryState): void => {

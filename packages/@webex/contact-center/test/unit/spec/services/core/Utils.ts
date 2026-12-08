@@ -42,6 +42,42 @@ jest.mock('../../../../../src/services/core/Err', () => {
 });
 
 describe('Utils', () => {
+  it.each([
+    [' LOADus2 ', 'loadus2'], ['produs2', 'produs2'], ['', undefined],
+    ['devus1', 'devus1'], ['new-region9', 'new-region9'], ['bad.region', undefined], ['-bad', undefined], ['bad-', undefined], ['https://api.loadus2.ciscoccservice.com', undefined],
+  ])('reads effective-region header %s', (value, expected) => {
+    expect(Utils.getSubscriptionEffectiveRegion({response: {headers: {'X-WxCC-Effective-Region': value}}}))
+      .toBe(expected);
+    expect(Utils.getSubscriptionEffectiveRegion({body: {error: {region: {effective: 'loadus2'}}}}))
+      .toBeUndefined();
+  });
+
+  it.each([
+    ['https://api-mr.loadus1.ciscoccservice.com/v1', 'https://api-mr.loadus2.ciscoccservice.com/v1'],
+    ['https://api.loadus1.ciscoccservice.com', 'https://api.loadus2.ciscoccservice.com'],
+    ['https://api-ai-assistant.loadus1.ciscoccservice.com', 'https://api-ai-assistant.loadus2.ciscoccservice.com'],
+    ['https://api-mr.loadus2.ciscoccservice.com/', 'https://api-mr.loadus2.ciscoccservice.com/'],
+    ['https://api.wxcc-us1.cisco.com', 'https://api.wxcc-us1.cisco.com'],
+    ['https://api.loadus1.ciscoccservice.com.evil.test', 'https://api.loadus1.ciscoccservice.com.evil.test'],
+    ['http://localhost:3000', 'http://localhost:3000'],
+    ['https://api.loadus1.ciscoccservice.com:8443', 'https://api.loadus1.ciscoccservice.com:8443'],
+    ['https://user:pass@api.loadus1.ciscoccservice.com', 'https://user:pass@api.loadus1.ciscoccservice.com'],
+    ['invalid', 'invalid'],
+  ])('rewrites only the regional service host in %s', (url, expected) => {
+    expect(Utils.getRegionalServiceUrl(url, 'loadus2')).toBe(expected);
+  });
+
+  it('prefers the service host advertised by U2C and preserves the base path', () => {
+    expect(Utils.getRegionalServiceUrl('https://api-mr.loadus1.ciscoccservice.com/v1', 'loadus2', [
+      'api.loadus2.ciscoccservice.com',
+    ])).toBe('https://api.loadus2.ciscoccservice.com/v1');
+    expect(Utils.getRegionalServiceUrl('https://api-mr.loadus1.ciscoccservice.com/v1', 'loadus2', [
+      'api.loadus2.ciscoccservice.com', 'api-mr.loadus2.ciscoccservice.com',
+    ])).toBe('https://api-mr.loadus2.ciscoccservice.com/v1');
+    expect(Utils.getRegionalServiceUrl('https://api-mr.devus1.ciscoccservice.com', 'newdc9'))
+      .toBe('https://api-mr.newdc9.ciscoccservice.com');
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });

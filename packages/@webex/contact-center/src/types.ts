@@ -352,6 +352,16 @@ interface IWebexInternal {
   services: {
     /** Get a service URL by name */
     get: (service: string) => string;
+    /** Read the URLs in a service group. */
+    list: (priorityHost?: boolean, serviceGroup?: string) => Record<string, string>;
+    /** Update a service group using the existing U2C host-map format. */
+    updateCatalog: (
+      serviceGroup: string,
+      hostMap: {
+        serviceLinks: Record<string, string>;
+        hostCatalog: Record<string, ServiceHost[]>;
+      }
+    ) => unknown;
     /** Wait for service catalog to be loaded */
     waitForCatalog: (service: string) => Promise<void>;
     /** Refresh authenticated service routing from U2C. */

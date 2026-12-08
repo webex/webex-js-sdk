@@ -244,7 +244,7 @@ Understanding the instantiation order is essential — getting it wrong causes r
 Each WebSocketManager uses its existing subscribe-and-connect path for primary or RTD transport.
 The subscription has a 20-second HTTP timeout and adds the organization header required in INT.
 ConnectionService reuses its constructor's subscribe settings and Webex host for primary connection
-and recognized mismatch/U2C refresh. ConnectionService owns regional filtering, retry timing, snapshots
+and recognized mismatch/U2C refresh with effective-region fallback. ConnectionService owns regional filtering, retry timing, snapshots
 and diagnostics. ContactCenter listens for `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`
 and `recoveryStateChanged`. It performs application cleanup, restores the station and acknowledges
 success or failure before the coordinator advances. Station retries, deferred Available, profile/device
@@ -293,8 +293,10 @@ Direct AI event requests, wellness actions, and historic transcript reads retain
 settlement during recovery. ContactCenter clears pending summary requests when it pauses the
 current RTD subscription.
 
-ApiAIAssistant resolves its base URL by looking up the `WCC_API_GATEWAY` host in
-`AI_ASSISTANT_ENV_MAP` and filling `AI_ASSISTANT_BASE_URL_TEMPLATE`; an unknown host fails with
+ApiAIAssistant reads its base URL from U2C's `api-ai-assistant` service and removes a trailing slash
+before appending a resource path. When that entry is absent, it retains the existing fallback:
+look up the `WCC_API_GATEWAY` host in `AI_ASSISTANT_ENV_MAP` and fill
+`AI_ASSISTANT_BASE_URL_TEMPLATE`; an unknown gateway then fails with
 `AI_ASSISTANT_BASE_URL_NOT_AVAILABLE`. It sends through `webex.request` with `addAuthHeader`, not
 through `WebexRequest`, as do AnswerCallOnWebexService (Hydra) and WebexCrossClientService (usersub).
 
