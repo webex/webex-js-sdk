@@ -4,6 +4,8 @@ import {
   VoiceLineStatus,
   VoiceMobiusSocketStatus,
 } from './types';
+import {MEDIA_CHANNEL} from './services/task/types';
+import {ChannelType} from './services/agent/types';
 
 export const EVENT = 'event';
 export const READY = 'ready';
@@ -106,3 +108,14 @@ export const AI_SUMMARY_ERROR_CODES = {
 export const AI_SUMMARY_INVALID_RESPONSE_PAYLOAD = 'AI_SUMMARY_INVALID_RESPONSE_PAYLOAD';
 
 export const AI_ASSISTANT_CLIENT_TYPE = 'WxCC' as const;
+
+/** Priority for picking the primary channel: the first channel with capacity in this order. */
+export const PRIMARY_CHANNEL_PRIORITY: ChannelType[] = [
+  MEDIA_CHANNEL.TELEPHONY,
+  MEDIA_CHANNEL.CHAT,
+  MEDIA_CHANNEL.EMAIL,
+  MEDIA_CHANNEL.SOCIAL,
+];
+
+/** State change reason the backend sets when it idles the agent after socket loss. */
+export const WSS_DISCONNECT_REASON = 'agent-wss-disconnect';

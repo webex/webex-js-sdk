@@ -209,6 +209,12 @@ export type {
   BuddyDetails,
   /** Buddy agents success response */
   BuddyAgentsSuccess,
+  /** V2: channel type for granular agent state */
+  ChannelType,
+  /** V2: state of one channel */
+  AgentChannelTypeStates,
+  /** V2: state of every channel, keyed by channel type */
+  ChannelStates,
 } from './services/agent/types';
 
 /** Config related types */

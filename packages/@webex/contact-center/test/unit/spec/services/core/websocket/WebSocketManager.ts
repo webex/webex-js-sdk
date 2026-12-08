@@ -453,7 +453,14 @@ it('should register and connect to WebSocket without X-ORGANIZATION-ID header fo
 
     await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
 
-    webSocketManager['forceCloseWebSocketOnTimeout'] = true;
+    webSocketManager.handleConnectionLost({
+      isConnectionLost: true,
+      isRestoreFailed: false,
+      isSocketReconnected: false,
+      isKeepAlive: false,
+    });
+    mockWorker.onmessage({data: {type: 'closeSocket'}});
+    expect(MockWebSocket.inst.close).toHaveBeenCalled();
 
     // Simulate the WebSocket close event
     setTimeout(() => {
