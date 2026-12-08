@@ -9,6 +9,7 @@ import * as utils from '@webex/plugin-meetings/src/interceptors/utils';
 import {
   DATA_CHANNEL_AUTH_HEADER,
   MAX_RETRY,
+  RETRY_INTERVAL,
 } from '@webex/plugin-meetings/src/interceptors/constant';
 
 describe('plugin-meetings', () => {
@@ -457,6 +458,57 @@ describe('plugin-meetings', () => {
 
           await rejection;
           assert.notCalled(mockChannel.setDatachannelToken);
+        });
+
+        [
+          {stage: 'expired-token preflight', delay: 0},
+          {stage: '403 retry', delay: RETRY_INTERVAL, statusCode: 403},
+        ].forEach(({stage, delay, statusCode}) => {
+          it(`cancels ${stage} before the pending recovery token refresh finishes`, async () => {
+            const controller = new AbortController();
+            const refresh = pendingRefresh();
+            const mockChannel = {
+              refreshDataChannelToken: sinon.stub().returns(refresh.promise),
+              setDatachannelToken: sinon.stub(),
+            };
+            llmMock.getChannelByDatachannelUrl.returns(mockChannel);
+            dispatcherInterceptor.webex.request = sinon.stub();
+            sinon.stub(utils, 'isJwtTokenExpired').returns(true);
+
+            const options = {
+              method: 'POST',
+              uri: DEFAULT_DATACHANNEL_URL,
+              headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+              isLlmReassignment: true,
+              signal: controller.signal,
+            };
+            const onRejected = sinon.stub();
+            const registration = statusCode
+              ? dispatcherInterceptor.onResponseError(options, makeReason(statusCode))
+              : dispatcherInterceptor
+                  .onRequest(options)
+                  .then((readyOptions) => dispatcherInterceptor.webex.request(readyOptions));
+
+            registration.catch(onRejected);
+            await clock.tickAsync(delay);
+            assert.calledOnce(mockChannel.refreshDataChannelToken);
+            assert.notCalled(onRejected);
+            assert.notCalled(dispatcherInterceptor.webex.request);
+
+            controller.abort();
+            await clock.tickAsync(0);
+
+            // The refresh is still pending when the registration rejects.
+            assert.calledOnce(onRejected);
+            assert.propertyVal(onRejected.firstCall.args[0], 'name', 'AbortError');
+
+            refresh.resolve({body: {datachannelToken: 'late-token'}});
+            await clock.tickAsync(0);
+
+            assert.notCalled(mockChannel.setDatachannelToken);
+            assert.equal(options.headers[DATA_CHANNEL_AUTH_HEADER], 'old-token');
+            assert.notCalled(dispatcherInterceptor.webex.request);
+          });
         });
 
         it('keeps the original 403 and does not cache or resend when the refresh body has no token', async () => {

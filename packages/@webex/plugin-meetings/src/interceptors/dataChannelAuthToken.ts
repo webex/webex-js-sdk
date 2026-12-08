@@ -187,12 +187,29 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
    * @param {AbortSignal} [signal] The registration's cancellation signal.
    * @returns {Promise<string>} The refreshed token.
    */
-  private refreshRequestToken(options, signal?: AbortSignal) {
+  private async refreshRequestToken(options, signal?: AbortSignal) {
     const requestUrl = options.uri || options.url;
 
-    return signal
-      ? this._refreshDataChannelToken(requestUrl, signal)
-      : this._refreshDataChannelToken(requestUrl);
+    if (!signal) return this._refreshDataChannelToken(requestUrl);
+    assertRequestActive(signal);
+
+    // Let recovery settle on abort even if the token request has not completed.
+    let onAbort: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(cancellationError());
+      signal.addEventListener('abort', onAbort, {once: true});
+    });
+    const refresh = Promise.resolve().then(() => {
+      assertRequestActive(signal);
+
+      return this._refreshDataChannelToken(requestUrl, signal);
+    });
+
+    try {
+      return await Promise.race([refresh, cancelled]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
