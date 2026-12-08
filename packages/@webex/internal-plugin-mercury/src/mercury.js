@@ -26,6 +26,8 @@ const URL_SELECTION_TIMEOUT = 30000;
 
 class ConnectionUrlHookError extends Error {}
 
+class ConnectionUrlDestinationError extends ConnectionUrlHookError {}
+
 function parseHookUrl(value) {
   let destination;
 
@@ -40,7 +42,7 @@ function parseHookUrl(value) {
     destination.password ||
     destination.href.includes('#')
   ) {
-    throw new ConnectionUrlHookError('Mercury URL hook must select an absolute wss URL');
+    throw new ConnectionUrlDestinationError('Mercury URL hook must select an absolute wss URL');
   }
 
   return destination;
@@ -82,6 +84,7 @@ function awaitDeferredHookUrl({ready, resolveUrl}, controller) {
     try {
       return awaitHookSelection(resolveUrl(), controller, URL_SELECTION_TIMEOUT);
     } catch {
+      // A synchronous throw is a hook failure. Async selection failures use normal backoff.
       throw new ConnectionUrlHookError('Mercury URL hook threw during URL selection');
     }
   });
@@ -437,7 +440,7 @@ const Mercury = WebexPlugin.extend({
           const destination = parseHookUrl(wsUrl);
 
           if (!this.webex.internal.services.isValidHost(destination.host)) {
-            throw new ConnectionUrlHookError(
+            throw new ConnectionUrlDestinationError(
               'Mercury URL hook selected a host outside the service catalog'
             );
           }
@@ -561,22 +564,27 @@ const Mercury = WebexPlugin.extend({
     let attemptAborted = false;
     let outcomeReported = false;
     const reportOutcome = (status, error) => {
-      if (outcomeReported) return;
+      if (outcomeReported) return false;
       outcomeReported = true;
       const closeDetails =
         phase === 'setup' && error instanceof ConnectionError ? error : undefined;
 
       try {
-        this._onConnectionAttemptOutcome({
-          attemptId,
-          kind,
-          phase,
-          status,
-          code: closeDetails?.code,
-          reason: closeDetails?.reason,
-        });
+        return (
+          this._onConnectionAttemptOutcome({
+            attemptId,
+            kind,
+            phase,
+            status,
+            code: closeDetails?.code,
+            reason: closeDetails?.reason,
+            ...(error instanceof ConnectionUrlDestinationError && {destinationRejected: true}),
+          }) === true
+        );
       } catch {
         this.logger.warn(`${this.namespace}: connection attempt outcome hook failed`);
+
+        return false;
       }
     };
     const isCurrentAttempt = () =>
@@ -701,7 +709,7 @@ const Mercury = WebexPlugin.extend({
         if (!isCurrentAttempt()) {
           return closeSupersededSocket();
         }
-        reportOutcome('failed', reason);
+        const retryWithNewDestination = reportOutcome('failed', reason);
         if (!isCurrentAttempt()) return closeSupersededSocket();
 
         if (reason instanceof ConnectionUrlHookError) {
@@ -709,6 +717,10 @@ const Mercury = WebexPlugin.extend({
           if (this.socket === socket) {
             socket.removeAllListeners();
             this.unset('socket');
+          }
+
+          if (retryWithNewDestination && reason instanceof ConnectionUrlDestinationError) {
+            return callback(new Error(reason.message));
           }
 
           return callback(reason);

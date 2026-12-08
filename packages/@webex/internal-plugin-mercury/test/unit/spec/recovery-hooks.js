@@ -434,7 +434,11 @@ describe('Mercury recovery hooks', () => {
       assert.isEmpty(nativeSockets);
       assert.calledWithExactly(services.isValidHost, 'next.example.com');
       assert.calledOnce(outcome);
-      assert.include(outcome.firstCall.args[0], {phase: 'preparation', status: 'failed'});
+      assert.include(outcome.firstCall.args[0], {
+        phase: 'preparation',
+        status: 'failed',
+        destinationRejected: true,
+      });
     });
   });
 

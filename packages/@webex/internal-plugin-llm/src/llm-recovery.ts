@@ -3,8 +3,24 @@ export const REASSIGNMENT_REQUEST_TIMEOUT = 20_000;
 export const REGISTRATION_NOT_FOUND = 4404;
 export const SETUP_FAILURE_THRESHOLD = 3;
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_NAMES = MONTHS.join('|');
+const WEEKDAYS = 'Mon|Tue|Wed|Thu|Fri|Sat|Sun';
+const LONG_WEEKDAYS = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
+const HTTP_TIME = '(?:[01]\\d|2[0-3]):[0-5]\\d:(?:[0-5]\\d|60)';
+const IMF_FIXDATE = new RegExp(
+  `^(${WEEKDAYS}), (\\d{2}) (${MONTH_NAMES}) (\\d{4}) (${HTTP_TIME}) GMT$`
+);
+const RFC_850_DATE = new RegExp(
+  `^(${LONG_WEEKDAYS}), (\\d{2})-(${MONTH_NAMES})-(\\d{2}) (${HTTP_TIME}) GMT$`
+);
+const ASCTIME_DATE = new RegExp(
+  `^(${WEEKDAYS}) (${MONTH_NAMES}) (\\d{2}| \\d) (${HTTP_TIME}) (\\d{4})$`
+);
+
 type RegistrationError = {
   statusCode?: number;
+  catalogAuthStatus?: number;
   headers?: Record<string, string | string[] | undefined>;
   original?: RegistrationError;
 };
@@ -19,28 +35,99 @@ export function isQualifyingSetupFailure(code?: number): boolean {
 }
 
 /**
+ * @param {string} value - The header value after trimming.
+ * @returns {object | undefined} The parts of a supported HTTP date.
+ */
+function getHttpDateParts(value: string) {
+  const dateWithComma = IMF_FIXDATE.exec(value) ?? RFC_850_DATE.exec(value);
+
+  if (dateWithComma) {
+    const [, weekday, day, month, year, time] = dateWithComma;
+
+    return {weekday, day, month, year, time};
+  }
+  const asctime = ASCTIME_DATE.exec(value);
+
+  if (!asctime) return undefined;
+
+  const [, weekday, month, day, time, year] = asctime;
+
+  return {weekday, day, month, year, time};
+}
+
+/**
+ * @param {string} header - The unparsed Retry-After header.
+ * @returns {number} The retry deadline, or zero if the header does not request a delay.
+ */
+function getRetryAfterTime(header: string): number {
+  const value = header.trim();
+  const now = Date.now();
+
+  if (/^\d+$/.test(value)) {
+    const retryAt = now + Number(value) * 1000;
+
+    return Number.isFinite(retryAt) ? retryAt : 0;
+  }
+
+  // Date.parse accepts signed numbers and other strings that are not HTTP dates.
+  const parts = getHttpDateParts(value);
+
+  if (!parts) return 0;
+
+  const {weekday, day, month, year, time} = parts;
+  const [hours, minutes, seconds] = time.split(':').map(Number);
+  const date = new Date(0);
+  const dayOfMonth = Number(day);
+  const monthIndex = MONTHS.indexOf(month);
+  let fullYear = Number(year);
+
+  if (year.length === 2) {
+    // An RFC 850 year more than 50 years ahead belongs to the previous century.
+    const latest = new Date(now);
+    latest.setUTCFullYear(latest.getUTCFullYear() + 50);
+    const latestYear = latest.getUTCFullYear();
+    fullYear = latestYear - ((latestYear - fullYear + 100) % 100);
+    date.setUTCFullYear(fullYear, monthIndex, dayOfMonth);
+    date.setUTCHours(hours, minutes, Math.min(seconds, 59));
+    if (date > latest) fullYear -= 100;
+  }
+
+  date.setUTCFullYear(fullYear, monthIndex, dayOfMonth);
+  date.setUTCHours(hours, minutes, Math.min(seconds, 59));
+
+  if (date.getUTCDate() !== dayOfMonth || !date.toUTCString().startsWith(weekday.slice(0, 3))) {
+    return 0;
+  }
+  const retryAt = date.getTime() + (seconds === 60 ? 1000 : 0);
+
+  return retryAt > now ? retryAt : 0;
+}
+
+/**
  * Read the timing and terminal status of a failed registration.
  * @param {unknown} reason - The error returned by the SDK request pipeline.
  * @returns {{suspended: boolean, retryAt: number}} The next allowed time or endpoint hold.
  */
 export function getRegistrationFailure(reason: unknown) {
   const error = reason as RegistrationError | undefined;
-  const statusCode = error?.statusCode ?? error?.original?.statusCode;
+  // Core preserves an original request 401 when the access-token refresh returns 403.
+  const originalAuthStatus = error?.catalogAuthStatus ?? error?.original?.catalogAuthStatus;
+  const statusCode = originalAuthStatus ?? error?.statusCode ?? error?.original?.statusCode;
   const suspended = statusCode === 403 || statusCode === 404 || statusCode === 410;
   let retryAt = 0;
 
   if (statusCode === 429 || statusCode === 503) {
-    const headers = {...error?.original?.headers, ...error?.headers};
-    const name = Object.keys(headers).find((header) => header.toLowerCase() === 'retry-after');
-    const header = name && headers[name];
+    const headers = [
+      ...Object.entries(error?.headers ?? {}),
+      ...Object.entries(error?.original?.headers ?? {}),
+    ];
+    const header = headers.find(([name]) => name.toLowerCase() === 'retry-after')?.[1];
     const value = Array.isArray(header) ? header[0] : header;
 
-    if (typeof value === 'string' && value.trim()) {
-      retryAt = /^\d+$/.test(value.trim()) ? Date.now() + Number(value) * 1000 : Date.parse(value);
-    }
+    if (typeof value === 'string') retryAt = getRetryAfterTime(value);
   }
 
-  return {suspended, retryAt: Number.isFinite(retryAt) ? retryAt : 0};
+  return {suspended, retryAt};
 }
 
 /**

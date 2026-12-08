@@ -106,18 +106,28 @@ describe('plugin-meetings', () => {
 
         [
           {
+            registrationStatus: 403,
             description: 'the token endpoint returned no payload',
             refreshError: new Error('DataChannel token refresh returned no payload'),
           },
-          {description: 'the token endpoint returned 503', refreshError: makeReason(503)},
-        ].forEach(({description, refreshError}) => {
-          it(`preserves a recovery registration's 403 when ${description}`, async () => {
+          {
+            registrationStatus: 403,
+            description: 'the token endpoint returned 503',
+            refreshError: makeReason(503),
+          },
+          {
+            registrationStatus: 401,
+            description: 'the token endpoint returned 404',
+            refreshError: makeReason(404),
+          },
+        ].forEach(({registrationStatus, description, refreshError}) => {
+          it(`preserves a recovery registration's ${registrationStatus} when ${description}`, async () => {
             const options = {
               headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
               isLlmReassignment: true,
               signal: new AbortController().signal,
             };
-            const status = makeReason(403);
+            const status = makeReason(registrationStatus);
             interceptor._refreshDataChannelToken.rejects(refreshError);
 
             const result = interceptor.onResponseError(options, status).catch((error) => error);
@@ -128,25 +138,30 @@ describe('plugin-meetings', () => {
           });
         });
 
-        it('preserves the actual recovery registration resend error after a successful refresh', async () => {
-          const options = {
-            headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
-            isLlmReassignment: true,
-            signal: new AbortController().signal,
-          };
-          const resendError = makeReason(503);
-          interceptor._refreshDataChannelToken.resolves('new-token');
-          webex.request.rejects(resendError);
+        [
+          {registrationStatus: 403, resendStatus: 503},
+          {registrationStatus: 401, resendStatus: 403},
+        ].forEach(({registrationStatus, resendStatus}) => {
+          it(`preserves the ${resendStatus} resend response after an initial ${registrationStatus}`, async () => {
+            const options = {
+              headers: {[DATA_CHANNEL_AUTH_HEADER]: 'old-token'},
+              isLlmReassignment: true,
+              signal: new AbortController().signal,
+            };
+            const resendError = makeReason(resendStatus);
+            interceptor._refreshDataChannelToken.resolves('new-token');
+            webex.request.rejects(resendError);
 
-          const result = interceptor
-            .onResponseError(options, makeReason(403))
-            .catch((error) => error);
-          await clock.tickAsync(2000);
-          const outcome = await result;
+            const result = interceptor
+              .onResponseError(options, makeReason(registrationStatus))
+              .catch((error) => error);
+            await clock.tickAsync(2000);
+            const outcome = await result;
 
-          assert.calledOnceWithExactly(webex.request, options);
-          assert.equal(outcome.statusCode, 503);
-          assert.strictEqual(outcome.original, resendError);
+            assert.calledOnceWithExactly(webex.request, options);
+            assert.equal(outcome.statusCode, resendStatus);
+            assert.strictEqual(outcome.original, resendError);
+          });
         });
 
         it('keeps the legacy refresh error when a request without the flag receives 403', async () => {

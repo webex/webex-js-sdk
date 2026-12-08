@@ -110,11 +110,11 @@ describe('LLM recovery with inherited Mercury', () => {
     await clock.tickAsync(settleBackoffMs);
   }
 
-  function assertSocketAssignment(expected) {
+  function assertSocketAssignment(expected, subchannels = 'transcription') {
     const url = new URL(socketOpen.lastCall.args[0]);
 
     assert.equal(url.pathname, new URL(expected).pathname);
-    assert.equal(url.searchParams.get('subscriptionAwareSubchannels'), 'transcription');
+    assert.equal(url.searchParams.get('subscriptionAwareSubchannels'), subchannels);
   }
 
   it('recovers an ordinary disconnect on the current assignment with one POST', async () => {
@@ -142,6 +142,35 @@ describe('LLM recovery with inherited Mercury', () => {
     assert.callCount(socketOpen, 7);
     assert.calledOnce(request);
     assertSocketAssignment(llmSocketUrl);
+  });
+
+  it('starts a new failure streak after a nonqualifying setup 4401', async () => {
+    await connectLLM();
+    rejectSocketOpens(1, 1);
+    rejectSocketOpens(2, 1, 4401);
+    rejectSocketOpens(3, 2);
+
+    await closeAndRetry();
+
+    assert.calledOnce(request);
+    assert.callCount(socketOpen, 6);
+    assertSocketAssignment(llmSocketUrl);
+    assert.isTrue(channel.isConnected());
+  });
+
+  it('counts a setup 1008 toward the three consecutive failures', async () => {
+    await connectLLM();
+    rejectSocketOpens(1, 1);
+    rejectSocketOpens(2, 1, 1008);
+    rejectSocketOpens(3, 1);
+    request.onSecondCall().resolves(assignmentResponse());
+
+    await closeAndRetry();
+
+    assert.calledTwice(request);
+    assert.callCount(socketOpen, 5);
+    assertSocketAssignment(nextSocketUrl);
+    assert.isTrue(channel.isConnected());
   });
 
   it('counts shutdown replacement failures only after the active socket closes', async () => {
@@ -300,6 +329,84 @@ describe('LLM recovery with inherited Mercury', () => {
   });
 
   [
+    {label: 'a malformed URL', url: 'invalid-url'},
+    {label: 'a non-WebSocket URL', url: 'https://llm.example.com/registrations/assignment-b'},
+    {label: 'an uncataloged host', url: 'wss://other.example.com/registrations/assignment-b'},
+    {label: 'a blank URL with token support off', url: '  ', tokenEnabled: false},
+    {
+      label: 'a non-string URL with token support off',
+      url: {path: '/registration'},
+      tokenEnabled: false,
+    },
+  ].forEach(({label, url, tokenEnabled = true}) => {
+    it(`discards ${label} and requests another assignment after the cooldown`, async () => {
+      webex.internal.feature.getFeature
+        .withArgs('developer', DATA_CHANNEL_WITH_JWT_TOKEN)
+        .resolves(tokenEnabled);
+      await connectLLM();
+      let lookupStarted;
+
+      request.onSecondCall().callsFake(async () => {
+        lookupStarted = Date.now();
+
+        return assignmentResponse(url, 'rejected-binding');
+      });
+      request.onThirdCall().resolves(assignmentResponse());
+
+      await closeAndRetry(registrationNotFoundClose);
+
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+      assert.equal(channel.getBinding(), originalBinding);
+
+      await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+
+      await clock.tickAsync(settleBackoffMs);
+      assert.calledThrice(request);
+      assert.calledTwice(socketOpen);
+      assert.isTrue(channel.isConnected());
+      assert.equal(channel.getBinding(), updatedBinding);
+      assertSocketAssignment(nextSocketUrl, tokenEnabled ? 'transcription' : null);
+    });
+  });
+
+  it('requests another assignment when a previously authorized replacement leaves the catalog', async () => {
+    await connectLLM();
+    const host = 'reassigned.example.com';
+    const reassignedUrl = `wss://${host}/registrations/assignment-b`;
+    const isValidHost = webex.internal.services.isValidHost.withArgs(host).returns(true);
+    let lookupStarted;
+
+    request.onSecondCall().callsFake(async () => {
+      lookupStarted = Date.now();
+
+      return assignmentResponse(reassignedUrl);
+    });
+    request.onThirdCall().resolves(assignmentResponse(nextSocketUrl, 'recovered-binding'));
+
+    await closeAndRetry(registrationNotFoundClose);
+    assert.isTrue(channel.isConnected());
+    assert.equal(new URL(socketOpen.lastCall.args[0]).host, host);
+
+    isValidHost.returns(false);
+    await closeAndRetry();
+    await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+
+    assert.calledTwice(request);
+    assert.calledTwice(socketOpen);
+    assert.equal(channel.getBinding(), updatedBinding);
+
+    await clock.tickAsync(settleBackoffMs);
+    assert.calledThrice(request);
+    assert.calledThrice(socketOpen);
+    assertSocketAssignment(nextSocketUrl);
+    assert.equal(channel.getBinding(), 'recovered-binding');
+    assert.isTrue(channel.isConnected());
+  });
+
+  [
     {statusCode: 429, retryAfter: '90', firstRetryMs: 90_000},
     {statusCode: 503, retryAfter: '10', firstRetryMs: cooldownMs},
   ].forEach(({statusCode, retryAfter, firstRetryMs}) => {
@@ -330,6 +437,33 @@ describe('LLM recovery with inherited Mercury', () => {
       assert.isTrue(channel.isConnected());
       assertSocketAssignment(nextSocketUrl);
     });
+  });
+
+  it('retries after cooldown when OAuth refresh fails after a registration 401', async () => {
+    await connectLLM();
+    const oauthError = Object.assign(new Error('Test OAuth refresh failure'), {
+      statusCode: 403,
+      catalogAuthStatus: 401,
+    });
+    let lookupStarted;
+
+    request.onSecondCall().callsFake(async () => {
+      lookupStarted = Date.now();
+      throw oauthError;
+    });
+    request.onThirdCall().resolves(assignmentResponse());
+
+    await closeAndRetry(registrationNotFoundClose);
+    assert.calledTwice(request);
+
+    await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+
+    await clock.tickAsync(settleBackoffMs);
+    assert.calledThrice(request);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(nextSocketUrl);
   });
 
   it('retries a stalled Data Channel POST after its HTTP timeout and the cooldown', async () => {
@@ -404,6 +538,23 @@ describe('LLM recovery with inherited Mercury', () => {
       assert.isTrue(channel.isConnected());
       assertSocketAssignment(nextSocketUrl);
     });
+  });
+
+  it('cancels an endpoint hold when the meeting is left', async () => {
+    await connectLLM();
+    request
+      .onSecondCall()
+      .rejects(Object.assign(new Error('Test endpoint failure'), {statusCode: 410}));
+
+    await closeAndRetry(registrationNotFoundClose);
+    assert.isTrue(channel.isConnecting());
+
+    await channel.disconnect(leaveClose);
+    await clock.tickAsync(cooldownMs * 2);
+
+    assert.isFalse(channel.isConnecting());
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
   });
 
   it('aborts an in-flight lookup on leave and ignores its late response', async () => {

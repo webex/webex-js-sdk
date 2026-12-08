@@ -46,6 +46,7 @@ type AttemptOutcome = {
   phase: 'preparation' | 'setup' | 'authorized';
   status: 'authorized' | 'failed' | 'cancelled' | 'superseded';
   code?: number;
+  destinationRejected?: boolean;
 };
 
 export const config = {
@@ -220,10 +221,12 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
       if (signal.aborted || this.activeRecovery !== recovery) {
         throw new Error('LLM reassignment cancelled');
       }
-      if (!assignment?.webSocketUrl || typeof assignment.binding !== 'string') {
+      const webSocketUrl = assignment?.webSocketUrl;
+      const binding = assignment?.binding;
+
+      if (typeof webSocketUrl !== 'string' || !webSocketUrl.trim() || typeof binding !== 'string') {
         throw new Error('LLM reassignment response is incomplete');
       }
-      const {webSocketUrl, binding} = assignment;
       const pending: PendingAssignment = {
         webSocketUrl,
         binding,
@@ -298,12 +301,19 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
 
   /**
    * @param {AttemptOutcome} outcome - Mercury's terminal outcome for one attempt.
-   * @returns {void}
+   * @returns {boolean} Whether to retry after discarding a rejected assignment.
    */
-  protected _onConnectionAttemptOutcome({attemptId, kind, phase, status, code}: AttemptOutcome) {
+  protected _onConnectionAttemptOutcome({
+    attemptId,
+    kind,
+    phase,
+    status,
+    code,
+    destinationRejected,
+  }: AttemptOutcome) {
     const recovery = this.activeRecovery;
 
-    if (!recovery) return;
+    if (!recovery) return false;
     if (status === 'authorized') {
       recovery.failures = 0;
       const {pending} = recovery;
@@ -318,17 +328,31 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
         );
       }
 
-      return;
+      return false;
+    }
+    const isReconnectingToActiveAssignment =
+      kind === 'reconnect' && !recovery.pending && Boolean(recovery.activeUrl);
+
+    if (
+      destinationRejected &&
+      (recovery.pending?.attemptId === attemptId || isReconnectingToActiveAssignment)
+    ) {
+      recovery.pending = undefined;
+      recovery.lookupRequired = true;
+
+      return true;
     }
     // Healthy active sockets are left alone while Mercury tries a speculative replacement.
     if (status !== 'failed' || phase !== 'setup' || (kind === 'shutdown' && this.connected)) {
-      return;
+      return false;
     }
 
     recovery.failures = isQualifyingSetupFailure(code) ? recovery.failures + 1 : 0;
     if (code === REGISTRATION_NOT_FOUND || recovery.failures >= SETUP_FAILURE_THRESHOLD) {
       recovery.lookupRequired = true;
     }
+
+    return false;
   }
 
   /**

@@ -292,8 +292,10 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
   async refreshTokenAndRetryWithDelay(options, initialError?: HttpLikeError) {
     const signal = getRecoverySignal(options);
     const key = this.getRetryKey(options);
-    const preserveForbidden =
-      options.isLlmReassignment === true && initialError?.statusCode === 403;
+    const registrationStatus = initialError?.statusCode;
+    const preserveRegistrationError =
+      options.isLlmReassignment === true &&
+      (registrationStatus === 401 || registrationStatus === 403);
     let resendStarted = false;
 
     try {
@@ -309,8 +311,8 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
       return await this.webex.request(options);
     } catch (e) {
       assertRequestActive(signal);
-      if (!resendStarted && preserveForbidden) {
-        // Data Channel made the last registration decision if token refresh failed before a resend.
+      if (!resendStarted && preserveRegistrationError) {
+        // A token endpoint error does not replace the original registration response.
         throw initialError;
       }
       const msg = e?.message || String(e);

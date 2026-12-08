@@ -67,24 +67,32 @@ Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
   outcome per attempt, including when the browser emits both an error and a close for the same
   connection. A visible LLM `4404` triggers a lookup during setup or after authorization without
   waiting for the count. Established closes and preparation failures do not advance the count.
-  Successful authorization resets it. Speculative replacement failures while the active socket
-  is healthy do not trigger a lookup. Established `1008` and `4401` keep the inherited policy
-  until the shared SE-502 S8 close policy is available.
+  Successful authorization resets it. A nonqualifying setup code such as `4401` breaks the streak.
+  Setup-time `1008` counts. Speculative replacement failures while the active socket is healthy do
+  not trigger a lookup. Established `1008` and `4401` keep the inherited policy until the shared
+  SE-502 S8 close policy is available.
 - There is at most one recovery lookup in flight per channel and at least one minute between
   recovery lookup starts. Each recovery POST has a 20-second HTTP transport timeout. If it
   times out, another lookup can run after the cooldown. While the browser reports that it is
   offline, the channel waits for it to come online. For Data Channel `429` or `503`, the next
-  lookup also honors a valid `Retry-After` response header. After the existing auth interceptor
-  has had a chance to recover, final `403`, `404`, or `410` responses hold reassignment until Locus
-  supplies a new endpoint or the channel is torn down. These client rules are separate from
-  the service-side rate limit.
-- Mercury prepares, validates, and authorizes the returned URL, including an unchanged assignment.
-  The LLM channel publishes its matching binding on successful authorization, before Mercury
-  emits `online`. Meetings uses that event to restore subscriptions. If qualifying failures persist,
-  another lookup can run after the permitted time.
+  lookup also honors a valid future `Retry-After` response header, even beyond the cooldown.
+  Malformed or expired values leave the normal cooldown in effect. After auth retry, final
+  registration `403`, `404`, or `410` responses hold reassignment until Locus supplies a new
+  endpoint or the channel is torn down. If core reports a registration `401` followed by an
+  access-token refresh `403`, recovery uses the original `401`. These client rules are separate
+  from the service-side rate limit.
+- A reassignment response must contain a nonempty WebSocket URL string. Mercury prepares and
+  authorizes the returned URL, including an unchanged assignment. Changed destinations must pass
+  Mercury’s secure WebSocket and service catalog validation. If Mercury rejects a pending
+  assignment or a previously reassigned route during reconnect, the channel keeps the last
+  authorized binding and requests another assignment when the cooldown permits. The LLM channel
+  publishes the new binding on successful authorization, before Mercury emits `online`. Meetings
+  uses that event to restore
+  subscriptions. If qualifying failures persist, another lookup can run after the permitted time.
 - Leave and endpoint replacement cancel pending waits and ignore results from old recovery work.
-  The request pipeline blocks a delayed token retry after cancellation. An HTTP request already
-  dispatched may still settle, but its result cannot open a socket or replace the channel binding.
+  The request pipeline blocks a delayed token retry after cancellation. A registration POST already
+  dispatched by the browser may still finish or reach its transport timeout. Its result cannot open
+  a socket or replace the channel binding.
 
 Evidence: `src/llm.ts`, `src/llm-recovery.ts`, and `test/unit/spec/llm-recovery.js`.
 
