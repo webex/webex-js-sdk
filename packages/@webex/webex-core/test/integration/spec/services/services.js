@@ -34,6 +34,17 @@ describe('webex-core', () => {
     let services;
     let servicesEU;
     let catalog;
+    const testClients = [];
+    const createWebex = (options) => {
+      const client = new WebexCore(options);
+      testClients.push(client);
+
+      return client;
+    };
+
+    afterEach('log out fixture clients', () =>
+      Promise.all(testClients.splice(0).map((client) => client.logout({noRedirect: true})))
+    );
 
     before('create users', () =>
       Promise.all([
@@ -74,8 +85,8 @@ describe('webex-core', () => {
 
     beforeEach('create webex instance', () => {
       registerServices(Services);
-      webex = new WebexCore({credentials: {supertoken: webexUser.token}});
-      webexEU = new WebexCore({credentials: {supertoken: webexUserEU.token}});
+      webex = createWebex({credentials: {supertoken: webexUser.token}});
+      webexEU = createWebex({credentials: {supertoken: webexUserEU.token}});
       services = webex.internal.services;
       servicesEU = webexEU.internal.services;
       catalog = services._getCatalog();
@@ -436,7 +447,7 @@ describe('webex-core', () => {
         assert.notDeepEqual(services.list(true), servicesEU.list(true)));
 
       it('should not attempt to collect catalogs without authorization', (done) => {
-        const otherWebex = new WebexCore();
+        const otherWebex = createWebex();
         let {initServiceCatalogs} = otherWebex.internal.services;
 
         initServiceCatalogs = sinon.stub();
@@ -449,7 +460,7 @@ describe('webex-core', () => {
       });
 
       it('blocks webex.ready until services.ready flips when waitForCatalogInit is enabled', async () => {
-        const gatedWebex = new WebexCore({
+        const gatedWebex = createWebex({
           credentials: {supertoken: webexUser.token},
           config: {services: {waitForCatalogInit: true}},
         });
@@ -887,6 +898,10 @@ describe('webex-core', () => {
       let unauthServices;
 
       // Created in a hook, not at load time, so it picks up the services v1 registered above.
+      after('log out unauthenticated client', () =>
+        unauthServices?.webex.logout({noRedirect: true})
+      );
+
       before('create unauthenticated instance', () => {
         unauthServices = new WebexCore().internal.services;
       });
@@ -1104,7 +1119,7 @@ describe('webex-core', () => {
       });
 
       it('uses the user-onboarding service when useUserOnboardingServiceForActivations config is true', () => {
-        const userOnboardingWebex = new WebexCore({
+        const userOnboardingWebex = createWebex({
           config: {
             services: {
               useUserOnboardingServiceForActivations: true,
@@ -1265,6 +1280,10 @@ describe('webex-core', () => {
       let unauthServices;
 
       // Created in a hook, not at load time, so it picks up the services v1 registered above.
+      after('log out unauthenticated client', () =>
+        unauthServices?.webex.logout({noRedirect: true})
+      );
+
       before('create unauthenticated instance', () => {
         unauthServices = new WebexCore({config: {credentials: {federation: true}}}).internal
           .services;
@@ -1324,6 +1343,10 @@ describe('webex-core', () => {
       let unauthServices;
 
       // Created in a hook, not at load time, so it picks up the services v1 registered above.
+      after('log out unauthenticated client', () =>
+        unauthServices?.webex.logout({noRedirect: true})
+      );
+
       before('create unauthenticated instance', () => {
         unauthServices = new WebexCore({config: {credentials: {federation: true}}}).internal
           .services;
