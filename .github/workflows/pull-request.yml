@@ -349,9 +349,27 @@ jobs:
           echo "changed packages and dependents - ${{ steps.generate-package-matrix-recursive.outputs.recursive }}"
 
 
+  # Test - Browser through Test - Unit all gate the merge, and GitHub counts a
+  # skipped required check as satisfied. Under the default success() condition
+  # they skip whenever validate blocks the pull request, so the test requirement
+  # would be met with no test having run. Each one therefore starts whatever its
+  # prerequisites did, and the first step below fails it when a prerequisite did
+  # not succeed. That step runs before the checkout, so a blocked pull request
+  # still executes none of its own code. generate-package-matrix runs only after
+  # validate succeeds, so its result stands for the whole chain.
+  #
+  # Test - Integration is held to the same rule even though it gates nothing
+  # today: which checks branch protection requires is configured outside this
+  # repository and can change, and a rule that holds for every test job cannot
+  # fall out of step with it.
+  #
+  # !cancelled() rather than always(): the concurrency group above cancels a run
+  # the moment a newer event supersedes it, and that newer run reports these
+  # checks in its place.
   test-browser:
     name: Test - Browser
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -359,6 +377,9 @@ jobs:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -406,15 +427,20 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.changed }}' run test:browser
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-coverage:
     name: Test - Coverage
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -454,9 +480,11 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}' run test:coverage
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-integration:
     name: Test - Integration
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -464,6 +492,9 @@ jobs:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -503,15 +534,20 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.changed }}' run test:integration
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-style:
     name: Test - Style
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -550,15 +586,20 @@ jobs:
       - name: Test - Style
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}' run test:style
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-syntax:
     name: Test - Syntax
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -598,9 +639,11 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}'  run test:syntax
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-unit:
     name: Test - Unit
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -608,6 +651,9 @@ jobs:
       contents: read
 
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
