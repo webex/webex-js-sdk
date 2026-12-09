@@ -95,18 +95,14 @@ describe('webex-core', function () {
                 },
               }),
             },
-            onBeforeLogout: [
-              {
-                plugin: 'credentials',
-                fn: onBeforeLogoutSpy,
-              },
-              {
-                plugin: 'mercury',
-                fn: onBeforeLogoutFailedSpy,
-              },
-            ],
           },
         });
+
+        // Add test actions without replacing plugin cleanup, including metrics.
+        webex.config.onBeforeLogout.push(
+          {plugin: 'credentials', fn: onBeforeLogoutSpy},
+          {plugin: 'mercury', fn: onBeforeLogoutFailedSpy}
+        );
 
         sinon.spy(webex.boundedStorage, 'clear');
         sinon.spy(webex.unboundedStorage, 'clear');

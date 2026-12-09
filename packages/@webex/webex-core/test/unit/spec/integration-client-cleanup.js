@@ -9,20 +9,27 @@ import Mocha from 'mocha';
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import * as core from '@webex/webex-core';
+import * as mochaHelpers from '@webex/test-helper-mocha';
 
 /**
  * Run actual integration fixture hooks without live Webex accounts or HTTP.
  * @param {string} file Fixture path below integration/spec.
  * @param {RegExp} grep Representative test titles to execute.
+ * @param {boolean} stopAtConstruction Capture constructor config without running the test.
  * @returns {Promise<Array>} SDK clients created by the fixture.
  */
-async function runFixture(file, grep) {
+async function runFixture(file, grep, stopAtConstruction = false) {
+  const constructionComplete = new Error('Fixture configuration captured');
   const clients = [];
   const user = {orgId: 'fixture-org', token: {access_token: 'fixture-token'}};
   /** SDK boundary recorder; assertions run from the real integration files. */
   class FixtureWebex {
-    /** Construct a fixture-owned client. */
-    constructor() {
+    /**
+     * Construct a fixture-owned client.
+     * @param {Object} options SDK constructor options recorded by the fixture.
+     */
+    constructor(options) {
+      this.options = options;
       this.logout = sinon.stub().resolves();
       this.credentials = {getOrgId: () => user.orgId};
       this.internal = {
@@ -33,6 +40,15 @@ async function runFixture(file, grep) {
 
             return Promise.resolve();
           },
+          _fetchNewServiceHostmap: () => {
+            assert.notCalled(this.logout);
+
+            return Promise.resolve({
+              serviceLinks: {fixture: 'service'},
+              hostCatalog: {},
+              format: 'hostmap',
+            });
+          },
           list: () => ({fixture: 'service'}),
           webex: this,
           waitForCatalog: () => Promise.resolve(),
@@ -40,6 +56,7 @@ async function runFixture(file, grep) {
         },
       };
       clients.push(this);
+      if (stopAtConstruction) throw constructionComplete;
     }
 
     /** @returns {Promise<Object>} Controlled HTTP response. */
@@ -70,6 +87,10 @@ async function runFixture(file, grep) {
         return {__esModule: true, default: {create: () => Promise.resolve([user])}};
       }
       if (name === '@webex/internal-plugin-device') return {};
+      if (name === '@webex/test-helper-mocha') {
+        // These lifecycle checks have no live-service flakiness to skip.
+        return {...mochaHelpers, flaky: (describeFixture) => describeFixture};
+      }
       if (name.endsWith('/services-contract')) return () => {};
 
       // Resolve only dependencies requested by the repository-owned fixture.
@@ -87,12 +108,27 @@ async function runFixture(file, grep) {
   const failures = await new Promise((resolve) => {
     mocha.run(resolve).on('fail', (test, error) => errors.push(error.message));
   });
-  assert.strictEqual(failures, 0, errors.join('\n'));
+  if (stopAtConstruction) {
+    assert.strictEqual(failures, 1);
+    assert.deepEqual(errors, [constructionComplete.message]);
+  } else {
+    assert.strictEqual(failures, 0, errors.join('\n'));
+  }
 
   return clients;
 }
 
 describe('Core integration fixture ownership', () => {
+  it('keeps registered SDK logout hooks when testing custom logout actions', async () => {
+    const clients = await runFixture(
+      'webex-core.js',
+      /Webex #logout\(\) invokes onBeforeLogout handlers$/,
+      true
+    );
+    assert.lengthOf(clients, 1);
+    assert.notProperty(clients[0].options.config, 'onBeforeLogout');
+  });
+
   [
     {
       file: 'services/services.js',
@@ -108,6 +144,11 @@ describe('Core integration fixture ownership', () => {
       file: 'services/services.js',
       grep: /Services #collectPreauthCatalog\(\) updates the preauth catalog (without|with) email$/,
       count: 5,
+    },
+    {
+      file: 'services/services.js',
+      grep: /Services (#_getCatalog\(\) returns a catalog$|#_fetchNewServiceHostmap\(\) resolves to (an authed|a limited) u2c hostmap)/,
+      count: 6,
     },
     {
       file: 'credentials/credentials.js',
