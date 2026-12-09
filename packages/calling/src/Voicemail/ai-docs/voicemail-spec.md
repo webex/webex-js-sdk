@@ -392,7 +392,7 @@ flowchart TB
     end
 
     subgraph External
-        XSI_WXC[XSI Actions API\nWXC Auth]
+        CXAPI[CXAPI\ntelephony/voiceMessages]
         XSI_BW[XSI Actions API\nBW Token Auth]
         VG[VG Gateway API]
         Mercury[Mercury WebSocket]
@@ -404,7 +404,7 @@ flowchart TB
     VM -->|BWRKS backend| BW
     VM -->|UCM backend| UCM
 
-    WXC --> XSI_WXC
+    WXC --> CXAPI
     BW --> XSI_BW
     UCM --> VG
     UCM -.->|async content download| Mercury
@@ -449,7 +449,7 @@ sequenceDiagram
 
     App->>VM: init()
     VM->>Conn: init()
-    Note over Conn: Resolves XSI/VG endpoint, sets up auth
+    Note over Conn: WXC resolves cxapi; BWRKS resolves XSI; UCM resolves VG
     Conn-->>VM: VoicemailResponseEvent
     VM-->>App: VoicemailResponseEvent
 ```
@@ -461,17 +461,17 @@ sequenceDiagram
     participant App as Application
     participant VM as Voicemail
     participant WXC as WxCallBackendConnector
-    participant XSI as XSI Actions API
+    participant CXAPI as CXAPI
 
     App->>VM: getVoicemailList(offset, limit, sort, refresh=true)
     VM->>WXC: getVoicemailList(offset, limit, sort, true)
 
     alt refresh=true
-        WXC->>XSI: GET {xsiEndpoint}/v2.0/user/{userId}/VoiceMessagingMessages?format=json
-        Note over WXC,XSI: Uses webex.request() with optional FedRAMP auth headers
-        XSI-->>WXC: VoicemailList JSON
-        WXC->>WXC: Parse messageInfoList, sort via getSortedVoicemailList()
-        WXC->>WXC: storeVoicemailList(context, messageinfo) — cache full list in sessionStorage
+        WXC->>CXAPI: GET {cxapi}/telephony/voiceMessages
+        Note over WXC,CXAPI: Uses webex.request(); FedRAMP sets one authorization header
+        CXAPI-->>WXC: JSON items
+        WXC->>WXC: Map each item, sort via getSortedVoicemailList()
+        WXC->>WXC: storeVoicemailList(context, messages) — cache full list in sessionStorage
     end
 
     WXC->>WXC: fetchVoicemailList(context, offset, limit) — paginate from cached list
@@ -482,7 +482,7 @@ sequenceDiagram
     VM-->>App: VoicemailResponseEvent
 ```
 
-Note: WXC pagination is **client-side** — the entire voicemail list is fetched from XSI on `refresh=true` and cached locally. Subsequent calls with `refresh=false` paginate from the cache.
+Note: WXC pagination is **client-side** — the entire voicemail list is fetched from CXAPI on `refresh=true` and cached locally. Subsequent calls with `refresh=false` paginate from the cache.
 
 ### 3. Get Voicemail Content (UCM — Async)
 
@@ -519,12 +519,12 @@ sequenceDiagram
 sequenceDiagram
     participant App as Application
     participant WXC as WxCallBackendConnector
-    participant XSI as XSI Actions API
+    participant CXAPI as CXAPI
 
     App->>WXC: getVoicemailSummary()
-    WXC->>XSI: GET {xsiEndpoint}/v2.0/user/{userId}/calls/MessageSummary
-    XSI-->>WXC: XML with summary elements
-    WXC->>WXC: Parse newMessages, oldMessages, newUrgentMessages, oldUrgentMessages
+    WXC->>CXAPI: GET {cxapi}/telephony/voiceMessages/summary
+    CXAPI-->>WXC: JSON summary counts
+    WXC->>WXC: Map newMessages, oldMessages, newUrgentMessages, oldUrgentMessages
     WXC-->>App: {voicemailSummary: SummaryInfo}
 ```
 
@@ -536,7 +536,7 @@ flowchart LR
   Facade --> WXC[WxCallBackendConnector]
   Facade --> BW[BroadworksBackendConnector]
   Facade --> UCM[UcmBackendConnector]
-  WXC --> XSI[XSI APIs]
+  WXC --> CXAPI[CXAPI voiceMessages]
   BW --> BWXSI[BroadWorks XSI]
   UCM --> Gateway[VG Gateway]
   Facade --> Metrics[MetricManager]
@@ -551,7 +551,7 @@ The Voicemail module uses a **strategy pattern** with three backend connectors. 
 | Layer | Component | File | Key Responsibilities |
 |-------|-----------|------|---------------------|
 | **Orchestrator** | `Voicemail` | `Voicemail.ts` | Backend detection, connector initialization, API delegation, metric submission |
-| **WXC Connector** | `WxCallBackendConnector` | `WxCallBackendConnector.ts` | XSI-based voicemail operations, summary, transcript, contact resolution |
+| **WXC Connector** | `WxCallBackendConnector` | `WxCallBackendConnector.ts` | CXAPI voicemail operations, summary, transcript, contact resolution |
 | **BWRKS Connector** | `BroadworksBackendConnector` | `BroadworksBackendConnector.ts` | BW token auth, XSI-based voicemail operations |
 | **UCM Connector** | `UcmBackendConnector` | `UcmBackendConnector.ts` | VG Gateway voicemail operations, Mercury event for async content |
 
@@ -620,7 +620,7 @@ List/content/mutation calls return independent promises. UCM content may complet
 
 ### WXC messageId Path Convention
 
-In WXC/BWRKS, the `messageId` returned from `getVoicemailList` is a **full XSI path** (e.g., `/v2.0/user/{userId}/VoiceMessagingMessages/{id}`). Operations concatenate it directly to `xsiEndpoint`:
+On WXC, `messageId` is the CXAPI `id`. An id containing `/` is an old XSI path and is rejected locally. BWRKS still returns a full XSI path (for example `/v2.0/user/{userId}/VoiceMessagingMessages/{id}`) and concatenates it to `xsiEndpoint`:
 
 ```typescript
 // Content:  {xsiEndpoint}{messageId}
