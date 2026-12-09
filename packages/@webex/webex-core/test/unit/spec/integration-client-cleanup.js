@@ -1,0 +1,129 @@
+/*!
+ * Copyright (c) 2026 Cisco Systems, Inc. See LICENSE file.
+ */
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
+import {transformSync} from '@babel/core';
+import Mocha from 'mocha';
+import {assert} from '@webex/test-helper-chai';
+import sinon from 'sinon';
+import * as core from '@webex/webex-core';
+
+/**
+ * Run actual integration fixture hooks without live Webex accounts or HTTP.
+ * @param {string} file Fixture path below integration/spec.
+ * @param {RegExp} grep Representative test titles to execute.
+ * @returns {Promise<Array>} SDK clients created by the fixture.
+ */
+async function runFixture(file, grep) {
+  const clients = [];
+  const user = {orgId: 'fixture-org', token: {access_token: 'fixture-token'}};
+  /** SDK boundary recorder; assertions run from the real integration files. */
+  class FixtureWebex {
+    /** Construct a fixture-owned client. */
+    constructor() {
+      this.logout = sinon.stub().resolves();
+      this.credentials = {getOrgId: () => user.orgId};
+      this.internal = {
+        services: {
+          _getCatalog: () => ({namespace: 'ServiceCatalog', isReady: false}),
+          collectPreauthCatalog: () => {
+            assert.notCalled(this.logout);
+
+            return Promise.resolve();
+          },
+          list: () => ({fixture: 'service'}),
+          webex: this,
+          waitForCatalog: () => Promise.resolve(),
+          updateServices: () => Promise.resolve(),
+        },
+      };
+      clients.push(this);
+    }
+
+    /** @returns {Promise<Object>} Controlled HTTP response. */
+    request() {
+      return Promise.resolve({
+        options: {headers: {trackingid: 'webex-js-sdk_00000000-0000-0000-0000-000000000000_1_1'}},
+      });
+    }
+  }
+  const filename = path.resolve(__dirname, '../../integration/spec', file);
+  const mocha = new Mocha({grep, reporter: class SilentReporter {}});
+  const context = {
+    console,
+    process,
+    Buffer,
+    Promise,
+    setTimeout: (callback) => setImmediate(callback),
+    clearTimeout: clearImmediate,
+    module: {exports: {}},
+    exports: {},
+    __filename: filename,
+    __dirname: path.dirname(filename),
+    require: (name) => {
+      if (name === '@webex/webex-core') {
+        return {...core, __esModule: true, default: FixtureWebex, registerInternalPlugin: () => {}};
+      }
+      if (name === '@webex/test-helper-test-users') {
+        return {__esModule: true, default: {create: () => Promise.resolve([user])}};
+      }
+      if (name === '@webex/internal-plugin-device') return {};
+      if (name.endsWith('/services-contract')) return () => {};
+
+      // Resolve only dependencies requested by the repository-owned fixture.
+      // eslint-disable-next-line import/no-dynamic-require, global-require
+      return require(name.startsWith('.') ? path.resolve(path.dirname(filename), name) : name);
+    },
+  };
+  mocha.suite.emit('pre-require', context, filename, mocha);
+  const {code} = transformSync(fs.readFileSync(filename, 'utf8'), {
+    filename,
+    configFile: path.resolve(__dirname, '../../../babel.config.js'),
+  });
+  vm.runInNewContext(code, context, {filename});
+  const errors = [];
+  const failures = await new Promise((resolve) => {
+    mocha.run(resolve).on('fail', (test, error) => errors.push(error.message));
+  });
+  assert.strictEqual(failures, 0, errors.join('\n'));
+
+  return clients;
+}
+
+describe('Core integration fixture ownership', () => {
+  [
+    {
+      file: 'services/services.js',
+      grep: /Services #_getCatalog\(\) returns a catalog$/,
+      count: 2,
+    },
+    {
+      file: 'services/services.js',
+      grep: /Services #initialize\(\) should not attempt to collect catalogs without authorization$/,
+      count: 3,
+    },
+    {
+      file: 'services/services.js',
+      grep: /Services #collectPreauthCatalog\(\) updates the preauth catalog (without|with) email$/,
+      count: 5,
+    },
+    {
+      file: 'credentials/credentials.js',
+      grep: /Credentials #determineOrgId\(\) should return the OrgId/,
+      count: 1,
+    },
+    {
+      file: 'webex-core.js',
+      grep: /Webex #request\(\) adds a tracking id/,
+      count: 1,
+    },
+  ].forEach(({file, grep, count}) => {
+    it(`logs out every client owned by ${file}`, async () => {
+      const clients = await runFixture(file, grep);
+      assert.lengthOf(clients, count, 'the representative integration test must run');
+      clients.forEach((client) => assert.calledOnceWithExactly(client.logout, {noRedirect: true}));
+    });
+  });
+});
