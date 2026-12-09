@@ -15,6 +15,28 @@ const sym = Symbol('metric id');
 const MetricsBatcher = Batcher.extend({
   namespace: 'Metrics',
 
+  session: {
+    retryTimers: {
+      type: 'object',
+      default() {
+        return new Map();
+      },
+    },
+  },
+
+  /**
+   * Cancels delayed retries and closes this metrics queue.
+   * @returns {void}
+   */
+  close() {
+    Batcher.prototype.close.call(this);
+    this.retryTimers.forEach((resolve, timer) => {
+      clearTimeout(timer);
+      resolve();
+    });
+    this.retryTimers.clear();
+  },
+
   /**
    * @param {any} item
    * @returns {Promise<any>}
@@ -92,9 +114,11 @@ const MetricsBatcher = Batcher.extend({
               if (delay < this.config.batcherRetryPlateau) {
                 item[sym].nextDelay *= 2;
               }
-              safeSetTimeout(() => {
+              const timer = safeSetTimeout(() => {
+                this.retryTimers.delete(timer);
                 resolve(this.rerequest(item));
               }, delay);
+              this.retryTimers.set(timer, resolve);
             })
         )
       );
@@ -108,10 +132,14 @@ const MetricsBatcher = Batcher.extend({
    * @returns {Promise<any>}
    */
   rerequest(item) {
+    if (this.isClosed) return Promise.resolve();
+
     return Promise.all([this.getDeferredForRequest(item), this.prepareItem(item)]).then(
       ([defer, req]) => {
         this.enqueue(req)
-          .then(() => this.bounce())
+          .then(() => {
+            if (!this.isClosed) this.bounce();
+          })
           .catch((reason) => defer.reject(reason));
       }
     );

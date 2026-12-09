@@ -26,14 +26,6 @@ repeating broader facts. No service specification exists because this package is
 Related context: [documentation index](../../docs/index.md) ·
 [package agent instructions](../../AGENTS.md)
 
-## Telemetry refresh context
-
-JWT-mode refresh can pass internal `$skipClientMetrics` request context. The plugin
-forwards that flag on the JWT exchange request, allowing Core to prevent recursive
-client-metrics reports from telemetry's own credential failures. The endpoint, JWT
-header, token handling, one-flight behavior and rejection propagation stay unchanged.
-The flag is request metadata; it is not included in the HTTP headers or payload.
-
 ## Metadata
 
 | Field             | Value |

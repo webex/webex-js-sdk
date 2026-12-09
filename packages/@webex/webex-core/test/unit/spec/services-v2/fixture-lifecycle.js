@@ -9,7 +9,7 @@ import {nodeOnly} from '@webex/test-helper-mocha';
 describe('Unstubbed metrics delivery failure lifecycle', () => {
   ['active-map', 'clean-catalog', 'replace-postauth', 'downscope-failure'].forEach((scenario) => {
     nodeOnly(it)(
-      `exits naturally after ${scenario} fails telemetry delivery`,
+      `exits naturally after logout in ${scenario}`,
       () => {
         const result = spawnSync(
           process.execPath,

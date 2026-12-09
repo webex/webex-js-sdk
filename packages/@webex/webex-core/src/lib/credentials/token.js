@@ -238,10 +238,9 @@ const Token = WebexPlugin.extend({
    * @instance
    * @memberof Token
    * @param {string} scope
-   * @param {Object} context Internal request-scoped client-metrics context.
    * @returns {Promise<Token>}
    */
-  downscope(scope, context) {
+  downscope(scope) {
     this.logger.info(`token: downscoping token to ${scope}`);
 
     if (this.isExpired) {
@@ -286,7 +285,6 @@ const Token = WebexPlugin.extend({
         method: 'POST',
         uri: this.config.tokenUrl,
         addAuthHeader: false,
-        ...(context?.$skipClientMetrics && {$skipClientMetrics: true}),
         form: {
           grant_type: 'urn:cisco:oauth:grant-type:scope-reduction',
           token: this.access_token,
@@ -343,11 +341,10 @@ const Token = WebexPlugin.extend({
    * @memberof Token
    * @param {Object} [options={}]
    * @param {string} [options.scope] Scope to request on refresh, if same or narrower than existing scope
-   * @param {boolean} [options.$skipClientMetrics] Suppress recursive delivery diagnostics.
    * @param {string} [options.upgradeScope] Scope to request on refresh, if broader than existing scope
    * @returns {Promise<Token>}
    */
-  refresh({scope, upgradeScope, $skipClientMetrics} = {}) {
+  refresh({scope, upgradeScope} = {}) {
     if (!this.canRefresh) {
       throw new Error('Not enough information available to refresh this access token');
     }
@@ -360,11 +357,7 @@ const Token = WebexPlugin.extend({
       }
 
       promise = Promise.resolve(
-        this.config.refreshCallback(this.webex, this, {
-          scope,
-          upgradeScope,
-          ...($skipClientMetrics && {$skipClientMetrics: true}),
-        })
+        this.config.refreshCallback(this.webex, this, {scope, upgradeScope})
       );
     }
 
@@ -387,7 +380,6 @@ const Token = WebexPlugin.extend({
             sendImmediately: true,
           },
           shouldRefreshAccessToken: false,
-          ...($skipClientMetrics && {$skipClientMetrics: true}),
         })
         .then((res) => res.body)
     )
@@ -419,8 +411,7 @@ const Token = WebexPlugin.extend({
         }
 
         if (this.previousToken) {
-          if ($skipClientMetrics) this.previousToken.revoke({$skipClientMetrics: true});
-          else this.previousToken.revoke();
+          this.previousToken.revoke();
           this.unset('previousToken');
         }
 
@@ -437,10 +428,9 @@ const Token = WebexPlugin.extend({
    * Revokes this token and unsets its local properties
    * @instance
    * @memberof Token
-   * @param {Object} context Internal request-scoped client-metrics context.
    * @returns {Promise}
    */
-  revoke(context) {
+  revoke() {
     if (this.isExpired) {
       this.logger.info('token: already expired, not making making revocation request');
 
@@ -471,7 +461,6 @@ const Token = WebexPlugin.extend({
       .request({
         method: 'POST',
         uri: this.config.revokeUrl,
-        ...(context?.$skipClientMetrics && {$skipClientMetrics: true}),
         form: {
           token: this.access_token,
           token_type_hint: 'access_token',
