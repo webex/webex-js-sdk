@@ -563,6 +563,76 @@ describe('plugin-mercury', () => {
     });
 
     describe('#close()', () => {
+      it('preserves heartbeat and the close handler when the native close throws', async () => {
+        await clock.tickAsync(0);
+        const error = new Error('Native close rejected');
+        const originalOnclose = mockWebSocket.onclose;
+        const onClose = sinon.spy();
+        socket.on('close', onClose);
+        mockWebSocket.close.restore();
+        const nativeClose = sinon.stub(mockWebSocket, 'close').throws(error);
+
+        try {
+          const rejection = await socket.close().catch((reason) => reason);
+          assert.strictEqual(rejection, error);
+          socket._ping.resetHistory();
+          await clock.tickAsync(mockoptions.pingInterval);
+          assert.calledOnce(socket._ping);
+          assert.notCalled(onClose);
+          assert.strictEqual(mockWebSocket.onclose, originalOnclose);
+        } finally {
+          nativeClose.restore();
+        }
+      });
+
+      ['native', 'forced', 'connecting'].forEach((mode) => {
+        it(`rejects and cleans up when a ${mode} close listener throws`, async () => {
+          const error = new Error('Close listener failed');
+          const onClose = sinon.stub().throws(error);
+          socket.on('close', onClose);
+          socket.on('message', sinon.spy());
+          mockWebSocket.close.restore();
+          const nativeClose = sinon.stub(mockWebSocket, 'close').callsFake(() => {
+            mockWebSocket.readyState = 2;
+          });
+          if (mode === 'connecting') {
+            mockWebSocket.readyState = 0;
+          }
+          let outcome;
+          socket.close().then(
+            () => {
+              outcome = {resolved: true};
+            },
+            (reason) => {
+              outcome = {error: reason};
+            }
+          );
+
+          try {
+            if (mode === 'forced') {
+              await clock.tickAsync(mockoptions.forceCloseDelay);
+            } else {
+              if (mode === 'native') {
+                mockWebSocket.readyState = 3;
+                assert.doesNotThrow(() =>
+                  mockWebSocket.emit('close', {code: 1000, reason: 'Done'})
+                );
+              }
+              await clock.tickAsync(0);
+            }
+            assert.deepEqual(outcome, {error});
+            assert.calledOnceWithExactly(nativeClose, 1000, 'Done');
+            assert.isEmpty(socket.eventNames());
+            await clock.tickAsync(mockoptions.forceCloseDelay + mockoptions.pingInterval);
+            assert.calledOnce(onClose);
+          } finally {
+            socket.removeAllListeners();
+            mockWebSocket.readyState = 3;
+            nativeClose.restore();
+          }
+        });
+      });
+
       it('closes the socket', () => socket.close().then(() => assert.called(mockWebSocket.close)));
 
       it('only accepts valid close codes', () =>
