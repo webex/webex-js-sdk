@@ -4,7 +4,6 @@
 
 import {Interceptor} from '@webex/http-core';
 import WebexHttpError from '../webex-http-error';
-import {clientMetricsContext, reportClientMetric} from '../client-metrics-context';
 /**
  * Changes server url when it fails
  */
@@ -33,15 +32,10 @@ export default class ServerErrorInterceptor extends Interceptor {
       const feature = this.webex.internal.device.features.developer.get('web-high-availability');
 
       if (feature && feature.value) {
-        reportClientMetric(
-          this.webex,
-          'web-ha',
-          {
-            fields: {success: false},
-            tags: {action: 'failed', error: reason.message, url: options.uri},
-          },
-          clientMetricsContext(this.webex, options)
-        );
+        this.webex.internal.metrics.submitClientMetrics('web-ha', {
+          fields: {success: false},
+          tags: {action: 'failed', error: reason.message, url: options.uri},
+        });
 
         return Promise.resolve(this.webex.internal.services.markFailedUrl(options.uri)).then(() =>
           Promise.reject(reason)

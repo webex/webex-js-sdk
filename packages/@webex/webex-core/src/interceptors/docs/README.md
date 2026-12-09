@@ -30,19 +30,6 @@ Related context: [repository architecture](../../../docs/architecture.md) ·
 [documentation index](../../../docs/index.md) · [agent instructions](../../../AGENTS.md) ·
 [specification registry](../../../docs/specs/README.md)
 
-## Telemetry request diagnostics
-
-Core identifies metrics/unified telemetry requests by their logical service or catalog
-URL. Internal `$skipClientMetrics` context follows their service lookup, downscope,
-refresh, token grant/revoke requests, JWT exchange and authentication replay. It only
-suppresses new client-metrics reports from that request's failure; authorization,
-scopes, fallback, HA host handling, error propagation and local logs are preserved.
-Concurrent application requests still report their own failures. There is no global
-"metrics in progress" switch. Best-effort diagnostic promises are observed and local
-warnings do not enqueue more telemetry. Browser refresh callbacks receive the flag in
-their existing options object; custom JWT callbacks can receive it as a second argument
-and must forward it on SDK requests they initiate. Existing retry limits are unchanged.
-
 ## Metadata
 
 | Field             | Value                                          |

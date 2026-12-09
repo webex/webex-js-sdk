@@ -6,22 +6,13 @@ import {
   unregisterLine,
   isLineRegistered,
   getActiveMobiusUrl,
+  getDiscoveredMobiusUrls,
   getDeviceInfo,
+  isKnownMobiusUrl,
 } from '../utils/registration';
-import {isIntProject, isMobiusWsMode} from '../test-data';
-import {
-  CALLING_SELECTORS,
-  AWAIT_TIMEOUT,
-  REGISTRATION_TIMEOUT,
-  PRIMARY_MOBIUS_URL,
-} from '../constants';
-import {
-  getDiscoveredMobiusWsUrls,
-  isKnownWsUrl,
-  isMobiusWsActive,
-  MOBIUS_WS_MESSAGE,
-  MobiusWsInterceptor,
-} from '../utils/mobius-ws';
+import {isMobiusWsMode} from '../test-data';
+import {CALLING_SELECTORS, AWAIT_TIMEOUT, REGISTRATION_TIMEOUT} from '../constants';
+import {isMobiusWsActive, MOBIUS_WS_MESSAGE, MobiusWsInterceptor} from '../utils/mobius-ws';
 
 /**
  * Registration lifecycle tests: REG-001, REG-003, REG-008, REG-010.
@@ -38,13 +29,10 @@ export function registrationLifecycleTests() {
     let registrationPosts = 0;
     let deletePosts = 0;
     let keepaliveCount = 0;
-    let expectedPrimaryUrl: string;
     let mobiusWsInterceptor: MobiusWsInterceptor | undefined;
     const mobiusWsMode = isMobiusWsMode();
 
     test.beforeAll(async ({browser}, testInfo) => {
-      const isInt = isIntProject(testInfo.project.name);
-      expectedPrimaryUrl = isInt ? PRIMARY_MOBIUS_URL.INT : PRIMARY_MOBIUS_URL.PROD;
       testManager = new TestManager(testInfo.project.name);
       if (mobiusWsMode) {
         mobiusWsInterceptor = new MobiusWsInterceptor({
@@ -125,15 +113,16 @@ export function registrationLifecycleTests() {
       expect(await isLineRegistered(page)).toBe(true);
 
       const activeMobiusUrl = await getActiveMobiusUrl(page);
-      if (mobiusWsMode) {
-        const discovered = await getDiscoveredMobiusWsUrls(page);
+      const {primary, backup} = await getDiscoveredMobiusUrls(page);
 
+      expect(primary.length).toBeGreaterThan(0);
+
+      if (mobiusWsMode) {
+        // A first registration may land on either group over WebSocket.
         expect(isMobiusWsActive(activeMobiusUrl)).toBe(true);
-        expect(isKnownWsUrl(activeMobiusUrl, [...discovered.primary, ...discovered.backup])).toBe(
-          true
-        );
+        expect(isKnownMobiusUrl(activeMobiusUrl, [...primary, ...backup])).toBe(true);
       } else {
-        expect(activeMobiusUrl).toBe(expectedPrimaryUrl);
+        expect(isKnownMobiusUrl(activeMobiusUrl, primary)).toBe(true);
       }
 
       const deviceInfo = await getDeviceInfo(page);

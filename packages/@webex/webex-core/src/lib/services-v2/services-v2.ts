@@ -4,7 +4,6 @@ import {isEqual, isPlainObject, isString, toNumber, union, unionWith} from 'loda
 import WebexPlugin from '../webex-plugin';
 
 import METRICS from '../metrics';
-import {clientMetricsContext, reportClientMetric} from '../client-metrics-context';
 import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
 import {
@@ -1049,15 +1048,12 @@ const Services = WebexPlugin.extend({
     name,
     timeout = 5,
     url,
-    $skipClientMetrics,
   }: {
-    $skipClientMetrics?: boolean;
     name: string;
     timeout: number;
     url: string;
   }): Promise<string> {
     const {services} = this.webex.config;
-    const context = clientMetricsContext(this.webex, {name, url, $skipClientMetrics});
 
     // Save memory by grabbing the catalog after there isn't a priortyURL
     const catalog = this._getCatalog();
@@ -1084,14 +1080,9 @@ const Services = WebexPlugin.extend({
         return Promise.resolve(url);
       }
 
-      reportClientMetric(
-        this.webex,
-        METRICS.JS_SDK_SERVICE_NOT_FOUND,
-        {
-          fields: {service_name: name},
-        },
-        context
-      );
+      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
+        fields: {service_name: name},
+      });
 
       return Promise.reject(
         this._serviceLookupError(`services: service '${name}' was not found in any of the catalogs`)
@@ -1114,14 +1105,9 @@ const Services = WebexPlugin.extend({
           .catch(() => undefined);
 
       Promise.all(groupsToCheck.map((group) => checkCatalog(group))).then(() => {
-        reportClientMetric(
-          this.webex,
-          METRICS.JS_SDK_SERVICE_NOT_FOUND,
-          {
-            fields: {service_name: name},
-          },
-          context
-        );
+        this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
+          fields: {service_name: name},
+        });
         reject(this._serviceLookupError(`services: service '${name}' was not found after waiting`));
       });
     });

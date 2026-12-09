@@ -64,6 +64,10 @@ setImmediate(async () => {
       client.internal.metrics.submitClientMetrics('test.fixture.metric'),
       /fixture delivery failed/
     );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(client.internal.metrics.clientMetricsBatcher.queue.length, 1);
+    await client.logout();
+
     process.once('beforeExit', () => {
       assert.strictEqual(grantAttempts, 1);
       assert.strictEqual(deliveryAttempts, 1);
@@ -74,7 +78,10 @@ setImmediate(async () => {
   }
 
   // Queue before mutating the fixture: real batches resolve their route at send time.
-  client.internal.metrics.submitClientMetrics('test.fixture.pending.metric').catch(() => {});
+  const delivery = assert.rejects(
+    client.internal.metrics.submitClientMetrics('test.fixture.pending.metric'),
+    /'metrics' is not a known service/
+  );
   switch (scenario) {
     case 'active-map':
       // ServicesV2 #get() replaces this map with only its conversation test entry.
@@ -96,6 +103,10 @@ setImmediate(async () => {
       throw new Error('Unknown fixture scenario');
   }
   assert.strictEqual(services.get('metrics'), undefined);
+  await delivery;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(client.internal.metrics.clientMetricsBatcher.queue.length, 1);
+  await client.logout();
   process.stdout.write(`fixture complete: ${scenario}\n`);
-  // No metrics stub, process.exit(), forced timer cleanup, or mock clock: Node must exit naturally.
+  // The child must exit naturally once logout clears the metrics queues.
 });

@@ -6,7 +6,7 @@
 import url from 'url';
 
 import {WebexPlugin} from '@webex/webex-core';
-import {deprecated} from '@webex/common';
+import {Defer, deprecated} from '@webex/common';
 import {camelCase, get, set} from 'lodash';
 import backoff from 'backoff';
 
@@ -30,6 +30,7 @@ import {
 
 const MERCURY_CLOSE_4000_METRIC = 'JS_SDK_MERCURY_CLOSE_4000';
 const MERCURY_RECOVERY_STOPPED_METRIC = 'JS_SDK_MERCURY_RECOVERY_STOPPED';
+const pendingDisconnects = new WeakMap();
 const URL_SELECTION_TIMEOUT = 30000;
 
 class ConnectionUrlHookError extends Error {}
@@ -373,7 +374,21 @@ const Mercury = WebexPlugin.extend({
   },
 
   disconnect(options) {
-    return this._disconnect(options).then(() => this._emit('disconnected'));
+    const socket = this.socket || this._disconnectingSocket;
+    // Cancel new connection work even when reusing an earlier socket shutdown.
+    const shutdown = this._disconnect(options);
+    const operation = socket && pendingDisconnects.get(this)?.get(socket);
+    // A synchronous close/offline listener may already have requested disconnect.
+    if (operation?.disconnected) {
+      return shutdown.then(() => operation.disconnected);
+    }
+
+    const disconnected = shutdown.then(() => this._emit('disconnected'));
+    if (operation) {
+      operation.disconnected = disconnected;
+    }
+
+    return disconnected;
   },
 
   // Stop transport work without releasing a subclass's registration or ownership.
@@ -398,21 +413,40 @@ const Mercury = WebexPlugin.extend({
       this._shutdownSwitchoverBackoffCall.abort();
     }
 
-    const {socket} = this;
+    const socket = this.socket || this._disconnectingSocket;
     if (socket) {
-      this._disconnectingSocket = socket;
-      socket.removeAllListeners('message');
-      try {
-        await socket.close(options);
-        // close() can resolve without an event when the native socket never opened.
-        if (this.socket === socket) {
-          this._onclose(options || {code: 1000, reason: 'Done'}, socket);
-        }
-      } finally {
-        if (this._disconnectingSocket === socket) {
-          this._disconnectingSocket = undefined;
-        }
+      if (!pendingDisconnects.has(this)) {
+        pendingDisconnects.set(this, new WeakMap());
       }
+      const disconnects = pendingDisconnects.get(this);
+      let operation = disconnects.get(socket);
+      if (!operation) {
+        const closed = new Defer();
+        operation = {promise: closed.promise};
+        disconnects.set(socket, operation);
+        (async () => {
+          this._disconnectingSocket = socket;
+          socket.removeAllListeners('message');
+          try {
+            // Socket.close() resolves immediately for CLOSING sockets. Share the
+            // original operation so its listeners survive until native closure.
+            await socket.close(options);
+            // Preserve the lifecycle cleanup for sockets that never emitted close.
+            if (this.socket === socket) {
+              this._onclose(options || {code: 1000, reason: 'Done'}, socket);
+            }
+            await this._shutdownSwitchoverClosePromise;
+          } finally {
+            if (this._disconnectingSocket === socket) {
+              this._disconnectingSocket = undefined;
+            }
+            disconnects.delete(socket);
+          }
+        })().then(closed.resolve, closed.reject);
+      }
+      await operation.promise;
+
+      return;
     }
     await this._shutdownSwitchoverClosePromise;
   },

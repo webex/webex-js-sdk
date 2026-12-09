@@ -45,12 +45,11 @@ describe('plugin-mercury', () => {
       });
 
       afterEach(async () => {
-        clock.uninstall();
-        // Clean up mercury socket and mockWebSocket
-        if (mercury && mercury.socket) {
-          try {
-            await mercury.socket.close();
-          } catch (e) {}
+        try {
+          // A direct socket close starts recovery; explicit disconnect cancels it.
+          await mercury.disconnect();
+        } finally {
+          clock.uninstall();
         }
         if (mockWebSocket && typeof mockWebSocket.close === 'function') {
           mockWebSocket.close();

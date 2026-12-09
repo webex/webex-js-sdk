@@ -36,12 +36,14 @@ function getSparkUserAgent(webex) {
   return sparkUserAgent;
 }
 
+const batcherTypes = {
+  batcher: Batcher,
+  clientMetricsBatcher: ClientMetricsBatcher,
+  clientMetricsPreloginBatcher: ClientMetricsPreloginBatcher,
+};
+
 const Metrics = WebexPlugin.extend({
-  children: {
-    batcher: Batcher,
-    clientMetricsBatcher: ClientMetricsBatcher,
-    clientMetricsPreloginBatcher: ClientMetricsPreloginBatcher,
-  },
+  children: batcherTypes,
 
   namespace: 'Metrics',
 
@@ -81,6 +83,7 @@ const Metrics = WebexPlugin.extend({
     // webex.config. Run immediately for already-configured hosts (including
     // MockWebex), and listen for the real core's post-initialization notification.
     this.listenToOnce(this.webex, 'change:config', initializeNetworkTelemetry);
+    this.listenTo(this.webex, 'client:logout', this.waitForNewSession);
     initializeNetworkTelemetry();
   },
 
@@ -156,6 +159,66 @@ const Metrics = WebexPlugin.extend({
     this.stopListening(this.webex, 'request:failure', this.recordNetworkRequestFailure);
 
     return this.networkTelemetry.stop();
+  },
+
+  /**
+   * Gives the final network summary a bounded flush window before closing the queues.
+   * @returns {Promise<void>}
+   */
+  async finishSessionMetrics() {
+    let deadline;
+
+    try {
+      const stopped = this.stopNetworkTelemetry();
+      await Promise.race([
+        stopped,
+        new Promise((resolve) => {
+          deadline = setTimeout(resolve, this.config.batcherMaxWait);
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+      Object.keys(batcherTypes).forEach((name) => this[name].close());
+    }
+  },
+
+  /**
+   * Waits until logout is complete before accepting credentials for a new session.
+   * @returns {void}
+   */
+  waitForNewSession() {
+    this.restoreBatcher('clientMetricsPreloginBatcher');
+    // Keep one credential listener when logout runs again before the next sign-in.
+    this.stopListening(this.webex, 'change:credentials.supertoken', this.restoreSessionBatchers);
+    this.listenTo(this.webex, 'change:credentials.supertoken', this.restoreSessionBatchers);
+  },
+
+  /**
+   * Creates fresh queues when a usable token starts a new session.
+   * @returns {void}
+   */
+  restoreSessionBatchers() {
+    if (!this.webex.credentials?.supertoken?.canAuthorize) return;
+
+    this.stopListening(this.webex, 'change:credentials.supertoken', this.restoreSessionBatchers);
+    Object.keys(batcherTypes).forEach((name) => this.restoreBatcher(name));
+  },
+
+  /**
+   * Replaces a closed queue with a fresh batcher for new work.
+   * @param {string} name Batcher child name.
+   * @returns {void}
+   */
+  restoreBatcher(name) {
+    if (!this[name].isClosed) return;
+
+    const BatcherType = batcherTypes[name];
+
+    this.stopListening(this[name]);
+    this[name] = new BatcherType({}, {parent: this});
+    // Preserve Ampersand's child event propagation for the replacement batcher.
+    // eslint-disable-next-line no-underscore-dangle
+    this.listenTo(this[name], 'all', this._getCachedEventBubblingHandler(name));
   },
 
   submit(key, value) {
