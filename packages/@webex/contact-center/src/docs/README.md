@@ -160,6 +160,9 @@ previous tracking, scope, home-region, retry, and auto-Available metadata. Hosts
 to pause station actions during recovery. Requests already sent follow their existing completion
 or timeout path.
 
+Station readiness uses reason `initial-login`, `reconnect`, or `region-switch` for the corresponding
+flow. Ordinary reconnect keeps the `ready` notification and automatic Available restoration.
+
 | Contract ID | Type | Surface | Purpose | Compatibility / deprecation | Schema / detail link | Root index |
 |---|---|---|---|---|---|---|
 | `contact-center-sdk` | SDK / event / internal API | Published `@webex/contact-center` exports and the `ContactCenter` (`cc`) WebexPlugin API. | Stable module consumption boundary. | Additive changes by default; breaking package exports require a major-version transition. | `src/index.ts`, `package.json` | [package architecture](../../docs/architecture.md) |

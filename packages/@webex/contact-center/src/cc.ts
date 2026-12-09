@@ -2657,7 +2657,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       const result = (await this.setAgentState({
         state: AGENT_STATE_AVAILABLE,
         auxCodeId: AGENT_STATE_AVAILABLE_ID,
-        lastStateChangeReason: 'agent-wss-disconnect',
+        lastStateChangeReason: WSS_DISCONNECT_REASON,
         ...(channelType ? {agentId: this.agentConfig.agentId, channelType} : {}),
       })) as StateChangeSuccess;
       Object.assign(this.agentConfig, {
@@ -2934,7 +2934,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       const {data} = reLoginResponse;
       const state: RegionRecoveryState = {
         status: 'ready',
-        reason: context === 'initial-login' ? 'initial-login' : 'region-switch',
+        reason: context,
       };
 
       if (

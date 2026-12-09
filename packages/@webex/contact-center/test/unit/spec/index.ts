@@ -802,6 +802,7 @@ describe('contact-center root public contract', () => {
         const registration: Promise<Profile> = cc.register();
         const event: 'region:stateChange' = REGION_RECOVERY_EVENTS.STATE_CHANGE;
         const interrupted: 'RECOVERY_INTERRUPTED' = REGION_RECOVERY_ERROR_CODES.RECOVERY_INTERRUPTED;
+        const reconnected: RegionRecoveryState = {status: 'ready', reason: 'reconnect'};
 
         cc.on(event, (state: RegionRecoveryState) => {
           const retryAfterMs: number | undefined = state.retryAfterMs;

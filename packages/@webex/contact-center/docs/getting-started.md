@@ -148,6 +148,8 @@ Each frozen `RegionRecoveryState` is a complete snapshot. Replace the previous s
 placement, retry and automatic-action fields clear. Import `REGION_RECOVERY_EVENTS`,
 `REGION_RECOVERY_ERROR_CODES` and the `RegionRecoveryState` type from `@webex/contact-center`.
 Use `RegionRecoveryState['status']` if your host needs the type of the status field.
+Readiness snapshots use reason `initial-login` for registration, `reconnect` for ordinary reconnect,
+and `region-switch` for regional recovery.
 
 | Status | Host behavior |
 | --- | --- |

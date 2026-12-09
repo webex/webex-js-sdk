@@ -41,6 +41,7 @@ export type RegionRecoveryState = {
   /** Cause of the current recovery snapshot. */
   reason:
     | 'initial-login'
+    | 'reconnect'
     | 'region-switch'
     | 'region-mismatch'
     | 'not-eligible'

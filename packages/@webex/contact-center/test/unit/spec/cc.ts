@@ -6703,7 +6703,7 @@ describe('webex.cc', () => {
         });
         await webex.cc['silentRelogin']();
         expect(webex.cc.services.connectionService.getRecoveryState()).toEqual({
-          status: 'ready', reason: 'region-switch', autoAvailable: 'waitingForVoice',
+          status: 'ready', reason: 'reconnect', autoAvailable: 'waitingForVoice',
         });
 
         send(channelNotification('telephony', 'Idle', 'supervisor-state-change'));
@@ -6713,7 +6713,7 @@ describe('webex.cc', () => {
         expect(stateChangeV2).not.toHaveBeenCalled();
         expect(webex.cc['pendingAutoAvailable']).toBe(false);
         expect(webex.cc.services.connectionService.getRecoveryState()).toEqual({
-          status: 'ready', reason: 'region-switch', autoAvailable: 'cancelled',
+          status: 'ready', reason: 'reconnect', autoAvailable: 'cancelled',
         });
       });
 
@@ -7305,7 +7305,7 @@ describe('regional recovery wiring', () => {
           requests.filter(({resource}) => resource === '/v1/agents/session/state');
         expect(stateRequests()).toHaveLength(0);
         expect(state).toHaveBeenLastCalledWith(
-          expect.objectContaining({status: 'ready', autoAvailable: 'waitingForVoice'})
+          expect.objectContaining({status: 'ready', reason: context, autoAvailable: 'waitingForVoice'})
         );
         calling['handleMobiusSocketConnected']();
         await flush();
@@ -7321,7 +7321,7 @@ describe('regional recovery wiring', () => {
         await flush();
         expect(cc.agentConfig.lastStateAuxCodeId).toBe('0');
         expect(state).toHaveBeenLastCalledWith(
-          expect.objectContaining({status: 'ready', autoAvailable: 'succeeded'})
+          expect.objectContaining({status: 'ready', reason: context, autoAvailable: 'succeeded'})
         );
       }, {autoRegister: false, browserVoice: true});
     }
@@ -7473,7 +7473,7 @@ describe('regional recovery wiring', () => {
       const backup = await connectBackup();
       backup.message(agentFrame(CC_EVENTS.AGENT_RELOGIN_SUCCESS));
       await flush();
-      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'ready'}));
+      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'ready', reason: 'region-switch'}));
       expect(state.mock.calls.at(-1)[0]).not.toHaveProperty('retryAfterMs');
       const start = requests.length;
 
@@ -7491,7 +7491,7 @@ describe('regional recovery wiring', () => {
         SUBSCRIBE_API,
         '/v1/agents/reload',
       ]);
-      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'ready'}));
+      expect(state).toHaveBeenLastCalledWith(expect.objectContaining({status: 'ready', reason: 'reconnect'}));
       expect(cc.services.webSocketManager.hasUsableSocket()).toBe(true);
     });
   });
