@@ -79,13 +79,9 @@ export default class MeetingInfoUtil {
   }
 
   static isConversationUrl(value, webex) {
-    const clusterId = webex.internal.services.getClusterId(value);
+    const service = webex.internal.services.getServiceFromUrl(value);
 
-    if (clusterId) {
-      return clusterId.endsWith(CONVERSATION_SERVICE);
-    }
-
-    return false;
+    return service?.name === CONVERSATION_SERVICE;
   }
 
   static isSipUri(sipString) {
