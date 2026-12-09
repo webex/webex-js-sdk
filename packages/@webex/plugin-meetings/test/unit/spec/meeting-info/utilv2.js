@@ -9,6 +9,8 @@ import MeetingInfoUtil from '@webex/plugin-meetings/src/meeting-info/utilv2';
 import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
 import LoggerConfig from '@webex/plugin-meetings/src/common/logs/logger-config';
 
+// Conversation URL detection is covered in conversation-url.js, which tests both
+// meeting-info helpers against the v1 and v2 service catalogs.
 describe('plugin-meetings', () => {
   const logger = {
     log: () => {},
@@ -29,6 +31,7 @@ describe('plugin-meetings', () => {
     });
 
     afterEach(() => {
+      // Don't leave helper stubs installed for other test suites.
       sinon.restore();
     });
 
