@@ -342,22 +342,25 @@ multistream, the slot and request managers. The LLM data channel is created on j
 
 ### Relinquishing a screen-share floor
 
-When a remote participant takes the floor, the former local sharer unpublishes its share
-streams before emitting `meeting:startedSharingRemote`. Locus can deliver the handoff as
-separate release and grant updates: `LOCAL_SHARE_ACTIVE` becomes `NO_SHARE` before becoming
-`REMOTE_SHARE_ACTIVE`. The independent `screenShareFloorState` still identifies the former
-granted local share during that intermediate state; checking only the previous `shareStatus`
-would leave its streams publishing after the remote grant.
+When Locus changes `shareStatus` out of `LOCAL_SHARE_ACTIVE`, the former local sharer
+unpublishes its share-video and share-audio streams through `unpublishStreams`, if it is
+still sending a share. Cleanup starts on that transition, including a release to `NO_SHARE`
+with no subsequent remote grant, a direct remote takeover, or replacement by a whiteboard.
+The handler uses the Locus-derived sharing state; `screenShareFloorState` tracks HTTP floor
+requests and is not used to decide whether a local share has ended.
 
-This cleanup applies to a previously granted local share, as well as a direct handoff from
-`LOCAL_SHARE_ACTIVE`. It must not cancel a newly prepared stream whose local floor request
-is pending or has not started. Both share-video and share-audio streams are passed through
-the existing `unpublishStreams` path.
+Locus listeners can overlap. A cleanup promise scoped to the listener setup lets later
+updates wait for the same cleanup before sharing notifications are emitted. Stop notifications
+precede start notifications, and cleanup failures still allow the notifications before the
+handler rejects. Updates that require no cleanup retain their synchronous notification path.
+A prepared local stream is left alone when Locus has not identified an active local share,
+even if the HTTP floor-request state is still `GRANTED`.
 
 Verification: the `relinquishing a local content floor` cases in
-`test/unit/spec/meeting/index.js` cover the split release/grant, direct handoff before the
-local grant response, pending/new local streams, and absence of local sending.
-`test/integration/spec/journey.js` checks the real stream-publication and sharing events.
+`test/unit/spec/meeting/index.js` cover release without grant, split and direct handoffs,
+all HTTP floor states, prepared streams, repeated updates, whiteboard replacement,
+overlapping remote grants, and cleanup failures. `test/integration/spec/journey.js` checks
+real stream-publication and sharing events.
 
 ## Data flow and sequence coverage
 

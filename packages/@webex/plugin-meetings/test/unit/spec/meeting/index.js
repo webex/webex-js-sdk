@@ -17514,89 +17514,183 @@ describe('plugin-meetings', () => {
           };
 
           describe('relinquishing a local content floor', () => {
-            const scenarios = [
-              {
-                name: 'unpublishes after Locus releases the local floor before granting the remote floor',
-                initialStatus: SHARE_STATUS.LOCAL_SHARE_ACTIVE,
-                floor: ScreenShareFloorStatus.GRANTED,
-                releaseFirst: true,
-                sendShare: true,
-                shouldUnpublish: true,
-              },
-              {
-                name: 'still unpublishes a direct handoff before the local floor response has returned',
-                initialStatus: SHARE_STATUS.LOCAL_SHARE_ACTIVE,
-                floor: ScreenShareFloorStatus.PENDING,
-                sendShare: true,
-                shouldUnpublish: true,
-              },
-              ...[ScreenShareFloorStatus.PENDING, ScreenShareFloorStatus.RELEASED].map((floor) => ({
-                name: `keeps a new local stream before its floor is granted (${floor})`,
-                initialStatus: SHARE_STATUS.NO_SHARE,
-                floor,
-                sendShare: true,
-                shouldUnpublish: false,
-              })),
-              {
-                name: 'does not unpublish when no local share is being sent',
-                initialStatus: SHARE_STATUS.NO_SHARE,
-                floor: ScreenShareFloorStatus.GRANTED,
-                sendShare: false,
-                shouldUnpublish: false,
-              },
-            ];
-
-            scenarios.forEach(({name, initialStatus, floor, releaseFirst, sendShare, shouldUnpublish}) => {
-              it(name, async () => {
-                const video = {id: 'local-share-video'};
-                const audio = {id: 'local-share-audio'};
-                meeting.mediaProperties.shareVideoStream = video;
-                meeting.mediaProperties.shareAudioStream = audio;
-                meeting.mediaProperties.mediaDirection.sendShare = sendShare;
-                meeting.shareStatus = initialStatus;
-                meeting.screenShareFloorState = floor;
-                const unpublish = sinon.stub(meeting, 'unpublishStreams').resolves();
-                const previous = {
-                  content:
-                    initialStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE
-                      ? generateContent(USER_IDS.ME, FLOOR_ACTION.GRANTED, DEVICE_URL.LOCAL_WEB)
-                      : generateContent(),
-                  whiteboard: generateWhiteboard(),
-                };
-                let current = previous;
-
-                if (releaseFirst) {
-                  current = {
-                    content: generateContent(USER_IDS.ME, FLOOR_ACTION.RELEASED, DEVICE_URL.LOCAL_WEB),
-                    whiteboard: generateWhiteboard(),
-                  };
-                  meeting.locusInfo.emit(
-                    {function: 'test', file: 'test'},
-                    EVENTS.LOCUS_INFO_UPDATE_MEDIA_SHARES,
-                    {previous, current}
-                  );
-                  assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
-                }
-
-                meeting.locusInfo.emit(
-                  {function: 'test', file: 'test'},
-                  EVENTS.LOCUS_INFO_UPDATE_MEDIA_SHARES,
-                  {
-                    previous: current,
-                    current: {
-                      content: generateContent(USER_IDS.REMOTE_A, FLOOR_ACTION.GRANTED, DEVICE_URL.REMOTE_A),
-                      whiteboard: generateWhiteboard(),
-                    },
-                  }
+            const local = () => ({
+              content: generateContent(USER_IDS.ME, FLOOR_ACTION.GRANTED, DEVICE_URL.LOCAL_WEB),
+              whiteboard: generateWhiteboard(),
+            });
+            const released = () => ({
+              content: generateContent(USER_IDS.ME, FLOOR_ACTION.RELEASED, DEVICE_URL.LOCAL_WEB),
+              whiteboard: generateWhiteboard(),
+            });
+            const remote = (id = USER_IDS.REMOTE_A, device = DEVICE_URL.REMOTE_A) => ({
+              content: generateContent(id, FLOOR_ACTION.GRANTED, device),
+              whiteboard: generateWhiteboard(),
+            });
+            const whiteboard = () => ({
+              content: generateContent(),
+              whiteboard: generateWhiteboard(
+                USER_IDS.REMOTE_A,
+                FLOOR_ACTION.GRANTED,
+                RESOURCE_URLS.WHITEBOARD_A
+              ),
+            });
+            let handleUpdate;
+            let unpublish;
+            let video;
+            let audio;
+            const sharingEvents = () =>
+              TriggerProxy.trigger
+                .getCalls()
+                .map((call) => call.args[2])
+                .filter((name) =>
+                  [
+                    EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                    EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+                    EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
+                  ].includes(name)
                 );
-                await testUtils.flushPromises();
 
-                if (shouldUnpublish) {
-                  assert.calledOnceWithExactly(unpublish, [video, audio]);
-                } else {
-                  assert.notCalled(unpublish);
-                }
+            beforeEach(() => {
+              [handleUpdate] = meeting.locusInfo.listeners(EVENTS.LOCUS_INFO_UPDATE_MEDIA_SHARES);
+              video = {id: 'local-share-video'};
+              audio = {id: 'local-share-audio'};
+              meeting.mediaProperties.shareVideoStream = video;
+              meeting.mediaProperties.shareAudioStream = audio;
+              meeting.mediaProperties.mediaDirection.sendShare = true;
+              meeting.shareStatus = SHARE_STATUS.LOCAL_SHARE_ACTIVE;
+              unpublish = sinon.stub(meeting, 'unpublishStreams').resolves();
+            });
+
+            Object.values(ScreenShareFloorStatus).forEach((floor) => {
+              it(`unpublishes on local release without a subsequent grant (${floor})`, async () => {
+                meeting.screenShareFloorState = floor;
+
+                await handleUpdate({previous: local(), current: released()});
+
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+                assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
+                assert.deepEqual(sharingEvents(), [EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL]);
+              });
+
+              it(`unpublishes only once for a split release and remote grant (${floor})`, async () => {
+                meeting.screenShareFloorState = floor;
+                await handleUpdate({previous: local(), current: released()});
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+
+                await handleUpdate({previous: released(), current: remote()});
+
+                assert.calledOnce(unpublish);
                 assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+                assert.deepEqual(sharingEvents(), [
+                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+                ]);
+              });
+
+              it(`unpublishes for a direct local-to-remote handoff (${floor})`, async () => {
+                meeting.screenShareFloorState = floor;
+
+                await handleUpdate({previous: local(), current: remote()});
+
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+                assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+                assert.deepEqual(sharingEvents(), [
+                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+                ]);
+              });
+
+              it(`preserves a prepared stream with no Locus local share (${floor})`, async () => {
+                meeting.shareStatus = SHARE_STATUS.NO_SHARE;
+                meeting.screenShareFloorState = floor;
+
+                await handleUpdate({previous: released(), current: remote()});
+
+                assert.notCalled(unpublish);
+                assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+              });
+            });
+
+            it('unpublishes when a whiteboard replaces the local share', async () => {
+              await handleUpdate({previous: local(), current: whiteboard()});
+
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.WHITEBOARD_SHARE_ACTIVE);
+              assert.deepEqual(sharingEvents(), [
+                EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
+              ]);
+            });
+
+            it('does not unpublish a local share which has already stopped sending', async () => {
+              meeting.mediaProperties.mediaDirection.sendShare = false;
+
+              await handleUpdate({previous: local(), current: remote()});
+
+              assert.notCalled(unpublish);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+            });
+
+            it('does not unpublish on a repeated local grant', async () => {
+              await handleUpdate({previous: local(), current: local(), forceUpdate: true});
+
+              assert.notCalled(unpublish);
+              assert.isEmpty(sharingEvents());
+            });
+
+            it('does not unpublish a prepared stream when a remote share ends', async () => {
+              meeting.shareStatus = SHARE_STATUS.REMOTE_SHARE_ACTIVE;
+              meeting.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+
+              await handleUpdate({previous: remote(), current: released()});
+
+              assert.notCalled(unpublish);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
+            });
+
+            it('waits for local cleanup before notifying about overlapping remote grants', async () => {
+              const cleanup = new Defer();
+              unpublish.returns(cleanup.promise);
+
+              const release = handleUpdate({previous: local(), current: released()});
+              await testUtils.flushPromises();
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
+              const firstGrant = handleUpdate({previous: released(), current: remote()});
+              const secondGrant = handleUpdate({
+                previous: remote(),
+                current: remote(USER_IDS.REMOTE_B, DEVICE_URL.REMOTE_B),
+              });
+              await testUtils.flushPromises();
+              assert.notInclude(sharingEvents(), EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE);
+
+              cleanup.resolve();
+              await Promise.all([release, firstGrant, secondGrant]);
+
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
+              assert.deepEqual(sharingEvents(), [
+                EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+              ]);
+              const remoteMembers = TriggerProxy.trigger
+                .getCalls()
+                .filter((call) => call.args[2] === EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE)
+                .map((call) => call.args[3].memberId);
+              assert.deepEqual(remoteMembers, [USER_IDS.REMOTE_A, USER_IDS.REMOTE_B]);
+            });
+
+            [released, remote, whiteboard].forEach((next) => {
+              it(`preserves sharing notifications and propagates cleanup failure (${next.name})`, async () => {
+                const error = new Error('test cleanup failed');
+                unpublish.rejects(error);
+
+                await assert.isRejected(handleUpdate({previous: local(), current: next()}), error.message);
+
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+                const events = [EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL];
+                if (next === remote) events.push(EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE);
+                if (next === whiteboard) events.push(EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD);
+                assert.deepEqual(sharingEvents(), events);
               });
             });
           });
