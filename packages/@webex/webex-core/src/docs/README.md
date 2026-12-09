@@ -725,6 +725,8 @@ reading `src/index.js`.
 | `MOD-057`, `MOD-060` | — | none found | none found | Constants and scripts not asserted |
 | `MOD-059` | Unit | `test/unit/spec/webex-core.js` (skipped) | none found | Tests are `it.skip` |
 
+Integration fixture clients must be logged out with `logout({noRedirect: true})` when their test or suite ends. This includes both regional clients, auxiliary clients created inside a test, and shared unauthenticated clients. The metrics logout hook closes their delivery queues; leaving a client alive can leave diagnostic retries running after all assertions pass. `test/unit/spec/integration-client-cleanup.js` exercises the actual fixture hooks with controlled clients, and `services-v2/fixture-lifecycle.js` checks natural process exit with real metrics.
+
 Auxiliary browser-runner specs `test/integration/spec/unit-browser/auth.js` and
 `test/integration/spec/unit-browser/token.js` live under this module's test tree but exercise
 `AuthInterceptor` and `Token`; their requirements are tracked in the interceptors and credentials

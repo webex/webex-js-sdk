@@ -13,6 +13,8 @@ describe('webex-core', function () {
     describe('#request()', () => {
       let webex;
 
+      after('log out fixture client', () => webex?.logout({noRedirect: true}));
+
       before(() => {
         webex = new WebexCore();
       });
