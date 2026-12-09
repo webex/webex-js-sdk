@@ -38,11 +38,11 @@ import PreLoginMetrics from './prelogin-metrics';
 registerInternalPlugin('metrics', Metrics, {
   config,
   /**
-   * Stops network telemetry before SDK logout.
+   * Finishes metrics collection and releases delivery queues for the session.
    * @returns
    */
   onBeforeLogout() {
-    return this.stopNetworkTelemetry();
+    return this.finishSessionMetrics();
   },
 });
 
