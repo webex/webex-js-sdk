@@ -1372,7 +1372,7 @@ describe('webex-core', () => {
       let fullRemoteHM;
       let limitedRemoteHM;
 
-      before('collect remote catalogs', () =>
+      beforeEach('collect remote catalogs for the current client', () =>
         Promise.all([
           services._fetchNewServiceHostmap(),
           services._fetchNewServiceHostmap({

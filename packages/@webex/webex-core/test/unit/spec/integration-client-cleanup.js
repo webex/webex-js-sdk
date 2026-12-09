@@ -9,6 +9,7 @@ import Mocha from 'mocha';
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import * as core from '@webex/webex-core';
+import * as mochaHelpers from '@webex/test-helper-mocha';
 
 /**
  * Run actual integration fixture hooks without live Webex accounts or HTTP.
@@ -38,6 +39,15 @@ async function runFixture(file, grep, stopAtConstruction = false) {
             assert.notCalled(this.logout);
 
             return Promise.resolve();
+          },
+          _fetchNewServiceHostmap: () => {
+            assert.notCalled(this.logout);
+
+            return Promise.resolve({
+              serviceLinks: {fixture: 'service'},
+              hostCatalog: {},
+              format: 'hostmap',
+            });
           },
           list: () => ({fixture: 'service'}),
           webex: this,
@@ -77,6 +87,10 @@ async function runFixture(file, grep, stopAtConstruction = false) {
         return {__esModule: true, default: {create: () => Promise.resolve([user])}};
       }
       if (name === '@webex/internal-plugin-device') return {};
+      if (name === '@webex/test-helper-mocha') {
+        // These lifecycle checks have no live-service flakiness to skip.
+        return {...mochaHelpers, flaky: (describeFixture) => describeFixture};
+      }
       if (name.endsWith('/services-contract')) return () => {};
 
       // Resolve only dependencies requested by the repository-owned fixture.
@@ -130,6 +144,11 @@ describe('Core integration fixture ownership', () => {
       file: 'services/services.js',
       grep: /Services #collectPreauthCatalog\(\) updates the preauth catalog (without|with) email$/,
       count: 5,
+    },
+    {
+      file: 'services/services.js',
+      grep: /Services (#_getCatalog\(\) returns a catalog$|#_fetchNewServiceHostmap\(\) resolves to (an authed|a limited) u2c hostmap)/,
+      count: 6,
     },
     {
       file: 'credentials/credentials.js',
