@@ -18,6 +18,31 @@ import detect from '../lib/detect';
 const VOICEMAIL_SECRET = /contentURI|kmsURI|X-Amz-/i;
 
 /**
+ * A CXAPI error body can carry contentURI or kmsURI even when the request URL does not.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function redactVoicemailValue(value) {
+  if (value == null) {
+    return value;
+  }
+
+  let serialized = '';
+
+  if (typeof value === 'string') {
+    serialized = value;
+  } else {
+    try {
+      serialized = JSON.stringify(value);
+    } catch (e) {
+      return value;
+    }
+  }
+
+  return VOICEMAIL_SECRET.test(serialized) ? '[REDACTED]' : value;
+}
+
+/**
  * @name request
  * @param {Object} options
  * @returns {Promise}
@@ -70,7 +95,7 @@ export default function _request(options) {
             `http ${options.method ? options.method : 'request'} to ${logUri} result: ${
               response.statusCode
             } body:`,
-            logUri === '[REDACTED]' ? '[REDACTED]' : response.body
+            logUri === '[REDACTED]' ? '[REDACTED]' : redactVoicemailValue(response.body)
           );
         } else {
           options.logger.debug(

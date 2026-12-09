@@ -618,7 +618,7 @@ is delivered through Mercury. Remote mailbox state remains backend-owned.
 | CXAPI voicemail list and summary, JSON | `{cxapi}/telephony/voiceMessages` | CXAPI | `src/Voicemail/WxCallBackendConnector.ts` | One GET returns the full list; summary counts use Number, or 0 when the field is missing |
 | CXAPI message id | Opaque id with no `/` | CXAPI | `src/Voicemail/WxCallBackendConnector.ts` | An id containing `/` is rejected locally with status 400 and is not sent |
 | XSI voicemail list, JSON | XSI `v2.0`, `?format=json` | XSI Actions | `src/Voicemail/BroadworksBackendConnector.ts` | An empty `messageInfoList` object means no messages; a single `messageInfo` object is wrapped in an array |
-| XSI content, summary, and transcript, XML | XSI `v2.0` | XSI Actions | `src/Voicemail/BroadworksBackendConnector.ts` | Content reads child nodes 1 and 2 of `messageMediaContent`; summary reads the four count tags under `summary`; transcript reads `status` and `content` |
+| XSI voicemail content, XML | XSI `v2.0` | XSI Actions | `src/Voicemail/BroadworksBackendConnector.ts` | Reads child nodes 1 and 2 of `messageMediaContent`. Summary and transcript return null |
 | VG gateway list and content, JSON | `api/v1` | UCM voicemail gateway | `src/Voicemail/UcmBackendConnector.ts` | `Message` is read as an array; content type comes from the `mediatype` response header |
 | Mercury `event:ucm.voicemail_download_complete` | — | UCM voicemail gateway through Mercury | `src/Voicemail/UcmBackendConnector.ts` | `data.messageId` names the downloaded message |
 | BroadWorks token, JSON | — | `broadworksIdpProxy` | `src/Voicemail/BroadworksBackendConnector.ts` | `token.bearer` is a JWT whose payload `sub` is the XSI user id |
