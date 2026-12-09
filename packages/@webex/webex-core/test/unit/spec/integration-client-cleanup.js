@@ -14,15 +14,21 @@ import * as core from '@webex/webex-core';
  * Run actual integration fixture hooks without live Webex accounts or HTTP.
  * @param {string} file Fixture path below integration/spec.
  * @param {RegExp} grep Representative test titles to execute.
+ * @param {boolean} stopAtConstruction Capture constructor config without running the test.
  * @returns {Promise<Array>} SDK clients created by the fixture.
  */
-async function runFixture(file, grep) {
+async function runFixture(file, grep, stopAtConstruction = false) {
+  const constructionComplete = new Error('Fixture configuration captured');
   const clients = [];
   const user = {orgId: 'fixture-org', token: {access_token: 'fixture-token'}};
   /** SDK boundary recorder; assertions run from the real integration files. */
   class FixtureWebex {
-    /** Construct a fixture-owned client. */
-    constructor() {
+    /**
+     * Construct a fixture-owned client.
+     * @param {Object} options SDK constructor options recorded by the fixture.
+     */
+    constructor(options) {
+      this.options = options;
       this.logout = sinon.stub().resolves();
       this.credentials = {getOrgId: () => user.orgId};
       this.internal = {
@@ -40,6 +46,7 @@ async function runFixture(file, grep) {
         },
       };
       clients.push(this);
+      if (stopAtConstruction) throw constructionComplete;
     }
 
     /** @returns {Promise<Object>} Controlled HTTP response. */
@@ -87,12 +94,27 @@ async function runFixture(file, grep) {
   const failures = await new Promise((resolve) => {
     mocha.run(resolve).on('fail', (test, error) => errors.push(error.message));
   });
-  assert.strictEqual(failures, 0, errors.join('\n'));
+  if (stopAtConstruction) {
+    assert.strictEqual(failures, 1);
+    assert.deepEqual(errors, [constructionComplete.message]);
+  } else {
+    assert.strictEqual(failures, 0, errors.join('\n'));
+  }
 
   return clients;
 }
 
 describe('Core integration fixture ownership', () => {
+  it('keeps registered SDK logout hooks when testing custom logout actions', async () => {
+    const clients = await runFixture(
+      'webex-core.js',
+      /Webex #logout\(\) invokes onBeforeLogout handlers$/,
+      true
+    );
+    assert.lengthOf(clients, 1);
+    assert.notProperty(clients[0].options.config, 'onBeforeLogout');
+  });
+
   [
     {
       file: 'services/services.js',
