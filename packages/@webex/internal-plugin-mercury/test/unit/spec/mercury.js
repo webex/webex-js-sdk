@@ -3,6 +3,7 @@
  */
 
 import {EventEmitter} from 'events';
+import {Defer} from '@webex/common';
 
 import {assert} from '@webex/test-helper-chai';
 import Mercury, {
@@ -671,6 +672,497 @@ describe('plugin-mercury', () => {
     });
 
     describe('#disconnect()', () => {
+      describe('overlapping disconnects', () => {
+        it('keeps shutdowns for separate Mercury instances independent', async () => {
+          const other = new Mercury({parent: webex});
+          const socket = new Socket();
+          const otherSocket = new Socket();
+          const closed = new Defer();
+          const otherClosed = new Defer();
+          const close = sinon.stub(socket, 'close').returns(closed.promise);
+          const otherClose = sinon.stub(otherSocket, 'close').returns(otherClosed.promise);
+          const disconnected = sinon.spy();
+          const otherDisconnected = sinon.spy();
+          mercury.socket = socket;
+          mercury.connected = true;
+          other.socket = otherSocket;
+          other.connected = true;
+          mercury.on('disconnected', disconnected);
+          other.on('disconnected', otherDisconnected);
+
+          const first = mercury.disconnect();
+          const repeated = mercury.disconnect();
+          const second = other.disconnect();
+          const otherRepeated = other.disconnect();
+
+          try {
+            otherClosed.resolve();
+            await Promise.all([second, otherRepeated]);
+
+            assert.calledOnce(otherClose);
+            assert.calledOnce(otherDisconnected);
+            assert.isFalse(other.connected);
+            assert.strictEqual(mercury.socket, socket);
+            assert.isTrue(mercury.connected);
+            assert.notCalled(disconnected);
+
+            closed.resolve();
+            await Promise.all([first, repeated]);
+
+            assert.calledOnce(close);
+            assert.calledOnce(disconnected);
+            assert.isFalse(mercury.connected);
+          } finally {
+            closed.resolve();
+            otherClosed.resolve();
+            await Promise.all(
+              [first, repeated, second, otherRepeated].map((pending) => pending.catch(() => undefined))
+            );
+            close.restore();
+            otherClose.restore();
+          }
+        });
+
+        it('allows a fresh disconnect after reconnecting following completed shutdown', async () => {
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+          await mercury.connect();
+          const firstSocket = mercury.socket;
+          const firstClose = sinon.spy(firstSocket, 'close');
+
+          try {
+            await Promise.all([mercury.disconnect(), mercury.disconnect()]);
+            assert.calledOnce(firstClose);
+            assert.calledOnce(disconnected);
+            assert.isFalse(mercury.connected);
+
+            await mercury.connect();
+            assert.notStrictEqual(mercury.socket, firstSocket);
+            assert.isTrue(mercury.connected);
+            const secondClose = sinon.spy(mercury.socket, 'close');
+            try {
+              await Promise.all([mercury.disconnect(), mercury.disconnect()]);
+              assert.calledOnce(secondClose);
+              assert.calledTwice(disconnected);
+              assert.isUndefined(mercury.socket);
+              assert.isFalse(mercury.connected);
+            } finally {
+              secondClose.restore();
+            }
+          } finally {
+            firstClose.restore();
+          }
+        });
+
+        it('finishes overlapping disconnects when a cancelled replacement fails to close', async () => {
+          await mercury.connect();
+          socketOpenStub.onSecondCall().returns(new Promise(() => {}));
+          await mercury._onmessage({data: {type: 'shutdown'}});
+          await clock.tickAsync(0);
+          const candidate = socketOpenStub.secondCall.thisValue;
+          const candidateClosed = new Defer();
+          const error = new Error('Replacement close failed');
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+          const close = sinon.stub(Socket.prototype, 'close').callsFake(function close(options) {
+            if (this === candidate) {
+              return candidateClosed.promise;
+            }
+            this.emit('close', options);
+
+            return Promise.resolve();
+          });
+
+          const first = mercury.disconnect({code: 3050, reason: 'Test complete'});
+          const second = mercury.disconnect({code: 3050, reason: 'Test complete'});
+          try {
+            await clock.tickAsync(0);
+            assert.notCalled(disconnected);
+            assert.deepEqual(candidate.eventNames(), []);
+            candidateClosed.reject(error);
+            await Promise.all([first, second]);
+
+            assert.calledTwice(close);
+            assert.calledOnce(disconnected);
+            assert.isUndefined(mercury.socket);
+            assert.isFalse(mercury.connected);
+          } finally {
+            candidateClosed.resolve();
+            await Promise.all([first, second].map((pending) => pending.catch(() => undefined)));
+            close.restore();
+          }
+        });
+
+        it('propagates a synchronous close exception and permits retry', async () => {
+          const socket = new Socket();
+          const error = new Error('Synchronous close failure');
+          const close = sinon.stub(socket, 'close');
+          close.onFirstCall().throws(error);
+          close.onSecondCall().resolves();
+          const disconnected = sinon.spy();
+          mercury.socket = socket;
+          mercury.on('disconnected', disconnected);
+
+          try {
+            assert.strictEqual(await assert.isRejected(mercury.disconnect()), error);
+            assert.strictEqual(mercury.socket, socket);
+            assert.notCalled(disconnected);
+
+            await mercury.disconnect();
+            assert.calledTwice(close);
+            assert.calledOnce(disconnected);
+            assert.isUndefined(mercury.socket);
+          } finally {
+            close.restore();
+          }
+        });
+
+        it('cancels a new connection while an earlier disconnect is pending', async () => {
+          await mercury.connect();
+          const {socket} = mercury;
+          const options = {code: 3050, reason: 'Test complete'};
+          const closed = new Defer();
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+          const close = sinon.stub(socket, 'close').callsFake(() => {
+            socket.emit('close', options);
+
+            return closed.promise;
+          });
+
+          try {
+            const first = mercury.disconnect(options);
+            assert.isUndefined(mercury.socket);
+            const reconnect = mercury.connect().then(
+              () => ({connected: true}),
+              (error) => ({error})
+            );
+            const second = mercury.disconnect(options);
+            await clock.tickAsync(0);
+
+            assert.notCalled(disconnected);
+            closed.resolve();
+            await Promise.all([first, second]);
+            const outcome = await reconnect;
+
+            assert.isFalse(mercury.connected);
+            assert.isFalse(mercury.connecting);
+            assert.instanceOf(outcome.error, Error);
+            assert.equal(outcome.error.message, 'Mercury Connection Aborted');
+            assert.calledOnceWithExactly(close, options);
+            assert.calledOnce(socketOpenStub);
+            assert.calledOnce(disconnected);
+          } finally {
+            close.restore();
+          }
+        });
+
+        [true, false].forEach((publicFirst) => {
+          it(`waits for synchronous offline-listener shutdown when the initial shutdown is ${publicFirst ? 'public' : 'transport-only'}`, async () => {
+            await mercury.connect();
+            const {socket} = mercury;
+            const options = {code: 3050, reason: 'Test complete'};
+            const closed = new Defer();
+            const disconnected = sinon.spy();
+            const settled = sinon.spy();
+            let nested;
+            mercury.on('disconnected', disconnected);
+            mercury.once('offline', () => {
+              nested = mercury.disconnect(options).then(settled);
+            });
+            const close = sinon.stub(socket, 'close').callsFake(() => {
+              socket.emit('close', options);
+
+              return closed.promise;
+            });
+
+            try {
+              const first = publicFirst
+                ? mercury.disconnect(options)
+                : mercury._disconnect(options);
+              await clock.tickAsync(0);
+
+              assert.calledOnceWithExactly(close, options);
+              assert.isDefined(nested);
+              assert.notCalled(disconnected);
+              assert.notCalled(settled);
+
+              closed.resolve();
+              await Promise.all([first, nested]);
+
+              assert.calledOnce(disconnected);
+              assert.calledOnce(settled);
+            } finally {
+              close.restore();
+            }
+          });
+        });
+
+        [true, false].forEach((publicFirst) => {
+          it(`shares transport closure and waits for candidate cleanup when public shutdown is ${publicFirst ? 'first' : 'second'}`, async () => {
+            await mercury.connect();
+            const {socket} = mercury;
+            const options = {code: 3050, reason: 'Test complete'};
+            let finishClose;
+            let finishCandidateClose;
+            const close = sinon.stub(socket, 'close').returns(
+              new Promise((resolve) => {
+                finishClose = resolve;
+              })
+            );
+            mercury._shutdownSwitchoverClosePromise = new Promise((resolve) => {
+              finishCandidateClose = resolve;
+            });
+            const disconnected = sinon.spy();
+            const settled = sinon.spy();
+            mercury.on('disconnected', disconnected);
+
+            try {
+              const first = publicFirst
+                ? mercury.disconnect(options)
+                : mercury._disconnect(options);
+              const second = publicFirst
+                ? mercury._disconnect(options)
+                : mercury.disconnect(options);
+
+              socket.emit('close', options);
+              finishClose();
+              await clock.tickAsync(0);
+              const repeated = mercury.disconnect(options).then(settled);
+
+              assert.calledOnceWithExactly(close, options);
+              assert.isUndefined(mercury.socket);
+              assert.notCalled(disconnected);
+              assert.notCalled(settled);
+
+              finishCandidateClose();
+              await Promise.all([first, second, repeated]);
+
+              assert.calledOnce(disconnected);
+              assert.calledOnce(settled);
+              assert.isNull(mercury._disconnectingSocket);
+            } finally {
+              close.restore();
+            }
+          });
+        });
+
+        it('does not release ownership during transport-only shutdown', async () => {
+          await mercury.connect();
+          const options = {code: 3050, reason: 'Test complete'};
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+
+          const shutdown = mercury._disconnect(options);
+          mockWebSocket.emit('close', options);
+          await shutdown;
+
+          assert.notCalled(disconnected);
+          assert.isUndefined(mercury.socket);
+          assert.isFalse(mercury.connected);
+        });
+
+        it('waits for the real close and preserves close events for every caller', async () => {
+          await mercury.connect();
+          const {socket} = mercury;
+          const events = [];
+          const settled = sinon.spy();
+          const closeSpy = sinon.spy(socket, 'close');
+          const options = {code: 3050, reason: 'Test complete'};
+
+          ['offline', 'offline.permanent', 'disconnected'].forEach((event) => {
+            mercury.on(event, () => events.push(event));
+          });
+          mockWebSocket.close.restore();
+          const nativeClose = sinon.stub(mockWebSocket, 'close').callsFake(() => {
+            mockWebSocket.readyState = 2;
+          });
+
+          try {
+            const first = mercury.disconnect(options).then(settled);
+            const second = mercury.disconnect(options).then(settled);
+            await clock.tickAsync(0);
+            const beforeClose = {
+              settled: settled.callCount,
+              active: mercury.socket === socket,
+              closeListeners: socket.listenerCount('close'),
+              events: [...events],
+            };
+
+            mockWebSocket.readyState = 3;
+            mockWebSocket.emit('close', options);
+            await Promise.all([first, second]);
+
+            assert.deepEqual(beforeClose, {
+              settled: 0,
+              active: true,
+              closeListeners: 1,
+              events: [],
+            });
+            assert.calledOnceWithExactly(closeSpy, options);
+            assert.deepEqual(events, ['offline', 'offline.permanent', 'disconnected']);
+            assert.calledTwice(settled);
+            assert.isUndefined(mercury.socket);
+          } finally {
+            nativeClose.restore();
+            closeSpy.restore();
+          }
+        });
+
+        it('shares close rejection and permits a later retry', async () => {
+          const socket = new Socket();
+          const error = new Error('Close failed');
+          let rejectClose;
+          const close = sinon.stub(socket, 'close');
+          close.onFirstCall().returns(
+            new Promise((resolve, reject) => {
+              rejectClose = reject;
+            })
+          );
+          close.onSecondCall().resolves();
+          mercury.socket = socket;
+          const disconnected = sinon.spy();
+          mercury.on('disconnected', disconnected);
+
+          try {
+            const first = mercury.disconnect().catch((reason) => reason);
+            const second = mercury.disconnect().catch((reason) => reason);
+            rejectClose(error);
+            const errors = await Promise.all([first, second]);
+
+            assert.strictEqual(errors[0], error);
+            assert.strictEqual(errors[1], error);
+            assert.notCalled(disconnected);
+            assert.strictEqual(mercury.socket, socket);
+
+            await mercury.disconnect();
+            assert.calledTwice(close);
+            assert.calledOnce(disconnected);
+            assert.isUndefined(mercury.socket);
+          } finally {
+            close.restore();
+          }
+        });
+
+        it('closes a replacement independently while the old socket is still closing', async () => {
+          const socket = new Socket();
+          const replacement = new Socket();
+          let finishOld;
+          let finishReplacement;
+          const closeOld = sinon.stub(socket, 'close').returns(
+            new Promise((resolve) => {
+              finishOld = resolve;
+            })
+          );
+          const closeReplacement = sinon.stub(replacement, 'close').returns(
+            new Promise((resolve) => {
+              finishReplacement = resolve;
+            })
+          );
+
+          try {
+            mercury.socket = socket;
+            const first = mercury.disconnect();
+            mercury.socket = replacement;
+            mercury.connected = true;
+            const second = mercury.disconnect();
+
+            finishOld();
+            await first;
+            assert.strictEqual(mercury.socket, replacement);
+            assert.isTrue(mercury.connected);
+            assert.calledOnce(closeReplacement);
+
+            finishReplacement();
+            await second;
+            assert.calledOnce(closeOld);
+            assert.isUndefined(mercury.socket);
+            assert.isFalse(mercury.connected);
+          } finally {
+            closeOld.restore();
+            closeReplacement.restore();
+          }
+        });
+      });
+
+      ['unopened', 'failed to open', 'already closed'].forEach((state) => {
+        it(`settles when the socket is ${state} without emitting close`, async () => {
+          let socket;
+
+          if (state === 'already closed') {
+            await mercury.connect();
+            socket = mercury.socket;
+            mockWebSocket.readyState = 3;
+          } else {
+            socket = new Socket();
+            if (state === 'failed to open') {
+              await assert.isRejected(
+                socketOpenStub.wrappedMethod.call(socket, ''),
+                '`url` is required'
+              );
+            }
+            mercury.socket = socket;
+          }
+
+          const disconnected = sinon.spy();
+          const settled = sinon.spy();
+          const offlineListeners = mercury._events?.offline?.length || 0;
+
+          mercury.on('disconnected', disconnected);
+          mercury.disconnect().then(settled);
+          await clock.tickAsync(0);
+
+          assert.calledOnce(settled);
+          assert.calledOnce(disconnected);
+          assert.isUndefined(mercury.socket);
+          assert.isFalse(mercury.connected);
+          assert.equal(mercury._events?.offline?.length || 0, offlineListeners);
+        });
+      });
+
+      it('rejects when closing fails without leaving an offline listener', async () => {
+        const socket = new Socket();
+        const error = new Error('Cannot close socket');
+        const disconnected = sinon.spy();
+        const offlineListeners = mercury._events?.offline?.length || 0;
+
+        sinon.stub(socket, 'close').rejects(error);
+        mercury.socket = socket;
+        mercury.on('disconnected', disconnected);
+
+        assert.strictEqual(await assert.isRejected(mercury.disconnect()), error);
+        assert.strictEqual(mercury.socket, socket);
+        assert.notCalled(disconnected);
+        assert.equal(mercury._events?.offline?.length || 0, offlineListeners);
+        socket.close.restore();
+      });
+
+      it('preserves a replacement socket when the old close finishes', async () => {
+        const socket = new Socket();
+        const replacement = new Socket();
+        const disconnected = sinon.spy();
+        let finishClose;
+
+        sinon.stub(socket, 'close').returns(
+          new Promise((resolve) => {
+            finishClose = resolve;
+          })
+        );
+        mercury.socket = socket;
+        mercury.on('disconnected', disconnected);
+
+        const disconnect = mercury.disconnect();
+
+        mercury.socket = replacement;
+        mercury.connected = true;
+        finishClose();
+        await disconnect;
+
+        assert.strictEqual(mercury.socket, replacement);
+        assert.isTrue(mercury.connected);
+        assert.calledOnce(disconnected);
+      });
+
       it('disconnects the WebSocket', () =>
         mercury
           .connect()
@@ -813,19 +1305,17 @@ describe('plugin-mercury', () => {
           return promiseTick(webex.internal.mercury.config.backoffTimeReset).then(() => {
             // By this time backoffCall and mercury socket should be defined by the
             // 'connect' call
-            assert.isDefined(
-              mercury.backoffCall,
-              'Mercury backoffCall is not defined'
-            );
+            assert.isDefined(mercury.backoffCall, 'Mercury backoffCall is not defined');
             assert.isDefined(mercury.socket, 'Mercury socket is not defined');
             // Calling disconnect will abort the backoffCall, close the socket, and
             // reject the connect
-            mercury.disconnect();
-            assert.notExists(mercury.backoffCall, 'Mercury backoffCall is still defined');
-            // The socket will never be unset (which seems bad)
-            assert.isDefined(mercury.socket, 'Mercury socket is not defined');
+            const disconnect = mercury.disconnect();
 
-            return assert.isRejected(promise).then((error) => {
+            assert.notExists(mercury.backoffCall, 'Mercury backoffCall is still defined');
+
+            return assert.isRejected(promise).then(async () => {
+              await disconnect;
+              assert.isUndefined(mercury.socket, 'Mercury socket was cleaned up');
               // connection did not fail, so no last error
               assert.isUndefined(mercury.getLastError());
             });
