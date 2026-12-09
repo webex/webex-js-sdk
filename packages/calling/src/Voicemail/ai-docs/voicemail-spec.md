@@ -229,13 +229,13 @@ type CallingPartyInfo = {
 
 | ID | WHAT | WHY | Source Evidence | Test / Example Evidence | Assumptions / Gaps | Confidence |
 |---|---|---|---|---|---|---|
-| VOICEMAIL-R-001 | Initializes the selected voicemail connector and resolves backend-specific endpoints and authentication: XSI for WXC/BroadWorks and VG Gateway for UCM. | Initialization resolves the backend-specific endpoint and credential path before operations so later calls do not mix WXC, BroadWorks, and UCM contracts. | `src/Voicemail/Voicemail.ts`; `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/Voicemail.test.ts`; `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
-| VOICEMAIL-R-002 | Retrieves paginated, sorted voicemail lists. WXC/BWRKS use XSI VoiceMessagingMessages API; UCM uses VG Gateway API. | Backend-aware pagination and sorting provide a stable list contract despite XSI and VG Gateway returning data differently. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
+| VOICEMAIL-R-001 | Initializes the selected voicemail connector and resolves backend-specific endpoints and authentication: CXAPI for WXC, XSI for BroadWorks, and VG Gateway for UCM. | Initialization resolves the backend-specific endpoint and credential path before operations so later calls do not mix WXC, BroadWorks, and UCM contracts. | `src/Voicemail/Voicemail.ts`; `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/Voicemail.test.ts`; `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
+| VOICEMAIL-R-002 | Retrieves paginated, sorted voicemail lists. WXC uses one CXAPI `GET /telephony/voiceMessages`; BWRKS uses XSI VoiceMessagingMessages; UCM uses the VG Gateway API. | Backend-aware pagination and sorting provide a stable list contract despite XSI and VG Gateway returning data differently. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-003 | Fetches the audio content (media type + base64 content) for a specific voicemail message. | Audio content is fetched separately so list responses stay small and consumers request media only for the selected message. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
-| VOICEMAIL-R-004 | Retrieves quantitative summary (new, old, urgent message counts) via XSI `MessageSummary` endpoint. Only supported on WXC; BWRKS and UCM return `null`. | Returning null for unsupported backends distinguishes unavailable summary capability from an empty mailbox. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
+| VOICEMAIL-R-004 | Retrieves quantitative summary (new, old, urgent message counts). WXC uses CXAPI `GET /telephony/voiceMessages/summary`. BWRKS and UCM return `null`. | Returning null for unsupported backends distinguishes unavailable summary capability from an empty mailbox. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-005 | Updates the read status of a voicemail message. | Persisting read state remotely keeps message indicators consistent across clients and devices. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-006 | Deletes a voicemail message by its messageId. | Deletion must target the authoritative backend message id so local state cannot diverge from the mailbox. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
-| VOICEMAIL-R-007 | Retrieves the text transcript of a voicemail via XSI. Only supported on WXC; BWRKS and UCM return `null`. | Returning null where transcription is unsupported gives callers an explicit capability result rather than a transport-shaped failure. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
+| VOICEMAIL-R-007 | Retrieves the text transcript of a voicemail. WXC decrypts `cloudTranscriptionContent` from the CXAPI message. BWRKS and UCM return `null`. | Returning null where transcription is unsupported gives callers an explicit capability result rather than a transport-shaped failure. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-008 | Resolves caller identity from `CallingPartyInfo` using `userExternalId` (SCIM query) and `name` (People search API). Only supported on WXC; BWRKS and UCM return `null`. | SCIM/People enrichment converts backend caller identifiers into display information useful to voicemail consumers without changing the stored message. | `src/Voicemail/WxCallBackendConnector.ts`; `src/Voicemail/BroadworksBackendConnector.ts`; `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`; `src/Voicemail/BroadworksBackendConnector.test.ts`; `src/Voicemail/UcmBackendConnector.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-009 | Submits success/error metrics for voicemail list, content, read/unread, delete, and non-null summary/transcript responses via MetricManager. | Success/error metrics make backend and operation failures observable across asynchronous voicemail workflows. | `src/Voicemail/Voicemail.ts` | `src/Voicemail/Voicemail.test.ts` | none identified | PRESENT |
 | VOICEMAIL-R-010 | Delegates to WXC, BroadWorks, or UCM connectors based on user entitlements. | Entitlement-based connector selection keeps one public interface while honoring materially different WXC, BroadWorks, and UCM capabilities. | `src/Voicemail/Voicemail.ts` | `src/Voicemail/Voicemail.test.ts` | none identified | PRESENT |
@@ -244,13 +244,13 @@ type CallingPartyInfo = {
 
 | Capability | Description |
 | ----------- | ----------- |
-| **Initialize** | Initializes the voicemail connector, resolving XSI endpoints and authentication for the selected backend. |
-| **List Voicemails** | Retrieves paginated, sorted voicemail lists. WXC/BWRKS use XSI VoiceMessagingMessages API; UCM uses VG Gateway API. |
+| **Initialize** | Initializes the voicemail connector. WXC resolves the `cxapi` catalog entry. BroadWorks resolves XSI. UCM resolves the VG gateway. |
+| **List Voicemails** | Retrieves paginated, sorted voicemail lists. WXC uses one CXAPI `GET /telephony/voiceMessages`. BWRKS uses XSI VoiceMessagingMessages. UCM uses the VG Gateway API. |
 | **Voicemail Content** | Fetches the audio content (media type + base64 content) for a specific voicemail message. |
-| **Voicemail Summary** | Retrieves quantitative summary (new, old, urgent message counts) via XSI `MessageSummary` endpoint. Only supported on WXC; BWRKS and UCM return `null`. |
+| **Voicemail Summary** | Retrieves quantitative summary (new, old, urgent message counts). WXC uses CXAPI `GET /telephony/voiceMessages/summary`. BWRKS and UCM return `null`. |
 | **Mark Read/Unread** | Updates the read status of a voicemail message. |
 | **Delete Voicemail** | Deletes a voicemail message by its messageId. |
-| **Voicemail Transcript** | Retrieves the text transcript of a voicemail via XSI. Only supported on WXC; BWRKS and UCM return `null`. |
+| **Voicemail Transcript** | Retrieves the text transcript of a voicemail. WXC uses CXAPI `cloudTranscriptionContent`. BWRKS and UCM return `null`. |
 | **Contact Resolution** | Resolves caller identity from `CallingPartyInfo` using `userExternalId` (SCIM query) and `name` (People search API). Only supported on WXC; BWRKS and UCM return `null`. |
 | **Metrics Integration** | Automatically submits success/error metrics for every voicemail operation via MetricManager. |
 | **Multi-Backend Support** | Delegates to WXC, Broadworks, or UCM connectors based on user entitlements. |
@@ -287,7 +287,7 @@ WXC and UCM use `this.webex.request()`. Broadworks voicemail operations (`getVoi
 
 ### WXC Pagination (Client-Side Caching)
 
-WXC fetches the **entire** voicemail list from XSI on `refresh=true`, sorts it, and stores it in `sessionStorage` (base64-encoded) keyed by a random `context` string. Subsequent calls paginate from this session-scoped cache using `fetchVoicemailList(context, offset, limit)`. The list response returns status 204 whenever there are no additional pages (`moreVMAvailable=false`), including cases where the current page still contains messages.
+WXC fetches the **entire** voicemail list with one CXAPI `GET /telephony/voiceMessages` on `refresh=true`, maps each item to `MessageInfo`, sorts it, and stores it in `sessionStorage` (base64-encoded) keyed by a random `context` string. Subsequent calls paginate from this session-scoped cache using `fetchVoicemailList(context, offset, limit)`. The list response returns status 204 whenever there are no additional pages (`moreVMAvailable=false`), including cases where the current page still contains messages. A failed refresh leaves the previous cache in place. Mark, unread, and delete do not rewrite it.
 
 ### UCM Pagination (Server-Side)
 
@@ -346,18 +346,22 @@ WXC and UCM use `this.webex.request()`. Broadworks voicemail operations use brow
 
 **WXC Voicemail List:**
 ```
-{xsiEndpoint}/v2.0/user/{userId}/VoiceMessagingMessages?format=json
+{cxapi}/telephony/voiceMessages
 ```
+`cxapi` is the catalog value from `services.get('cxapi')` and already includes `/api/v1`. The list is one GET. `messageId` is the opaque CXAPI `id`. An id that contains `/` is rejected locally with status 400.
 
-**WXC Voicemail Operations (content, mark read, delete, transcript):**
+**WXC Voicemail Operations:**
 ```
-{xsiEndpoint}{messageId}[/MarkAsRead|MarkAsUnread|transcript]
+GET {cxapi}/telephony/voiceMessages/{messageId}
+POST {cxapi}/telephony/voiceMessages/markAsRead
+POST {cxapi}/telephony/voiceMessages/markAsUnread
+DELETE {cxapi}/telephony/voiceMessages/{messageId}
 ```
-Note: `messageId` from the voicemail list is a **full path** starting with `/` (e.g., `/v2.0/user/{id}/VoiceMessagingMessages/{msgId}`). It is concatenated directly to `xsiEndpoint` without an additional slash.
+Content and transcript download the presigned `contentURI` with `addAuthHeader: false` and no cookies, then decrypt. Audio uses `decryptBinaryData`. Transcript text uses `decryptText`.
 
 **WXC Voicemail Summary:**
 ```
-{xsiEndpoint}/v2.0/user/{userId}/calls/MessageSummary
+{cxapi}/telephony/voiceMessages/summary
 ```
 
 **UCM Voicemail List:**

@@ -7,6 +7,27 @@ import util from 'util';
 import {get, has, isArray, isString, omit} from 'lodash';
 import {Interceptor} from '@webex/http-core';
 
+const VOICEMAIL_SECRET = /contentURI|kmsURI|X-Amz-/i;
+
+/**
+ * Signed voicemail URLs and KMS URIs must not be written to logs.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function containsVoicemailSecret(value) {
+  if (value == null) {
+    return false;
+  }
+  if (typeof value === 'string') {
+    return VOICEMAIL_SECRET.test(value);
+  }
+  try {
+    return VOICEMAIL_SECRET.test(JSON.stringify(value));
+  } catch (error) {
+    return false;
+  }
+}
+
 /**
  * @class
  */
@@ -27,7 +48,11 @@ export default class RequestLoggerInterceptor extends Interceptor {
     const logger = get(this, 'webex.logger', console);
 
     logger.info('/**********************************************************************\\ ');
-    logger.info('Request:', options.method || 'GET', options.uri);
+    logger.info(
+      'Request:',
+      options.method || 'GET',
+      containsVoicemailSecret(options.uri) ? '[REDACTED]' : options.uri
+    );
     logger.info('WEBEX_TRACKINGID: ', get(options, 'headers.trackingid'));
     /* istanbul ignore next */
     if (has(options, 'headers.x-trans-id')) {
@@ -40,7 +65,9 @@ export default class RequestLoggerInterceptor extends Interceptor {
       try {
         // Determine if body is a buffer without relying on Buffer to avoid
         // node/browser conflicts.
-        if (
+        if (containsVoicemailSecret(options)) {
+          logger.info('Request Options:', '[REDACTED]');
+        } else if (
           options.body &&
           options.body.length &&
           !isArray(options.body) &&
@@ -70,7 +97,12 @@ export default class RequestLoggerInterceptor extends Interceptor {
     this.onRequest(options);
     const logger = get(this, 'webex.logger', console);
 
-    logger.error('Request Failed: ', reason.stack);
+    logger.error(
+      'Request Failed: ',
+      containsVoicemailSecret(options.uri) || containsVoicemailSecret(reason && reason.stack)
+        ? '[REDACTED]'
+        : reason.stack
+    );
     logger.info('\\**********************************************************************/');
 
     return Promise.reject(reason);

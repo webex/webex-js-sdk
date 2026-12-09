@@ -24,5 +24,31 @@ describe('Request shim', () => {
 
       assert.equal(options.headers.Authorization, 'Basic dGVzdDpwdw==');
     });
+
+    it('does not log a presigned voicemail URL', () => {
+      const signedUrl = 'https://storage.example/vm?X-Amz-Signature=secret';
+      const messages = [];
+      const options = {
+        uri: signedUrl,
+        method: 'GET',
+        headers: {},
+        upload: new EventEmitter(),
+        logger: {
+          debug: (message) => messages.push(message),
+          warn: (message) => messages.push(message),
+        },
+      };
+
+      try {
+        request(options);
+      } catch (error) {
+        // The stub transport may stop after the log line.
+      }
+
+      const logged = messages.join('\n');
+
+      assert.notInclude(logged, 'X-Amz-Signature=secret');
+      assert.include(logged, '[REDACTED]');
+    });
   });
 });

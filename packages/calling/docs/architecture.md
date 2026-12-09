@@ -270,7 +270,7 @@ graph LR
         VM_BC["backendConnector"]
     end
 
-    VM_WXC["WxCallBackendConnector<br/>(WXC)<br/>• XSI VoiceMessaging API"]
+    VM_WXC["WxCallBackendConnector<br/>(WXC)<br/>• CXAPI telephony/voiceMessages"]
     VM_BW["BroadworksBackendConnector<br/>(BWRKS)<br/>• BW XSI + BW Token auth"]
     VM_UCM["UcmBackendConnector<br/>(UCM)<br/>• VMGateway API"]
 
