@@ -147,8 +147,6 @@ export default class Socket extends EventEmitter {
         return;
       }
 
-      this._stopHeartbeat();
-
       const originalCode = options.code;
       const originalReason = options.reason;
 
@@ -171,15 +169,21 @@ export default class Socket extends EventEmitter {
             )
           );
         } catch (error) {
+          reject(error);
           this.logger.warn(`socket,${this._domain}: force-close failed`, error);
         }
       }, this.forceCloseDelay);
 
+      const originalOnclose = socket.onclose;
       socket.onclose = (event) => {
-        this.logger.info(`socket,${this._domain}: close event fired`, event.code, event.reason);
         clearTimeout(closeTimer);
-        this.onclose(event);
-        resolve(event);
+        try {
+          this.logger.info(`socket,${this._domain}: close event fired`, event.code, event.reason);
+          this.onclose(event);
+          resolve(event);
+        } catch (error) {
+          reject(error);
+        }
       };
 
       // If socket is still connecting, manually trigger close handler with desired code
@@ -190,8 +194,7 @@ export default class Socket extends EventEmitter {
         );
         clearTimeout(closeTimer);
         const closeEvent = {code: options.code, reason: options.reason};
-        this.onclose(closeEvent);
-        resolve(closeEvent);
+        socket.onclose(closeEvent);
         try {
           socket.close(options.code, options.reason);
         } catch (error) {
@@ -201,7 +204,16 @@ export default class Socket extends EventEmitter {
           );
         }
       } else {
-        socket.close(options.code, options.reason);
+        try {
+          socket.close(options.code, options.reason);
+          // A native close can reject while the transport is still open. Preserve
+          // its heartbeat until shutdown has actually been accepted.
+          this._stopHeartbeat();
+        } catch (error) {
+          clearTimeout(closeTimer);
+          socket.onclose = originalOnclose;
+          reject(error);
+        }
       }
     });
   }
@@ -315,11 +327,12 @@ export default class Socket extends EventEmitter {
     this._stopHeartbeat();
 
     event = this._fixCloseCode(event);
-    this.emit('close', event);
-
-    // Remove all listeners to (a) avoid reacting to late pongs and (b) ensure
-    // we don't have a retain cycle.
-    this.removeAllListeners();
+    try {
+      this.emit('close', event);
+    } finally {
+      // Clean up even when a consumer's close listener throws.
+      this.removeAllListeners();
+    }
   }
 
   /**
