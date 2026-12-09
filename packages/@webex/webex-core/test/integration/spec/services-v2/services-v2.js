@@ -1217,28 +1217,19 @@ describe('webex-core', () => {
     });
 
     flaky(describe, process.env.SKIP_FLAKY_TESTS)('#_fetchNewServiceHostmap()', () => {
-      let fullRemoteHM;
-      let limitedRemoteHM;
+      it('resolves to an authed u2c hostmap when no params specified', async () => {
+        const fullRemoteHM = await services._fetchNewServiceHostmap();
 
-      before('collect remote catalogs', () =>
-        Promise.all([
-          services._fetchNewServiceHostmap(),
-          services._fetchNewServiceHostmap({
-            from: 'limited',
-            query: {userId: webexUser.id},
-          }),
-        ]).then(([fRHM, lRHM]) => {
-          fullRemoteHM = fRHM;
-          limitedRemoteHM = lRHM;
-        })
-      );
-
-      it('resolves to an authed u2c hostmap when no params specified', () => {
         assert.typeOf(fullRemoteHM.services, 'array');
         assert.isAbove(fullRemoteHM.services.length, 0);
       });
 
-      it('resolves to a limited u2c hostmap when params specified', () => {
+      it('resolves to a limited u2c hostmap when params specified', async () => {
+        const limitedRemoteHM = await services._fetchNewServiceHostmap({
+          from: 'limited',
+          query: {userId: webexUser.id},
+        });
+
         assert.typeOf(limitedRemoteHM.services, 'array');
         assert.isAbove(limitedRemoteHM.services.length, 0);
       });
