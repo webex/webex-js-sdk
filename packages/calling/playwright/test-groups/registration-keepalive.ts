@@ -13,20 +13,10 @@ import {
   verifyLineRegistered,
   isLineRegistered,
   getActiveMobiusUrl,
+  MobiusUrlCatalog,
 } from '../utils/registration';
-import {
-  CALLING_SELECTORS,
-  REGISTRATION_TIMEOUT,
-  AWAIT_TIMEOUT,
-  PRIMARY_MOBIUS_URL,
-  BACKUP_MOBIUS_URL,
-} from '../constants';
-import {
-  getDiscoveredMobiusWsUrls,
-  isKnownWsUrl,
-  MOBIUS_WS_MESSAGE,
-  MobiusWsInterceptor,
-} from '../utils/mobius-ws';
+import {CALLING_SELECTORS, REGISTRATION_TIMEOUT, AWAIT_TIMEOUT} from '../constants';
+import {MOBIUS_WS_MESSAGE, MobiusWsInterceptor} from '../utils/mobius-ws';
 
 /**
  * Keepalive & registration-retry tests: REG-004, REG-005, REG-015, REG-016.
@@ -371,10 +361,9 @@ export function registrationKeepaliveTests() {
       const mobiusWsMode = isMobiusWsMode();
       test.setTimeout(300000);
 
-      const expectedPrimaryUrl = isInt ? PRIMARY_MOBIUS_URL.INT : PRIMARY_MOBIUS_URL.PROD;
-      const expectedBackupUrl = isInt ? BACKUP_MOBIUS_URL.INT : BACKUP_MOBIUS_URL.PROD;
-      let primaryWsUrls: string[] = [];
-      let backupWsUrls: string[] = [];
+      // Discovered after SDK init below; the interceptors await it before classifying a
+      // registration request, so neither ordering can misattribute an attempt.
+      const mobiusUrls = new MobiusUrlCatalog();
       const HIGH_RETRY_AFTER = 120; // Above RETRY_TIMER_UPPER_LIMIT (60s)
       let primaryAttempts = 0;
       let backupAttempts = 0;
@@ -382,12 +371,12 @@ export function registrationKeepaliveTests() {
 
       if (mobiusWsMode) {
         await new MobiusWsInterceptor({
-          onRequest: (frame, routeContext) => {
+          onRequest: async (frame, routeContext) => {
             if (frame.type !== MOBIUS_WS_MESSAGE.REGISTER) {
               return undefined;
             }
 
-            if (isKnownWsUrl(routeContext.url, primaryWsUrls)) {
+            if (await mobiusUrls.matchesPrimary(routeContext.url)) {
               primaryAttempts += 1;
 
               return {
@@ -409,7 +398,7 @@ export function registrationKeepaliveTests() {
           if (route.request().method() === 'POST') {
             const url = route.request().url();
 
-            if (url.startsWith(expectedPrimaryUrl)) {
+            if (await mobiusUrls.matchesPrimary(url)) {
               primaryAttempts += 1;
               await route.fulfill({
                 status: 429,
@@ -434,11 +423,7 @@ export function registrationKeepaliveTests() {
       await setServiceIndicator(page, 'calling');
       await initializeCallingSDK(page, getToken(role, isInt));
       await verifySDKInitialized(page);
-      if (mobiusWsMode) {
-        const discovered = await getDiscoveredMobiusWsUrls(page);
-        primaryWsUrls = discovered.primary;
-        backupWsUrls = discovered.backup;
-      }
+      await mobiusUrls.discover(page);
 
       await page.locator(CALLING_SELECTORS.REGISTER_BTN).click({timeout: AWAIT_TIMEOUT});
 
@@ -453,11 +438,7 @@ export function registrationKeepaliveTests() {
 
       // Verify registered on backup, not primary
       const activeMobius = await getActiveMobiusUrl(page);
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(activeMobius, backupWsUrls)).toBe(true);
-      } else {
-        expect(activeMobius).toBe(expectedBackupUrl);
-      }
+      expect(await mobiusUrls.matchesBackup(activeMobius)).toBe(true);
 
       // Verify failover happened well before the 120s Retry-After would have elapsed
       const elapsed = Date.now() - testStartTime;
