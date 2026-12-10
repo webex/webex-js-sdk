@@ -34,7 +34,7 @@ export default function debounce(fn, wait, options) {
   let maxWaitTimer;
   let waitTimer;
 
-  return function wrapper() {
+  function wrapper() {
     count += 1;
 
     clearTimeout(waitTimer);
@@ -47,18 +47,30 @@ export default function debounce(fn, wait, options) {
     if (count >= maxCalls) {
       Reflect.apply(exec, this, []);
     }
-  };
+  }
+
+  wrapper.cancel = cancel;
+
+  return wrapper;
+
+  /**
+   * @private
+   * @returns {undefined}
+   */
+  function cancel() {
+    clearTimeout(waitTimer);
+    waitTimer = null;
+    clearTimeout(maxWaitTimer);
+    maxWaitTimer = null;
+    count = 0;
+  }
 
   /**
    * @private
    * @returns {undefined}
    */
   function exec() {
-    clearTimeout(waitTimer);
-    waitTimer = null;
-    clearTimeout(maxWaitTimer);
-    maxWaitTimer = null;
-    count = 0;
+    cancel();
 
     Reflect.apply(fn, this, []);
   }
