@@ -20,6 +20,7 @@ import {
 import {getErrorDetails} from './core/Utils';
 import type {PendingRtdRequest, RtdRequestOptions} from './core/types';
 import {
+  API_AI_ASSISTANT,
   AI_ASSISTANT_BASE_URL_TEMPLATE,
   AI_ASSISTANT_ENV_MAP,
   AI_ASSISTANT_API_URLS,
@@ -208,6 +209,8 @@ export class ApiAIAssistant {
   }
 
   private getBaseUrl(): string {
+    const discovered = this.webex.internal.services.get(API_AI_ASSISTANT);
+    if (discovered) return discovered.replace(/\/$/, '');
     const wccApiGatewayUrl = this.webex.internal.services.get(WCC_API_GATEWAY) || '';
 
     if (!wccApiGatewayUrl) {
@@ -308,7 +311,9 @@ export class ApiAIAssistant {
         )
       )
       .catch((error) => {
-        this.removeRtdRequest(options.rtdEventType, options.correlationId);
+        if (this.pendingRtdRequests.get(key) === request) {
+          this.removeRtdRequest(options.rtdEventType, options.correlationId);
+        }
         throw error;
       });
 
