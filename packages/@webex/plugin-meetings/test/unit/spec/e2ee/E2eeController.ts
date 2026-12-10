@@ -567,6 +567,13 @@ describe('plugin-meetings', () => {
           details: {},
         },
         {
+          event: 'joinFailure',
+          payload: {reason: 'startFailed', message: 'std::runtime_error: deferred join failed'},
+          state: E2eeState.Failed,
+          reason: 'startFailed',
+          details: {errorMessage: 'std::runtime_error: deferred join failed'},
+        },
+        {
           event: 'mediaEncryptionServiceFailure',
           payload: {errorCode: 78400011, message: 'not leader'},
           state: E2eeState.Failed,
@@ -575,7 +582,7 @@ describe('plugin-meetings', () => {
         },
         {event: 'evicted', payload: undefined, state: E2eeState.Evicted, reason: 'evicted', details: {}},
       ].forEach(({event, payload, state, reason, details}) => {
-        it(`tears down the session, moves to ${state} and reports a failure on ${event}`, async () => {
+        it(`tears down the session, moves to ${state} and reports a failure on ${event} (${reason})`, async () => {
           emitSession('joinSuccess', {securityCode: 'SEC-1'});
           resetEventSpies();
 
@@ -597,7 +604,7 @@ describe('plugin-meetings', () => {
           });
         });
 
-        it(`creates a fresh session when started again after ${event}`, async () => {
+        it(`creates a fresh session when started again after ${event} (${reason})`, async () => {
           const failedSession = initializeStub.firstCall.thisValue;
 
           emitSession(event, payload);
