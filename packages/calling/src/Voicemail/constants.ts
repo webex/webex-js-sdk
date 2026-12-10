@@ -27,6 +27,8 @@ export const NEW_MESSAGES = 'newMessages';
 export const OLD_MESSAGES = 'oldMessages';
 export const NEW_URGENT_MESSAGES = 'newUrgentMessages';
 export const OLD_URGENT_MESSAGES = 'oldUrgentMessages';
+export const HTTPS_PROTOCOL = 'https:';
+
 /**
  * Method names for logging
  */
