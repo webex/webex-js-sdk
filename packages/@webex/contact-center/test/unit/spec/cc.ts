@@ -1959,6 +1959,32 @@ describe('webex.cc', () => {
   });
 
   describe('stationLogin', () => {
+    it('should reject an invalid AGENT_DN dial number without logging the number', async () => {
+      const dialNumber = '+15551234567';
+
+      webex.cc.agentConfig = {
+        agentId: 'agentId',
+        loginVoiceOptions: ['AGENT_DN'],
+        dialPlan: {
+          dialPlanEntity: [
+            {name: 'four-digit', regex: '^[0-9]{4}$', prefix: '', strippedChars: ''},
+          ],
+        },
+      };
+      const stationLoginSpy = jest.spyOn(webex.cc.services.agent, 'stationLogin');
+
+      await expect(
+        webex.cc.stationLogin({teamId: 'teamId', loginOption: LoginOption.AGENT_DN, dialNumber})
+      ).rejects.toThrow('INVALID_DIAL_NUMBER');
+
+      expect(LoggerProxy.log).toHaveBeenCalledWith(
+        'Dial number validation failed | dialPlanEntryCount: 1',
+        {module: CC_FILE, method: 'stationLogin'}
+      );
+      expect(JSON.stringify((LoggerProxy as any).log.mock.calls)).not.toContain(dialNumber);
+      expect(stationLoginSpy).not.toHaveBeenCalled();
+    });
+
     it('should login successfully with LoginOption.BROWSER and webrtc enabled', async () => {
       const mockTask = {};
       const options = {
@@ -4400,6 +4426,80 @@ describe('webex.cc', () => {
   });
 
   describe('startOutdial', () => {
+    describe('metrics without phone numbers', () => {
+      const destination = '1234567890';
+      const origin = '+19403016307';
+      const types = ['behavioral', 'business', 'operational'];
+      // Representative common AQM tracking fields the real helpers return; asserting these in the
+      // full payload guards against the common-field spread being dropped from the source.
+      const commonSuccessFields = {trackingId: 'outdial-success-tracking', status: 202};
+      const commonFailureFields = {trackingId: 'outdial-failure-tracking', status: 500};
+
+      beforeEach(() => {
+        webex.cc.agentConfig = {outDialEp: 'test-entry-point'};
+        (MetricsManager.getCommonTrackingFieldForAQMResponse as jest.Mock).mockReturnValue(
+          commonSuccessFields
+        );
+        (MetricsManager.getCommonTrackingFieldForAQMResponseFailed as jest.Mock).mockReturnValue(
+          commonFailureFields
+        );
+      });
+
+      afterEach(() => {
+        (MetricsManager.getCommonTrackingFieldForAQMResponse as jest.Mock).mockImplementation(
+          () => ({})
+        );
+        (MetricsManager.getCommonTrackingFieldForAQMResponseFailed as jest.Mock).mockImplementation(
+          () => ({})
+        );
+      });
+
+      const trackedCalls = () => JSON.stringify(mockMetricsManager.trackEvent.mock.calls);
+
+      it.each([
+        {name: 'with origin', originArg: origin, hasOrigin: true},
+        {name: 'without origin', originArg: undefined, hasOrigin: false},
+      ])('should track outdial success metrics without phone numbers $name', async ({originArg, hasOrigin}) => {
+        const startOutdialMock = jest
+          .spyOn(webex.cc.services.dialer, 'startOutdial')
+          .mockResolvedValue({} as AgentContact);
+
+        await webex.cc.startOutdial(destination, originArg);
+
+        expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+          METRIC_EVENT_NAMES.TASK_OUTDIAL_SUCCESS,
+          {...commonSuccessFields, hasOrigin, mediaType: OUTDIAL_MEDIA_TYPE},
+          types
+        );
+        expect(trackedCalls()).not.toContain(destination);
+        expect(trackedCalls()).not.toContain(origin);
+        expect(startOutdialMock).toHaveBeenCalledWith({
+          data: expect.objectContaining({destination, origin: originArg}),
+        });
+      });
+
+      it('should track outdial failure metrics without phone numbers', async () => {
+        const error = {
+          details: {trackingId: '1234', data: {reason: 'Error while performing startOutdial'}},
+        };
+
+        jest.spyOn(webex.cc.services.dialer, 'startOutdial').mockRejectedValue(error);
+
+        await expect(webex.cc.startOutdial('12345', origin)).rejects.toThrow(
+          error.details.data.reason
+        );
+
+        expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+          METRIC_EVENT_NAMES.TASK_OUTDIAL_FAILED,
+          {...commonFailureFields, hasOrigin: true, mediaType: OUTDIAL_MEDIA_TYPE},
+          types
+        );
+        expect(trackedCalls()).not.toContain('12345');
+        expect(trackedCalls()).not.toContain(origin);
+        expect(getErrorDetailsSpy).toHaveBeenCalledWith(error, 'startOutdial', CC_FILE);
+      });
+    });
+
     it('should make outdial call successfully without origin.', async () => {
       // Setup outDialEp.
       webex.cc.agentConfig = {

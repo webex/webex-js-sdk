@@ -175,24 +175,21 @@ export default class AqmReqs {
             if (response?.headers) {
               response.headers.Authorization = '*';
             }
-            if (c.redactSensitiveLogs) {
-              LoggerProxy.error('Routing request timeout (sensitive details redacted)', {
-                module: AQM_REQS_FILE,
-                method: METHODS.CREATE_PROMISE,
-              });
-            } else {
-              LoggerProxy.error(
-                `Routing request timeout${keySuccess}${JSON.stringify(response)}${c.url}`,
-                {
-                  module: AQM_REQS_FILE,
-                  method: METHODS.CREATE_PROMISE,
-                }
-              );
-            }
+            const timeoutDiagnostics = {
+              statusCode: response?.statusCode,
+              trackingId: response?.headers?.trackingid || response?.headers?.TrackingID,
+            };
+
+            LoggerProxy.error('Routing request timeout (sensitive details redacted)', {
+              module: AQM_REQS_FILE,
+              method: METHODS.CREATE_PROMISE,
+              trackingId: timeoutDiagnostics.trackingId,
+              data: {statusCode: timeoutDiagnostics.statusCode},
+            });
             reject(
               new Err.Details('Service.aqm.reqs.Timeout', {
                 key: keySuccess,
-                response: response!,
+                response: timeoutDiagnostics,
               })
             );
           },

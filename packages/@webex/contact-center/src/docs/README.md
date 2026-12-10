@@ -411,6 +411,10 @@ sequenceDiagram
   CC-->>App: LogoutSuccess
 ```
 
+When an AGENT_DN login supplies a dial number that fails dial-plan validation, `stationLogin` rejects
+with `INVALID_DIAL_NUMBER` and the validation-failure log records only the dial-plan entry count; the
+caller-supplied dial number is never written to any log.
+
 Every failure branch tracks the failed metric and rethrows the `getErrorDetails` error.
 `updateAgentProfile()` runs `stationLogout()` then `stationLogin()` and returns the login response
 typed `AgentDeviceTypeUpdateSuccess`.
@@ -455,6 +459,10 @@ sequenceDiagram
   `getErrorDetails` error when `AgentOutboundFailed` arrives or the request times out. The `Task`
   object reaches the application through the task events owned by the task module, not as this
   return value.
+- The `TASK_OUTDIAL_SUCCESS` and `TASK_OUTDIAL_FAILED` metrics carry only the common AQM tracking
+  fields, `mediaType`, and a boolean `hasOrigin` indicating whether an ANI was supplied; neither the
+  destination number nor the origin ANI is placed in a metric. The request payload sent to the backend
+  is unchanged.
 
 ```typescript
 const cc = webex.cc;
@@ -665,6 +673,7 @@ Authenticated REST initiates direct data/config operations and AQM agent/task op
 ## Module-specific rules
 
 - Do: log through `LoggerProxy` with `module: CC_FILE` and a `METHODS` name, and never log a full notification payload.
+- Do: keep caller-supplied sensitive values out of logs and metrics. An AGENT_DN dial-number validation failure logs only the dial-plan entry count, not the dial number, while still rejecting with `INVALID_DIAL_NUMBER`.
 - Do: in each public operation, `timeEvent` the success and failure metrics first, then `trackEvent` exactly one of them, and rethrow the `getErrorDetails` error.
 - Do: add or remove a root export in `src/index.ts` and in the expected list of `test/unit/spec/index.ts` in the same change.
 - DO route agent recovery decisions through ContactCenter because it owns profile/config policy.

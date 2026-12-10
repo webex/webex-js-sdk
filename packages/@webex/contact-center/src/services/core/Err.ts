@@ -1,4 +1,3 @@
-import {WebexRequestPayload} from '../../types';
 import {Failure} from './GlobalTypes';
 
 /**
@@ -48,7 +47,12 @@ export type ReqError =
   | 'Service.aqm.reqs.GenericRequestError'
   | {'Service.aqm.reqs.Pending': {key: string; msg: string}}
   | {'Service.aqm.reqs.PendingEvent': {key: string}}
-  | {'Service.aqm.reqs.Timeout': {key: string; response: WebexRequestPayload}}
+  | {
+      'Service.aqm.reqs.Timeout': {
+        key: string;
+        response: {statusCode?: number; trackingId?: string};
+      };
+    }
   | {'Service.aqm.reqs.TimeoutEvent': {key: string}};
 
 export interface Ids {

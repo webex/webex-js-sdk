@@ -483,7 +483,6 @@ export class ApiAIAssistant {
           interactionId,
           eventName,
           trackingId,
-          context,
         },
         ['operational']
       );

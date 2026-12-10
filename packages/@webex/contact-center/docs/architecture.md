@@ -282,7 +282,7 @@ Cache eligibility rules are in the [Utils spec](../src/utils/docs/README.md) and
 
 | Signal  | Convention or required fields | Propagation or naming rule | Primary evidence |
 | ------- | ----------------------------- | -------------------------- | ---------------- |
-| Logs    | `LoggerProxy.log`, `info`, `warn`, `error`, `trace` with a `{module, method}` context, optional `interactionId`, `trackingId`, `data`, `error` | Formatted as `module:… - method:… - interactionId:… - trackingId:…` after the package log prefix; `redactSensitiveLogs` on an AQM request suppresses URLs and routing payloads | `src/logger-proxy.ts` |
+| Logs    | `LoggerProxy.log`, `info`, `warn`, `error`, `trace` with a `{module, method}` context, optional `interactionId`, `trackingId`, `data`, `error` | Formatted as `module:… - method:… - interactionId:… - trackingId:…` after the package log prefix; AQM timeout and routing-failure logs are always redacted regardless of `redactSensitiveLogs`, carrying no request URL, bind key, or response body (timeout logs carry only `trackingId` and `statusCode`), and `redactSensitiveLogs` is retained for compatibility only | `src/logger-proxy.ts` |
 | Metrics | `trackEvent(name, payload, ['behavioral' / 'operational' / 'business'])`; `timeEvent` adds durations | Operational and business names are submitted as `WXCC_SDK_` followed by the event name; behavioral names map through the taxonomy | `src/metrics/MetricsManager.ts` |
 | Traces  | None | Backend `trackingId` values are carried into logs and metrics | `src/metrics/MetricsManager.ts` |
 | Audit   | None | Remote services own operational records | `src/cc.ts` |
