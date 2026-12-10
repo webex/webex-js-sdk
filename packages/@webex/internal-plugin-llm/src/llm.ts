@@ -32,7 +32,7 @@ type Recovery = {
   failures: number;
   lookupRequired: boolean;
   lookupNotBefore: number;
-  suspended: boolean;
+  registrationRetry: 'available' | 'retrying404' | 'stopped';
   reconnectScheduled?: boolean;
   activeUrl?: string;
   pending?: PendingAssignment;
@@ -127,6 +127,14 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
   }
 
   /**
+   * Check whether the current registration stopped automatic retries.
+   * @returns {boolean} True after a terminal response, even if Mercury has finished reconnecting.
+   */
+  public isRegistrationRetryStopped(): boolean {
+    return this.activeRecovery?.registrationRetry === 'stopped';
+  }
+
+  /**
    * Register to the websocket
    * @param {string} llmSocketUrl
    * @param {string} datachannelToken
@@ -184,7 +192,9 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
    */
   private waitForReassignment(recovery: Recovery, signal: AbortSignal): Promise<void> {
     if (signal.aborted || this.activeRecovery !== recovery) return Promise.resolve();
-    if (recovery.suspended) return waitForRecovery(signal, 'endpoint');
+    // Keep the stopped recovery associated with this channel so a repeated meeting update
+    // with the same URLs does not start another registration.
+    if (recovery.registrationRetry === 'stopped') return waitForRecovery(signal, 'cancel');
 
     // A timed-out request can still be settling in the HTTP pipeline.
     let wait = this.lookupInFlight;
@@ -236,16 +246,21 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
       };
       recovery.pending = pending;
       recovery.lookupRequired = false;
+      recovery.registrationRetry = 'available';
 
       return pending;
     } catch (error) {
-      if (this.activeRecovery === recovery) {
-        const {retryAt, suspended} = getRegistrationFailure(error);
+      if (!signal.aborted && this.activeRecovery === recovery) {
+        const {retryAt, statusCode} = getRegistrationFailure(error);
 
         recovery.lookupNotBefore = Math.max(recovery.lookupNotBefore, retryAt);
-        recovery.suspended = suspended;
-        if (suspended) {
-          this.logger.info('llm#lookupAssignment --> Waiting for a new Data Channel endpoint');
+        if (statusCode === 404 && recovery.registrationRetry === 'available') {
+          // The next lookup reuses this URL and waits for the current cooldown. The exact
+          // additional delay for a 404 has not been agreed.
+          recovery.registrationRetry = 'retrying404';
+        } else if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
+          recovery.registrationRetry = 'stopped';
+          this.logger.info('llm#lookupAssignment --> Stopped automatic registration retries');
         }
       }
       throw error;
@@ -390,8 +405,8 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
 
   /**
    * Register and connect to the websocket.
-   * Handles deduplication: returns existing promise if connection in progress,
-   * or resolves immediately if already connected to the same URLs.
+   * Reuses an in-progress connection. For the same URLs, it resolves immediately if the
+   * channel is connected or its registration retries have stopped.
    * @param {string} locusUrl
    * @param {string} datachannelUrl
    * @param {string} datachannelToken
@@ -407,10 +422,9 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
       return this.connectingPromise;
     }
 
-    // If already connected to the exact same datachannel URL, avoid triggering
-    // a reconnect that would cause the server to replace with 4000 Replaced
+    // Reuse the current registration while connected or after its retry policy stopped it.
     if (this.datachannelUrl === datachannelUrl && this.locusUrl === locusUrl) {
-      if (this.isConnected()) {
+      if (this.isConnected() || this.isRegistrationRetryStopped()) {
         return Promise.resolve();
       }
       if (this._connectPromise) {
@@ -487,7 +501,7 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
               failures: 0,
               lookupRequired: false,
               lookupNotBefore: 0,
-              suspended: false,
+              registrationRetry: 'available',
             };
           }
           await this._connect(connectUrl, false, {preparedUrl});

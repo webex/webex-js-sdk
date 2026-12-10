@@ -246,22 +246,26 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
   }
 
   /**
-   * Intercept responses and, on 401/403 with `Data-Channel-Auth-Token` header,
-   * attempt to refresh the data channel token and retry the original request once.
+   * Refresh and retry once when a data channel token receives a 401.
+   * Legacy requests also retry a 403. The LLM recovery scheduler handles a reassignment 403.
    *
    * @param {Object} options
    * @param {Object} reason
    * @returns {Promise<HttpResponse>}
    */
   async onResponseError(options, reason) {
+    const statusCode = reason?.statusCode;
+    const canRefresh =
+      statusCode === 401 || (statusCode === 403 && options.isLlmReassignment !== true);
+
+    if (!canRefresh) {
+      return Promise.reject(reason);
+    }
+
     const token = this.getHeader(options.headers, DATA_CHANNEL_AUTH_HEADER);
     const enabled = await this._isDataChannelTokenEnabled();
 
     if (!token || !enabled) {
-      return Promise.reject(reason);
-    }
-
-    if (reason.statusCode !== 401 && reason.statusCode !== 403) {
       return Promise.reject(reason);
     }
 
@@ -292,10 +296,8 @@ export default class DataChannelAuthTokenInterceptor extends Interceptor {
   async refreshTokenAndRetryWithDelay(options, initialError?: HttpLikeError) {
     const signal = getRecoverySignal(options);
     const key = this.getRetryKey(options);
-    const registrationStatus = initialError?.statusCode;
     const preserveRegistrationError =
-      options.isLlmReassignment === true &&
-      (registrationStatus === 401 || registrationStatus === 403);
+      options.isLlmReassignment === true && initialError?.statusCode === 401;
     let resendStarted = false;
 
     try {

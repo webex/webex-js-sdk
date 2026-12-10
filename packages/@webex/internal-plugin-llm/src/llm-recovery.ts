@@ -104,16 +104,15 @@ function getRetryAfterTime(header: string): number {
 }
 
 /**
- * Read the timing and terminal status of a failed registration.
+ * Read the timing and status of a failed registration.
  * @param {unknown} reason - The error returned by the SDK request pipeline.
- * @returns {{suspended: boolean, retryAt: number}} The next allowed time or endpoint hold.
+ * @returns {object} The registration status and retry deadline.
  */
 export function getRegistrationFailure(reason: unknown) {
   const error = reason as RegistrationError | undefined;
   // Core preserves an original request 401 when the access-token refresh returns 403.
   const originalAuthStatus = error?.catalogAuthStatus ?? error?.original?.catalogAuthStatus;
   const statusCode = originalAuthStatus ?? error?.statusCode ?? error?.original?.statusCode;
-  const suspended = statusCode === 403 || statusCode === 404 || statusCode === 410;
   let retryAt = 0;
 
   if (statusCode === 429 || statusCode === 503) {
@@ -127,7 +126,7 @@ export function getRegistrationFailure(reason: unknown) {
     if (typeof value === 'string') retryAt = getRetryAfterTime(value);
   }
 
-  return {suspended, retryAt};
+  return {statusCode, retryAt};
 }
 
 /**
@@ -140,10 +139,10 @@ export function isBrowserOffline(): boolean {
 /**
  * Wait for the active recovery condition or for cancellation.
  * @param {AbortSignal} signal - The current Mercury attempt's signal.
- * @param {number|string} condition - A delay, connectivity, or an endpoint replacement.
+ * @param {number|string} condition - A delay, connectivity, or cancellation only.
  * @returns {Promise<void>} A promise that settles when the wait ends.
  */
-export function waitForRecovery(signal: AbortSignal, condition: number | 'online' | 'endpoint') {
+export function waitForRecovery(signal: AbortSignal, condition: number | 'online' | 'cancel') {
   if (signal.aborted) return Promise.resolve();
 
   return new Promise<void>((resolve) => {

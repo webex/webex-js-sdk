@@ -33,6 +33,9 @@ interface ILLMChannel {
   /** Returns true if a connection is currently in progress. */
   isConnecting: () => boolean;
 
+  /** Returns true if automatic retries for the current registration have stopped. */
+  isRegistrationRetryStopped: () => boolean;
+
   /** Get the underlying WebSocket. */
   getSocket: () => any;
 

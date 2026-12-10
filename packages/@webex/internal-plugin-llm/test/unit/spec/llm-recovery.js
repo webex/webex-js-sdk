@@ -515,8 +515,71 @@ describe('LLM recovery with inherited Mercury', () => {
     assertSocketAssignment(nextSocketUrl);
   });
 
-  [403, 404, 410].forEach((statusCode) => {
-    it(`waits for a fresh Data Channel endpoint after assignment HTTP ${statusCode}`, async () => {
+  it('retries a registration 404 once on the same URL after the applicable cooldown', async () => {
+    await connectLLM();
+    let lookupStarted;
+
+    request.onSecondCall().callsFake(async () => {
+      lookupStarted = Date.now();
+      throw Object.assign(new Error('Test registration not found'), {statusCode: 404});
+    });
+    request.onThirdCall().resolves(assignmentResponse());
+
+    await closeAndRetry(registrationNotFoundClose);
+    await clock.tickAsync(lookupStarted + cooldownMs - Date.now() - 1);
+    assert.calledTwice(request);
+    assert.calledOnce(socketOpen);
+
+    await clock.tickAsync(cooldownMs * 2);
+    assert.calledThrice(request);
+    assert.include(request.secondCall.args[0], {method: 'POST', url: datachannelUrl});
+    assert.include(request.thirdCall.args[0], {method: 'POST', url: datachannelUrl});
+    assert.calledTwice(socketOpen);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(nextSocketUrl);
+  });
+
+  it('allows one 404 retry in a later recovery after a successful reassignment', async () => {
+    await connectLLM();
+    const notFound = Object.assign(new Error('Test registration not found'), {statusCode: 404});
+
+    request.onSecondCall().rejects(notFound);
+    request.onThirdCall().resolves(assignmentResponse());
+    request.onCall(3).rejects(notFound);
+    request.onCall(4).resolves(assignmentResponse(llmSocketUrl, originalBinding));
+
+    await closeAndRetry(registrationNotFoundClose);
+    await clock.tickAsync(cooldownMs * 2);
+    assert.calledThrice(request);
+    assert.isTrue(channel.isConnected());
+
+    await closeAndRetry(registrationNotFoundClose);
+    await clock.tickAsync(cooldownMs * 2);
+
+    assert.callCount(request, 5);
+    assert.include(request.lastCall.args[0], {method: 'POST', url: datachannelUrl});
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(llmSocketUrl);
+  });
+
+  it('stops after a second registration 404 on the same URL', async () => {
+    await connectLLM();
+    const notFound = Object.assign(new Error('Test registration not found'), {statusCode: 404});
+
+    request.onSecondCall().rejects(notFound);
+    request.onThirdCall().rejects(notFound);
+
+    await closeAndRetry(registrationNotFoundClose);
+    await clock.tickAsync(cooldownMs * 3);
+
+    assert.calledThrice(request);
+    assert.include(request.thirdCall.args[0], {method: 'POST', url: datachannelUrl});
+    assert.calledOnce(socketOpen);
+    assert.isFalse(channel.isConnected());
+  });
+
+  [403, 410].forEach((statusCode) => {
+    it(`stops automatic registration retries after assignment HTTP ${statusCode}`, async () => {
       await connectLLM();
       request
         .onSecondCall()
@@ -530,6 +593,9 @@ describe('LLM recovery with inherited Mercury', () => {
       assert.calledOnce(socketOpen);
       assert.isFalse(channel.isConnected());
       assert.isTrue(channel.isConnecting());
+      channel.registerAndConnect(locusUrl, datachannelUrl);
+      await clock.tickAsync(0);
+      assert.calledTwice(request);
 
       await channel.registerAndConnect(locusUrl, freshEndpoint);
 
@@ -540,21 +606,73 @@ describe('LLM recovery with inherited Mercury', () => {
     });
   });
 
-  it('cancels an endpoint hold when the meeting is left', async () => {
+  [403, 404, 410].forEach((statusCode) => {
+    it(`keeps registration stopped after HTTP ${statusCode} on the last Mercury attempt`, async () => {
+      webex.config.llm.maxRetries = 1;
+      await connectLLM();
+      request
+        .onSecondCall()
+        .rejects(Object.assign(new Error('Test registration not found'), {statusCode: 404}));
+      request
+        .onThirdCall()
+        .rejects(Object.assign(new Error('Test terminal registration response'), {statusCode}));
+
+      await closeAndRetry(registrationNotFoundClose);
+      await clock.tickAsync(cooldownMs * 3);
+
+      assert.calledThrice(request);
+      assert.isFalse(channel.isConnecting());
+      assert.isTrue(channel.isRegistrationRetryStopped());
+
+      await channel.registerAndConnect(locusUrl, datachannelUrl);
+      assert.calledThrice(request);
+      assert.calledOnce(socketOpen);
+
+      request.onCall(3).resolves(assignmentResponse());
+      await channel.registerAndConnect(locusUrl, freshEndpoint);
+
+      assert.callCount(request, 4);
+      assert.include(request.lastCall.args[0], {method: 'POST', url: freshEndpoint});
+      assert.isTrue(channel.isConnected());
+      assert.isFalse(channel.isRegistrationRetryStopped());
+    });
+  });
+
+  [404, 410].forEach((statusCode) => {
+    it(`cancels recovery after registration HTTP ${statusCode} when the meeting is left`, async () => {
+      await connectLLM();
+      request
+        .onSecondCall()
+        .rejects(Object.assign(new Error('Test endpoint failure'), {statusCode}));
+
+      await closeAndRetry(registrationNotFoundClose);
+      assert.isTrue(channel.isConnecting());
+
+      await channel.disconnect(leaveClose);
+      await clock.tickAsync(cooldownMs * 2);
+
+      assert.isFalse(channel.isConnecting());
+      assert.calledTwice(request);
+      assert.calledOnce(socketOpen);
+    });
+  });
+
+  it('cancels the scheduled 404 retry when the Data Channel endpoint changes', async () => {
     await connectLLM();
     request
       .onSecondCall()
-      .rejects(Object.assign(new Error('Test endpoint failure'), {statusCode: 410}));
+      .rejects(Object.assign(new Error('Test registration not found'), {statusCode: 404}));
+    request.onThirdCall().resolves(assignmentResponse());
 
     await closeAndRetry(registrationNotFoundClose);
-    assert.isTrue(channel.isConnecting());
-
-    await channel.disconnect(leaveClose);
+    await channel.registerAndConnect(locusUrl, freshEndpoint);
     await clock.tickAsync(cooldownMs * 2);
 
-    assert.isFalse(channel.isConnecting());
-    assert.calledTwice(request);
-    assert.calledOnce(socketOpen);
+    assert.calledThrice(request);
+    assert.include(request.thirdCall.args[0], {method: 'POST', url: freshEndpoint});
+    assert.calledTwice(socketOpen);
+    assert.isTrue(channel.isConnected());
+    assertSocketAssignment(nextSocketUrl);
   });
 
   it('aborts an in-flight lookup on leave and ignores its late response', async () => {

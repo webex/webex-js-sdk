@@ -7060,17 +7060,18 @@ export default class Meeting extends StatelessWebexPlugin {
         url === this.llmChannel.getLocusUrl() &&
         dataChannelUrl === this.llmChannel.getDatachannelUrl();
 
-      // If already connected to same URLs, skip reconnect
-      if (this.llmChannel.isConnected() && isSameUrls && isJoined) {
+      // Repeated updates must not reopen registration after a terminal response.
+      if (
+        isSameUrls &&
+        isJoined &&
+        (this.llmChannel.isConnected() ||
+          this.llmChannel.isConnecting() ||
+          this.llmChannel.isRegistrationRetryStopped())
+      ) {
         return undefined;
       }
 
-      // If currently connecting to same URLs, wait for that to complete
-      if (this.llmChannel.isConnecting() && isSameUrls && isJoined) {
-        return undefined;
-      }
-
-      // URLs changed or not joined, disconnect existing channel
+      // Replace a channel that no longer serves the joined meeting.
       await this.cleanupLLMConneciton({preserveVoiceaChannel: true});
     }
 

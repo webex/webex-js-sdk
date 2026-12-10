@@ -294,6 +294,7 @@ describe('plugin-meetings', () => {
       disconnect: sinon.stub().resolves(),
       isConnected: sinon.stub().returns(false),
       isConnecting: sinon.stub().returns(false),
+      isRegistrationRetryStopped: sinon.stub().returns(false),
       getLocusUrl: sinon.stub().returns(undefined),
       getDatachannelUrl: sinon.stub().returns(undefined),
       getDatachannelToken: sinon.stub().returns(undefined),
@@ -380,6 +381,7 @@ describe('plugin-meetings', () => {
       disconnect: sinon.stub().resolves(),
       isConnected: sinon.stub().returns(false),
       isConnecting: sinon.stub().returns(false),
+      isRegistrationRetryStopped: sinon.stub().returns(false),
       getLocusUrl: sinon.stub().returns(undefined),
       getDatachannelUrl: sinon.stub().returns(undefined),
       getDatachannelToken: sinon.stub().returns(undefined),
@@ -16132,6 +16134,29 @@ describe('plugin-meetings', () => {
 
           assert.notCalled(webex.internal.llm.createChannel);
           assert.equal(result, undefined);
+        });
+
+        it('keeps a stopped channel on a same-URL update after Mercury has stopped connecting', async () => {
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.locusInfo = {
+            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            url: 'a url',
+            info: {datachannelUrl: 'a datachannel url'},
+          };
+          const stoppedChannel = createMockLLMChannel({
+            getLocusUrl: sinon.stub().returns('a url'),
+            getDatachannelUrl: sinon.stub().returns('a datachannel url'),
+            isRegistrationRetryStopped: sinon.stub().returns(true),
+          });
+          meeting.llmChannel = stoppedChannel;
+
+          const result = await meeting.updateLLMConnection();
+
+          assert.isUndefined(result);
+          assert.strictEqual(meeting.llmChannel, stoppedChannel);
+          assert.notCalled(stoppedChannel.disconnect);
+          assert.notCalled(stoppedChannel.registerAndConnect);
+          assert.notCalled(webex.internal.llm.createChannel);
         });
 
         it('disconnects and reconnects when locus URL changes', async () => {

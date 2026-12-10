@@ -76,11 +76,15 @@ Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
   times out, another lookup can run after the cooldown. While the browser reports that it is
   offline, the channel waits for it to come online. For Data Channel `429` or `503`, the next
   lookup also honors a valid future `Retry-After` response header, even beyond the cooldown.
-  Malformed or expired values leave the normal cooldown in effect. After auth retry, final
-  registration `403`, `404`, or `410` responses hold reassignment until Locus supplies a new
-  endpoint or the channel is torn down. If core reports a registration `401` followed by an
-  access-token refresh `403`, recovery uses the original `401`. These client rules are separate
-  from the service-side rate limit.
+  Malformed or expired values leave the normal cooldown in effect. The first registration `404`
+  allows one retry on the same registration URL when the existing scheduler permits it. The exact
+  `404` retry delay is still open, so there is no additional status-specific timer. A repeated
+  `404`, or any registration `403` or `410`, stops automatic retries for that recovery. The stop
+  state survives the end of Mercury reconnect attempts. The channel and its Meetings caller skip
+  same-URL registration until the meeting context changes or the channel is torn down. A `404`
+  or `410` does not signal that Locus will supply a new endpoint. If core reports a registration
+  `401` followed by an access-token refresh `403`, recovery uses the original `401`. These client
+  rules are separate from the service-side rate limit.
 - A reassignment response must contain a nonempty WebSocket URL string. Mercury prepares and
   authorizes the returned URL, including an unchanged assignment. Changed destinations must pass
   Mercury’s secure WebSocket and service catalog validation. If Mercury rejects a pending

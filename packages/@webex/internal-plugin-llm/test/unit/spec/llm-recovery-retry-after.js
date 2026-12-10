@@ -26,7 +26,7 @@ describe('LLM recovery Retry-After', () => {
     it(`honors a long delay expressed as ${format}`, () => {
       assert.deepEqual(
         getRegistrationFailure({statusCode: 429, headers: {'Retry-After': header}}),
-        {suspended: false, retryAt}
+        {statusCode: 429, retryAt}
       );
     });
   });
@@ -44,7 +44,7 @@ describe('LLM recovery Retry-After', () => {
     it(`ignores ${description}`, () => {
       assert.deepEqual(
         getRegistrationFailure({statusCode: 503, headers: {'Retry-After': header}}),
-        {suspended: false, retryAt: 0}
+        {statusCode: 503, retryAt: 0}
       );
     });
   });
@@ -53,7 +53,7 @@ describe('LLM recovery Retry-After', () => {
     const original = {statusCode: 503, headers: {'rEtRy-AfTeR': ['86400', '10']}};
 
     assert.deepEqual(getRegistrationFailure({original}), {
-      suspended: false,
+      statusCode: 503,
       retryAt: now + 86_400_000,
     });
   });
@@ -63,7 +63,7 @@ describe('LLM recovery Retry-After', () => {
     const reason = {statusCode: 429, headers: {'retry-after': '86400'}, original};
 
     assert.deepEqual(getRegistrationFailure(reason), {
-      suspended: false,
+      statusCode: 429,
       retryAt: now + 86_400_000,
     });
   });
