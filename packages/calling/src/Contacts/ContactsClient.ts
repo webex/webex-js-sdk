@@ -54,6 +54,8 @@ export class ContactsClient implements IContacts {
 
   private encryptionKeyUrl: string;
 
+  private encryptionKeyUrlPromise?: Promise<string>;
+
   private webex: WebexSDK;
 
   private groups: ContactGroup[] | undefined;
@@ -77,6 +79,7 @@ export class ContactsClient implements IContacts {
     this.webex = this.sdkConnector.getWebex();
 
     this.encryptionKeyUrl = '';
+    this.encryptionKeyUrlPromise = undefined;
     this.groups = undefined;
     this.contacts = undefined;
     this.defaultGroupId = '';
@@ -482,9 +485,32 @@ export class ContactsClient implements IContacts {
 
     log.info(METHOD_START_MESSAGE, loggerContext);
 
+    /* Join an active resolution first: the key is cached before the default group is created */
+    if (this.encryptionKeyUrlPromise) {
+      return this.encryptionKeyUrlPromise;
+    }
+
     if (this.encryptionKeyUrl) {
       return this.encryptionKeyUrl;
     }
+
+    const resolution = this.resolveEncryptionKeyUrl();
+
+    this.encryptionKeyUrlPromise = resolution;
+
+    try {
+      return await resolution;
+    } finally {
+      this.encryptionKeyUrlPromise = undefined;
+    }
+  }
+
+  /**
+   * Resolves the encryptionKeyUrl, creating a new key and default group when there is no data.
+   *
+   * @returns EncryptionKeyUrl as a Promise.
+   */
+  private async resolveEncryptionKeyUrl(): Promise<string> {
     // istanbul ignore else
     if (this.groups === undefined) {
       await this.getContacts();
