@@ -8,7 +8,6 @@ import {
   BINARY,
   SUCCESS_MESSAGE,
   SUCCESS_STATUS_CODE,
-  OBJECT,
   TOKEN,
   USER,
   XML_TYPE,
@@ -224,7 +223,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`XsiEndpoint is ${this.xsiEndpoint}`, loggerContext);
 
     /* istanbul ignore else */
-    if (userIdResponse && typeof userIdResponse !== OBJECT) {
+    if (userIdResponse && typeof userIdResponse === 'string') {
       if (!isHttpsXsiEndpoint(this.xsiEndpoint)) {
         log.error('XSI endpoint is not a valid https URL', loggerContext);
         await uploadLogs();
