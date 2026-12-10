@@ -44,6 +44,11 @@ import {isAllowedUrlHost} from './core/Utils';
 // Match RegistrationStatus.ACTIVE; @webex/calling does not export the enum from its public barrel.
 const ACTIVE_REGISTRATION_STATUS = 'active' as LineError['status'];
 
+type CallListeners = {
+  media: (track: MediaStreamTrack) => void;
+  disconnect: () => void;
+};
+
 /**
  * WebCallingService provides WebRTC calling functionality for Contact Center agents.
  * It handles registration, call management, and media operations for voice interactions.
@@ -107,6 +112,11 @@ export default class WebCallingService extends EventEmitter {
    * @private
    */
   private callTaskMap: Map<string, string>;
+
+  /**
+   * Per-call listener functions, kept so that off() receives the same references as on()
+   */
+  private callListeners = new WeakMap<ICall, CallListeners>();
 
   /**
    * Creates an instance of WebCallingService.
@@ -299,31 +309,64 @@ export default class WebCallingService extends EventEmitter {
   };
 
   /**
-   * Handles remote media track events from the call
-   * @param {MediaStreamTrack} track - The media track received
+   * Returns the listener functions bound to a specific call, creating them on first use.
+   * The same references are used for registration and removal.
+   * @param {ICall} call - The call the listeners belong to
    * @private
    */
-  private handleMediaEvent = (track: MediaStreamTrack): void => {
-    this.emit(CALL_EVENT_KEYS.REMOTE_MEDIA, track);
-  };
+  private getCallListeners(call: ICall): CallListeners {
+    let listeners = this.callListeners.get(call);
+    if (!listeners) {
+      listeners = {
+        media: (track: MediaStreamTrack): void => {
+          this.emit(CALL_EVENT_KEYS.REMOTE_MEDIA, track);
+        },
+        disconnect: (): void => {
+          call.end();
+          this.cleanUpSpecificCall(call);
+        },
+      };
+      this.callListeners.set(call, listeners);
+    }
+
+    return listeners;
+  }
 
   /**
-   * Handles disconnect events from the call
+   * Registers event listeners for a specific call
+   * @param {ICall} call - The call to listen to
    * @private
    */
-  private handleDisconnectEvent = (): void => {
-    this.call.end();
-    this.cleanUpCall();
-  };
-
-  /**
-   * Registers event listeners for the current call
-   * @private
-   */
-  private registerCallListeners(): void {
+  private registerCallListeners(call: ICall): void {
+    const {media, disconnect} = this.getCallListeners(call);
     // TODO: Add remaining call listeners here
-    this.call.on(CALL_EVENT_KEYS.REMOTE_MEDIA, this.handleMediaEvent);
-    this.call.on(CALL_EVENT_KEYS.DISCONNECT, this.handleDisconnectEvent);
+    call.on(CALL_EVENT_KEYS.REMOTE_MEDIA, media);
+    call.on(CALL_EVENT_KEYS.DISCONNECT, disconnect);
+  }
+
+  /**
+   * Removes the listeners previously registered for a specific call
+   * @param {ICall} call - The call to detach listeners from
+   * @private
+   */
+  private detachCallListeners(call: ICall): void {
+    const {media, disconnect} = this.getCallListeners(call);
+    call.off(CALL_EVENT_KEYS.REMOTE_MEDIA, media);
+    call.off(CALL_EVENT_KEYS.DISCONNECT, disconnect);
+    this.callListeners.delete(call);
+  }
+
+  /**
+   * Cleans up the resources of one call without touching any other call
+   * @param {ICall} call - The call to clean up
+   * @private
+   */
+  private cleanUpSpecificCall(call: ICall): void {
+    this.detachCallListeners(call);
+    this.callTaskMap.delete(call.getCallId());
+    if (this.call === call) {
+      this.call = null;
+    }
   }
 
   /**
@@ -333,15 +376,7 @@ export default class WebCallingService extends EventEmitter {
    */
   public cleanUpCall(): void {
     if (this.call) {
-      this.call.off(CALL_EVENT_KEYS.REMOTE_MEDIA, this.handleMediaEvent);
-      this.call.off(CALL_EVENT_KEYS.DISCONNECT, this.handleDisconnectEvent);
-      const callId = this.call.getCallId();
-      const taskId = this.getTaskIdForCall(callId);
-
-      if (taskId) {
-        this.callTaskMap.delete(callId);
-      }
-      this.call = null;
+      this.cleanUpSpecificCall(this.call);
     }
   }
 
@@ -492,6 +527,9 @@ export default class WebCallingService extends EventEmitter {
         this.line,
         LINE_EVENTS.INCOMING_CALL,
         (call: ICall) => {
+          if (this.call && this.call !== call) {
+            this.detachCallListeners(this.call);
+          }
           this.call = call;
           this.emit(LINE_EVENTS.INCOMING_CALL, call);
         }
@@ -590,14 +628,24 @@ export default class WebCallingService extends EventEmitter {
    * @throws {Error} If answering the call fails
    */
   public answerCall(localAudioStream: LocalMicrophoneStream, taskId: string): void {
-    if (this.call) {
+    const call = this.call;
+    if (call) {
+      const mappedTaskId = this.getTaskIdForCall(call.getCallId());
+      if (mappedTaskId && mappedTaskId !== taskId) {
+        LoggerProxy.log(`Not answering ${taskId}: the current call is mapped to a different task`, {
+          module: WEB_CALLING_SERVICE_FILE,
+          method: METHODS.ANSWER_CALL,
+        });
+
+        return;
+      }
       try {
         LoggerProxy.info(`Call answered: ${taskId}`, {
           module: WEB_CALLING_SERVICE_FILE,
           method: METHODS.ANSWER_CALL,
         });
-        this.call.answer(localAudioStream);
-        this.registerCallListeners();
+        call.answer(localAudioStream);
+        this.registerCallListeners(call);
       } catch (error) {
         LoggerProxy.error(`Failed to answer call for ${taskId}. Error: ${error}`, {
           module: WEB_CALLING_SERVICE_FILE,
@@ -657,14 +705,24 @@ export default class WebCallingService extends EventEmitter {
    * @throws {Error} If ending the call fails
    */
   public declineCall(taskId: string): void {
-    if (this.call) {
+    const call = this.call;
+    if (call) {
+      const mappedTaskId = this.getTaskIdForCall(call.getCallId());
+      if (mappedTaskId && mappedTaskId !== taskId) {
+        LoggerProxy.log(`Not ending ${taskId}: the current call is mapped to a different task`, {
+          module: WEB_CALLING_SERVICE_FILE,
+          method: METHODS.DECLINE_CALL,
+        });
+
+        return;
+      }
       try {
         LoggerProxy.info(`Call end requested: ${taskId}`, {
           module: WEB_CALLING_SERVICE_FILE,
           method: METHODS.DECLINE_CALL,
         });
-        this.call.end();
-        this.cleanUpCall();
+        call.end();
+        this.cleanUpSpecificCall(call);
       } catch (error) {
         LoggerProxy.error(`Failed to end call: ${taskId}. Error: ${error}`, {
           module: WEB_CALLING_SERVICE_FILE,
