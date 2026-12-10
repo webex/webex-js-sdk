@@ -1177,5 +1177,21 @@ describe('ContactClient Tests', () => {
       expect(res.statusCode).toBe(201);
       expect(kms.createUnboundKeys).toBeCalledTimes(2);
     });
+
+    it('fetchEncryptionKeyUrl retries when default group creation fails after key creation', async () => {
+      webex.internal.encryption.encryptText.mockRejectedValueOnce(new Error('encrypt failure'));
+
+      await expect(contactClient.createContactGroup('Top Contacts')).rejects.toThrow(
+        'encrypt failure'
+      );
+      expect(contactClient['encryptionKeyUrl']).toBe('');
+      expect(getDefaultGroupPosts()).toHaveLength(0);
+
+      const res = await contactClient.createContactGroup('Top Contacts');
+
+      expect(res.statusCode).toBe(201);
+      expect(kms.createUnboundKeys).toBeCalledTimes(2);
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+    });
   });
 });

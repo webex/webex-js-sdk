@@ -500,6 +500,11 @@ export class ContactsClient implements IContacts {
 
     try {
       return await resolution;
+    } catch (error) {
+      /* A failed resolution must not be cached: clear the key that was assigned before the
+         default group was created so a later call retries the full resolution. */
+      this.encryptionKeyUrl = '';
+      throw error;
     } finally {
       this.encryptionKeyUrlPromise = undefined;
     }
