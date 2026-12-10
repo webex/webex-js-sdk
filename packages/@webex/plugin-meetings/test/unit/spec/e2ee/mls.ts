@@ -40,7 +40,7 @@ describe('plugin-meetings', () => {
       deviceType: 'WEB',
       correlationId: 'corr-1',
       displayName: 'Alice',
-      serviceUrl: 'https://mes.webex.com/group-1',
+      serviceUrl: 'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents',
     };
 
     const buildFakeE2ee = () => {
@@ -108,7 +108,7 @@ describe('plugin-meetings', () => {
           'WEB',
           'corr-1',
           'Alice',
-          'https://mes.webex.com/group-1'
+          'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents'
         );
         assert.notCalled(fakeE2ee.setJoinTimeout);
         assert.notCalled(fakeE2ee.setCoalesceWindow);
@@ -128,7 +128,7 @@ describe('plugin-meetings', () => {
           'WEB',
           'corr-1',
           'Alice',
-          'https://mes.webex.com/group-1'
+          'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents'
         );
       });
 
@@ -775,10 +775,10 @@ describe('plugin-meetings', () => {
         const event = new Uint8Array([1, 2, 3]);
 
         session.join();
-        session.leave();
         session.handleEvent(event, 'llm');
         session.setLlmConnectedBeforeJoin(true);
         session.llmConnected();
+        session.leave();
 
         assert.calledOnce(fakeE2ee.join);
         assert.calledOnce(fakeE2ee.leave);
@@ -800,6 +800,117 @@ describe('plugin-meetings', () => {
         assert.deepEqual(session.getRoster(), [
           {deviceUrl: 'd1', displayName: 'Bob', deviceType: 'WEB', validationResult: 1},
         ]);
+      });
+    });
+
+    describe('joining before the LLM is connected', () => {
+      const urlWithoutFeature = 'https://mes.webex.com/group-1#v4';
+
+      const initializeWithUrl = (serviceUrl) => session.initialize({...config, serviceUrl});
+
+      [
+        {serviceUrl: 'https://mes.webex.com/group-1', defers: true},
+        {serviceUrl: 'not a url#v4&prejoinFeatures=regularMercuryEvents', defers: true},
+        {serviceUrl: urlWithoutFeature, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&prejoinFeatures=otherFeature`, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&regularMercuryEvents`, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&prejoinFeatures=regularMercuryEvents`, defers: false},
+        {
+          serviceUrl: `${urlWithoutFeature}&a=b&prejoinFeatures=otherFeature:regularMercuryEvents`,
+          defers: false,
+        },
+      ].forEach(({serviceUrl, defers}) => {
+        it(`${defers ? 'defers' : 'starts'} the engine join for ${serviceUrl}`, async () => {
+          await initializeWithUrl(serviceUrl);
+
+          session.join();
+
+          assert.callCount(fakeE2ee.join, defers ? 0 : 1);
+        });
+      });
+
+      it('starts a deferred join once the LLM connects, marking it connected before join', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.join();
+        assert.notCalled(fakeE2ee.join);
+
+        session.llmConnected();
+
+        assert.calledOnceWithExactly(fakeE2ee.setLlmConnectedBeforeJoin, true);
+        assert.calledOnce(fakeE2ee.join);
+        assert.callOrder(fakeE2ee.setLlmConnectedBeforeJoin, fakeE2ee.join);
+        assert.notCalled(fakeE2ee.llmConnected);
+
+        session.llmConnected();
+
+        assert.calledOnce(fakeE2ee.join);
+        assert.calledOnce(fakeE2ee.llmConnected);
+      });
+
+      it('joins immediately when the LLM was already connected before join', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.setLlmConnectedBeforeJoin(true);
+        session.join();
+
+        assert.calledOnce(fakeE2ee.join);
+      });
+
+      it('records an LLM connection that arrives before join as connected-before-join', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.llmConnected();
+
+        assert.calledOnceWithExactly(fakeE2ee.setLlmConnectedBeforeJoin, true);
+        assert.notCalled(fakeE2ee.llmConnected);
+        assert.notCalled(fakeE2ee.join);
+
+        session.join();
+
+        assert.calledOnce(fakeE2ee.join);
+      });
+
+      it('does not start a deferred join after leave', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.join();
+        session.leave();
+        session.llmConnected();
+
+        assert.notCalled(fakeE2ee.join);
+      });
+
+      it('emits joinFailure instead of throwing when the deferred join fails', async () => {
+        const errorLog = stubLogger().error;
+        const joinFailure = sinon.stub();
+
+        await initializeWithUrl(urlWithoutFeature);
+        session.on('joinFailure', joinFailure);
+        fakeE2ee.join.throws(new Error('engine join failed'));
+
+        session.join();
+        session.llmConnected();
+
+        assert.calledOnceWithExactly(joinFailure, {
+          reason: 'startFailed',
+          message: 'engine join failed',
+        });
+        assert.calledOnceWithExactly(
+          errorLog,
+          'e2ee: MLS --> llmConnected: deferred MLS join failed: Error: engine join failed'
+        );
+      });
+
+      it('throws when recording an early LLM connection fails', async () => {
+        const joinFailure = sinon.stub();
+
+        await initializeWithUrl(urlWithoutFeature);
+        session.on('joinFailure', joinFailure);
+        fakeE2ee.setLlmConnectedBeforeJoin.throws(new Error('engine rejected'));
+
+        assert.throws(() => session.llmConnected(), 'engine rejected');
+        assert.notCalled(joinFailure);
       });
     });
 
