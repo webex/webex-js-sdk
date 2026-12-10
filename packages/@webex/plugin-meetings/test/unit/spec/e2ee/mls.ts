@@ -132,25 +132,30 @@ describe('plugin-meetings', () => {
         );
       });
 
-      it('applies credentials, trust anchors, device type and custom timeouts', () => {
-        const privateKey = new Uint8Array([9]);
-        const certChain = [new Uint8Array([1]), new Uint8Array([2])];
+      it('applies every credential in order, trust anchors, device type and custom timeouts', () => {
+        const customCredential = {
+          privateKey: new Uint8Array([9]),
+          certChain: [new Uint8Array([1]), new Uint8Array([2])],
+        };
+        const webexCredential = {
+          privateKey: new Uint8Array([8]),
+          certChain: [new Uint8Array([3]), new Uint8Array([4])],
+        };
 
         session.initialize({
           ...config,
           deviceType: 'MAC',
-          credentials: {privateKey, certChain},
+          credentials: [customCredential, webexCredential],
           trustAnchors: {webexCaRoots: 'ca-roots'},
           joinTimeout: 5000,
           coalesceWindow: 100,
         });
 
         assert.calledWith(fakeE2ee.initialize, 'user-1', 'https://wdm.webex.com/device-1', 'MAC');
-
-        const [passedKey, passedChain] = fakeE2ee.addX509Credential.firstCall.args;
-
-        assert.equal(passedKey, privateKey);
-        assert.instanceOf(passedChain[0], Uint8Array);
+        assert.deepEqual(fakeE2ee.addX509Credential.args, [
+          [customCredential.privateKey, customCredential.certChain],
+          [webexCredential.privateKey, webexCredential.certChain],
+        ]);
         assert.calledOnceWithExactly(
           fakeE2ee.setTrustAnchors,
           'ca-roots',
