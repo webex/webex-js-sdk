@@ -1734,33 +1734,67 @@ describe('Registration Tests', () => {
 
     it('keepalive 404 recovery waits for the shared mutex', async () => {
       await beforeEachSetupForKeepalive();
-      webex.request.mockResolvedValueOnce(successPayload);
+
+      /* Defer the re-registration so the recovery cannot complete until it is resolved below. */
+      let resolveReRegistration: (value: unknown) => void = () => {};
+      const reRegistrationResponse = new Promise((resolve) => {
+        resolveReRegistration = resolve;
+      });
+      webex.request.mockReturnValueOnce(reRegistrationResponse);
+
       const handle404Spy = jest.spyOn(reg, 'handle404KeepaliveFailure');
       const registerSpy = jest.spyOn(reg, 'attemptRegistrationWithServers');
       lineEmitter.mockClear();
 
       const release = await reg.mutex.acquire();
 
-      reg.webWorker.onmessage({
+      /* Capture the handler promise so its pending state can be asserted against re-registration. */
+      let handlerSettled = false;
+      const handlerPromise = (reg.webWorker.onmessage({
         data: {
           type: WorkerMessageType.KEEPALIVE_FAILURE,
           err: {statusCode: 404},
           keepAliveRetryCount: 1,
         },
-      } as MessageEvent);
+      } as MessageEvent) as unknown as Promise<void>).then(() => {
+        handlerSettled = true;
+      });
       await flushPromises();
 
+      /* While another flow holds the mutex nothing of the terminal handling is applied. */
       expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
       expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
       expect(handle404Spy).not.toHaveBeenCalled();
       expect(registerSpy).not.toHaveBeenCalled();
+      expect(handlerSettled).toBe(false);
 
       release();
       await flushPromises();
+      await flushPromises();
 
-      expect(lineEmitter).toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      /* The terminal handling now holds the mutex and awaits the re-registration, so a competing
+       * acquirer cannot proceed and the handler stays pending until recovery resolves. */
+      let competingAcquired = false;
+      const competing = reg.mutex.acquire().then((competingRelease) => {
+        competingAcquired = true;
+        competingRelease();
+      });
+      await flushPromises();
+
       expect(handle404Spy).toBeCalledOnceWith(KEEPALIVE_UTIL);
       expect(registerSpy).toBeCalledOnceWith(KEEPALIVE_UTIL);
+      expect(lineEmitter).toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(handlerSettled).toBe(false);
+      expect(competingAcquired).toBe(false);
+
+      /* Only once the re-registration resolves may the handler resolve and the mutex free up. */
+      resolveReRegistration(successPayload);
+      await handlerPromise;
+      await competing;
+      await flushPromises();
+
+      expect(handlerSettled).toBe(true);
+      expect(competingAcquired).toBe(true);
       expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
     });
 
