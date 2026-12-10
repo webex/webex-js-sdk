@@ -44,7 +44,7 @@ describe('plugin-meetings', () => {
     const WASM_URL = '/assets/plugin-meetings/e2ee.wasm';
     const GROUP_URL = 'https://mes.webex.com/group-1';
     const LOCUS_URL = 'https://locus.webex.com/locus-1';
-    const CREDENTIALS = {privateKey: new Uint8Array([1]), certChain: [new ArrayBuffer(1)]};
+    const CREDENTIALS = [{privateKey: new Uint8Array([1]), certChain: [new Uint8Array([2])]}];
     const TRUST_ANCHORS = {webexCaRoots: 'ca', domainNameRoots: '', userIdentityRoots: ''};
 
     const emitSession = (event, payload?) => sessionHandlers[event]?.(payload);
