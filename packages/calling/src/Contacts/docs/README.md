@@ -239,8 +239,9 @@ differ after that:
    same result
 2. If `this.encryptionKeyUrl` is already cached, return it
 3. Otherwise start a single `resolveEncryptionKeyUrl()`, record its promise as the in-flight guard,
-   and clear that guard once it settles (on success or failure), so a failed resolution is not
-   cached and a later call retries
+   and clear that guard once it settles (on success or failure); on failure the cached key assigned
+   before the default group was created is also reset, so a failed resolution is not cached and a
+   later call retries the full resolution
 
 `resolveEncryptionKeyUrl()` performs the actual resolution:
 
@@ -613,7 +614,7 @@ response) are returned with `resolved: false`.
 | -------------- | ----- | ------------- | ------------------- | ----------------------------- |
 | `this.contacts: Contact[]` | `ContactsClient` instance | `undefined` | Replaced on get; pushed on create (only once the cache exists); spliced on delete. Full contact list (both CUSTOM and resolved CLOUD) | Instance lifetime; no clear API |
 | `this.groups: ContactGroup[]` | `ContactsClient` instance | `undefined` | Replaced on get; pushed on create (only once the cache exists); spliced on delete. All contact groups, with decrypted names | Instance lifetime |
-| `this.encryptionKeyUrl: string` | `ContactsClient` instance | Empty string | Cached only when the client creates a new KMS key (`MOD-008`); a key taken from the first group is not cached | Never cleared |
+| `this.encryptionKeyUrl: string` | `ContactsClient` instance | Empty string | Cached only when the client creates a new KMS key (`MOD-008`); a key taken from the first group is not cached | Reset to empty string when a first-use resolution fails after the key was assigned, so a later call retries; otherwise kept for the instance lifetime |
 | `this.encryptionKeyUrlPromise?: Promise<string>` | `ContactsClient` instance | `undefined` | Set while a first-use key resolution is in flight so concurrent callers share it; cleared when it settles, on success or failure (`MOD-008`) | Instance lifetime |
 | `this.defaultGroupId: string` | `ContactsClient` instance | Empty string | Cached default group ID: set when the client creates the default group with a new key or finds it by name | Cleared when the last group is deleted |
 | `contactsServiceUrl` | `ContactsClient` instance | Resolved at construction (`MOD-010`) | None | Instance lifetime |
