@@ -477,7 +477,7 @@ describe('CallQueue client', () => {
       const update = other.updateCallQueueSettings({agentACDState: ACD_STATE.AVAILABLE});
       await started;
       if (operation === 'queue name lookup') {
-        expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: false});
+        expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
       } else {
         assert.include(otherWebex.request.mock.calls[1][0].uri, '/settings/queues');
       }
@@ -839,7 +839,7 @@ describe('CallQueue client', () => {
 
       const response = await other.getCallQueueSettings();
 
-      expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: false});
+      expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
       expect(response.data.callQueue?.queues[0]).toEqual({
         id,
         name: 'TestQueue',
@@ -919,8 +919,48 @@ describe('CallQueue client', () => {
     expect(first.statusCode).toBe(200);
     expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
     expect(second.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', 'Second']);
+    expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
+    expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: true});
     expect(dss.lookup).toHaveBeenCalledTimes(3);
     other.dispose();
+  });
+
+  it('returns available queue names if a batched DSS lookup never settles', async () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const missing = deferredValue<{displayName: string}>();
+      dss.lookup.mockImplementation(({id}: {id: string}) =>
+        id === QUEUE_UUID ? Promise.resolve({displayName: 'First'}) : missing.promise
+      );
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID}]},
+      }));
+
+      const pending = other.getCallQueueSettings();
+      await clock.tickAsync(0);
+      expect(dss.lookup).toHaveBeenCalledTimes(2);
+      await clock.tickAsync(10000);
+      const first = await pending;
+      expect(first.statusCode).toBe(200);
+      expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
+
+      missing.resolve({displayName: 'Late'});
+      await clock.tickAsync(0);
+      dss.lookup.mockResolvedValue({displayName: 'Fresh'});
+      const refreshed = await other.getCallQueueSettings();
+      expect(refreshed.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+        'First',
+        'Fresh',
+      ]);
+      expect(clock.countTimers()).toBe(0);
+      other.dispose();
+    } finally {
+      clock.restore();
+    }
   });
 
   it('shares a pending DSS registration across concurrent clients', async () => {

@@ -54,6 +54,7 @@ import {
 // Mercury listeners multiple times when queue settings are requested concurrently.
 const dssRegistrations = new WeakMap<NonNullable<WebexSDK['internal']['dss']>, Promise<void>>();
 const DSS_REGISTRATION_TIMEOUT_MS = 6000;
+const DSS_LOOKUP_TIMEOUT_MS = 10000;
 
 function registerDss(dss: NonNullable<WebexSDK['internal']['dss']>): Promise<void> {
   if (dss.registered) return Promise.resolve();
@@ -665,18 +666,34 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
         return applyQueueNames(status, this.queueNames);
       }
       if (epoch !== this.lifecycleEpoch) return status;
-      await Promise.all(
-        missingIds.map(async (id) => {
-          try {
-            const identity = await dss.lookup({id, shouldBatch: false});
-            if (epoch === this.lifecycleEpoch && identity?.displayName?.trim()) {
-              this.queueNames.set(id, identity.displayName);
-            }
-          } catch {
-            log.error('Failed to resolve a call queue name through DSS', loggerContext);
-          }
-        })
-      );
+      let timedOut = false;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timedOutLookup = new Promise<void>((resolve) => {
+        timeout = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, DSS_LOOKUP_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([
+          Promise.all(
+            missingIds.map(async (id) => {
+              try {
+                const identity = await dss.lookup({id, shouldBatch: true});
+                if (!timedOut && epoch === this.lifecycleEpoch && identity?.displayName?.trim()) {
+                  this.queueNames.set(id, identity.displayName);
+                }
+              } catch {
+                log.error('Failed to resolve a call queue name through DSS', loggerContext);
+              }
+            })
+          ),
+          timedOutLookup,
+        ]);
+        if (timedOut) log.warn('Timed out waiting for DSS call queue names', loggerContext);
+      } finally {
+        clearTimeout(timeout);
+      }
     } catch {
       log.error('Failed to register DSS for call queue names', loggerContext);
     }
