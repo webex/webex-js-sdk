@@ -216,7 +216,7 @@ from `src/common/types.ts`. The constructor also calls the shared logger's `setL
 | `MOD-005` | Deletes a contact group by groupId and removes it from the local cache; when no group remains, the cached default group ID is cleared. | Evicting a deleted group locally keeps cached group membership aligned with the contacts service. | `src/Contacts/ContactsClient.ts` | `src/Contacts/ContactsClient.test.ts` "successful deletion of contact group", "delete a contact group - service unavailable" | The cached key URL is not cleared. | Present |
 | `MOD-006` | Transparently encrypts and decrypts contact fields: `displayName`, `firstName`, `lastName`, `emails`, `phoneNumbers`, `sipAddresses`, `addressInfo`, `avatarURL`, `companyName`, `title`, with the contact's own `encryptionKeyUrl`; absent fields are skipped. | Field-level encryption prevents names, addresses, organization data, and contact routes from being stored as plaintext by the contacts service. | `src/Contacts/ContactsClient.ts`, `src/Contacts/constants.ts` | `src/Contacts/ContactsClient.test.ts` fetch success cases (decrypt) and create cases (encrypt) | Encryption rewrites the caller's detail objects in place (Pitfalls and constraints). | Present |
 | `MOD-007` | Resolves CLOUD contacts via SCIM to fetch display names, phone numbers, SIP addresses, department, manager, and avatar information. Processes in batches of 50; an ID missing from the SCIM response yields the stored record with `resolved: false`, and a failed batch is logged and its contacts omitted. | Batching SCIM resolution limits request size while enriching cloud contacts with directory-authoritative profile data. | `src/Contacts/ContactsClient.ts`, `src/common/Utils.ts` | `src/Contacts/ContactsClient.test.ts` resolveContacts cases and "logs error for chunk when scimQuery API call fails in the loop for getContacts" | none | Present |
-| `MOD-008` | Automatically creates a default "Other contacts" group when no groups exist, and finds it by name otherwise. | An automatic default group gives ungrouped contacts a valid service container and avoids special-case handling by consumers. | `src/Contacts/ContactsClient.ts`, `src/Contacts/constants.ts` | `src/Contacts/ContactsClient.test.ts` "create a contact without a group and encryptionKey" | none | Present |
+| `MOD-008` | Automatically creates a default "Other contacts" group when no groups exist, and finds it by name otherwise. Concurrent first-use key resolution (`createContactGroup`/`createContact` without an `encryptionKeyUrl`) shares a single in-flight promise, so exactly one KMS key and one default group are created and every caller receives the same key URL; a failed resolution is not cached and a later call retries. | An automatic default group gives ungrouped contacts a valid service container and avoids special-case handling by consumers, while serialized resolution prevents duplicate keys and default groups under concurrent first use. | `src/Contacts/ContactsClient.ts`, `src/Contacts/constants.ts` | `src/Contacts/ContactsClient.test.ts` "create a contact without a group and encryptionKey" and the concurrent first-use cases | none | Present |
 | `MOD-009` | Every public method except `getSDKConnector` resolves rather than rejects on a service or KMS failure inside its try block: it logs, maps the error through `serviceErrorCodeHandler` (400, 401, 403, 404, 408, 500, 501, 503, otherwise the status or 422), uploads logs, and resolves that `{statusCode, data: {error}, message: 'FAILURE'}`. | Standardized error response formatting lets callers branch on `statusCode` alone. | `src/Contacts/ContactsClient.ts`, `src/common/Utils.ts` | `src/Contacts/ContactsClient.test.ts` error-code table for getContacts; service-unavailable cases for each mutation | `createContactGroup` key resolution and name encryption run before its try block and reject instead; log upload needs an existing MetricManager (Caller-visible failure modes). | Present |
 | `MOD-010` | The constructor binds the shared SDK through SDKConnector when none is bound, reads the contacts service URL from `_serviceUrls.contactsService` or the active-services fallback, and initializes empty caches. | The `contactsServiceUrl` is resolved automatically so callers pass only the SDK and a log level. | `src/Contacts/ContactsClient.ts` | `src/Contacts/ContactsClient.test.ts` client creation case | The fallback branch is not tested. | Present |
 
@@ -233,12 +233,20 @@ differ after that:
 - **CLOUD**: Encrypted and posted, then additionally resolved via SCIM to populate display details
   (`displayName`, `phoneNumbers`, `sipAddresses`, etc.).
 
-`fetchEncryptionKeyUrl()` follows this logic:
+`fetchEncryptionKeyUrl()` serializes concurrent first-use resolution:
 
-1. If `this.encryptionKeyUrl` is already cached, return it
-2. If `this.groups` is undefined, await `getContacts()` to populate
-3. If groups exist, use `groups[0].encryptionKeyUrl` (returned, not cached)
-4. If no groups exist:
+1. If a resolution is already in flight, return that shared promise so concurrent callers await the
+   same result
+2. If `this.encryptionKeyUrl` is already cached, return it
+3. Otherwise start a single `resolveEncryptionKeyUrl()`, record its promise as the in-flight guard,
+   and clear that guard once it settles (on success or failure), so a failed resolution is not
+   cached and a later call retries
+
+`resolveEncryptionKeyUrl()` performs the actual resolution:
+
+1. If `this.groups` is undefined, await `getContacts()` to populate
+2. If groups exist, use `groups[0].encryptionKeyUrl` (returned, not cached)
+3. If no groups exist:
    - Create unbound KMS key via `this.webex.internal.encryption.kms.createUnboundKeys({count: 1})`
    - Create KMS resource via `this.webex.internal.encryption.kms.createResource({keyUris: [uri]})`
      (not awaited)
@@ -606,6 +614,7 @@ response) are returned with `resolved: false`.
 | `this.contacts: Contact[]` | `ContactsClient` instance | `undefined` | Replaced on get; pushed on create (only once the cache exists); spliced on delete. Full contact list (both CUSTOM and resolved CLOUD) | Instance lifetime; no clear API |
 | `this.groups: ContactGroup[]` | `ContactsClient` instance | `undefined` | Replaced on get; pushed on create (only once the cache exists); spliced on delete. All contact groups, with decrypted names | Instance lifetime |
 | `this.encryptionKeyUrl: string` | `ContactsClient` instance | Empty string | Cached only when the client creates a new KMS key (`MOD-008`); a key taken from the first group is not cached | Never cleared |
+| `this.encryptionKeyUrlPromise?: Promise<string>` | `ContactsClient` instance | `undefined` | Set while a first-use key resolution is in flight so concurrent callers share it; cleared when it settles, on success or failure (`MOD-008`) | Instance lifetime |
 | `this.defaultGroupId: string` | `ContactsClient` instance | Empty string | Cached default group ID: set when the client creates the default group with a new key or finds it by name | Cleared when the last group is deleted |
 | `contactsServiceUrl` | `ContactsClient` instance | Resolved at construction (`MOD-010`) | None | Instance lifetime |
 
@@ -649,8 +658,10 @@ The encrypted field set is the `encryptedFields` enum:
   batches run one after another, while field encryption and decryption run in parallel.
 - Idempotency and retry: none; local map mutations occur after successful service operations so
   rejected requests do not leave optimistic stale state.
-- Shared-state protection: none. Two concurrent first calls on an empty account can each create a
-  KMS key and an "Other contacts" group, because nothing serializes key or default-group creation.
+- Shared-state protection: `fetchEncryptionKeyUrl` holds a single in-flight resolution promise, so
+  concurrent first calls on an empty account share one resolution and create exactly one KMS key and
+  one "Other contacts" default group, with every caller receiving the same key URL. The guard is
+  cleared once the resolution settles, so a failed resolution is not cached and a later call retries.
 - Blocking restrictions: none; no method blocks the event loop. Evidence:
   `src/Contacts/ContactsClient.ts`.
 
@@ -736,7 +747,7 @@ behavior; the module has no retry or cleanup paths. Package journeys in
 | `MOD-005` | `src/Contacts/ContactsClient.test.ts` | Default group ID reset not asserted |
 | `MOD-006`, `INV-002` | `src/Contacts/ContactsClient.test.ts` | Address sub-field encryption not asserted |
 | `MOD-007`, `INV-003` | `src/Contacts/ContactsClient.test.ts` | More than 50 CLOUD contacts not tested |
-| `MOD-008` | `src/Contacts/ContactsClient.test.ts` | Concurrent first use not tested |
+| `MOD-008` | `src/Contacts/ContactsClient.test.ts` | none |
 | `MOD-009` | `src/Contacts/ContactsClient.test.ts` | Log upload on failure not asserted |
 | `MOD-010` | `src/Contacts/ContactsClient.test.ts` | Active-services fallback not tested |
 | `INV-005` | `src/Contacts/ContactsClient.test.ts` | Log content not asserted |
