@@ -490,7 +490,7 @@ export async function handleRegistrationErrors(
       const caller = loggerContext.method || 'handleErrors';
 
       if (retry429Cb && err.headers) {
-        const retryAfter = Number(err.headers['retry-after']);
+        const retryAfter = Number(err.headers['retry-after'] ?? err.headers['Retry-After']);
         await retry429Cb(retryAfter, caller);
       }
       shouldDisconnect = false;
@@ -779,8 +779,12 @@ export async function handleCallErrors(
       /* Handle retry-after cases */
 
       // Common for keepalive and normal scenarios
-      if (err.headers && 'retry-after' in err.headers && retryCb) {
-        const retryInterval = Number(err.headers['retry-after'] as unknown);
+      if (
+        err.headers &&
+        ('retry-after' in err.headers || 'Retry-After' in err.headers) &&
+        retryCb
+      ) {
+        const retryInterval = Number(err.headers['retry-after'] ?? err.headers['Retry-After']);
 
         log.warn(`Retry Interval received: ${retryInterval}`, loggerContext);
         retryCb(retryInterval);
@@ -894,8 +898,8 @@ export async function handleCallErrors(
 
       if (isKeepalive && retryCb) {
         const retryInterval =
-          err.headers && 'retry-after' in err.headers
-            ? Number(err.headers['retry-after'] as unknown)
+          err.headers && ('retry-after' in err.headers || 'Retry-After' in err.headers)
+            ? Number(err.headers['retry-after'] ?? err.headers['Retry-After'])
             : DEFAULT_KEEPALIVE_INTERVAL;
 
         retryCb(retryInterval);
@@ -1370,7 +1374,9 @@ export async function getXsiActionEndpoint(
 
       case CALLING_BACKEND.BWRKS: {
         const bwTokenResponse = <WebexRequestPayload>await webex.request({
-          uri: `${webex.internal.services._serviceUrls.wdm}/${DEVICES}`,
+          uri: `${
+            webex.internal.services._serviceUrls?.wdm || webex.internal.services.get('wdm')
+          }/${DEVICES}`,
           method: HTTP_METHODS.GET,
         });
 
@@ -1421,7 +1427,10 @@ export async function getXsiActionEndpoint(
 export function getVgActionEndpoint(webex: WebexSDK, callingBackend: CALLING_BACKEND) {
   try {
     if (callingBackend && callingBackend === CALLING_BACKEND.UCM) {
-      return webex.internal.services._serviceUrls['ucmgmt-gateway'];
+      return (
+        webex.internal.services._serviceUrls?.['ucmgmt-gateway'] ||
+        webex.internal.services.get('ucmgmt-gateway')
+      );
     }
     throw new Error('Calling backend is not identified, exiting....');
   } catch (err: unknown) {
@@ -1631,6 +1640,22 @@ export function escapeScimFilterValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+const SANITIZE_LOG_VALUE_MAX_LEN = 100;
+
+/**
+ * Sanitizes a network-controlled string value for safe inclusion in log messages and error
+ * payloads. Strips ASCII control characters (which could forge log lines) and truncates to a
+ * fixed maximum length (which prevents unbounded leakage of network data).
+ *
+ * @param value - The raw string value from an untrusted/network source.
+ * @param maxLen - Maximum allowed length after stripping (default 100).
+ * @returns The sanitized, length-bounded string.
+ */
+export function sanitizeLogValue(value: string, maxLen = SANITIZE_LOG_VALUE_MAX_LEN): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\x00-\x1f]/g, '').slice(0, maxLen);
+}
+
 /**
  * Resolve the contact information.
  *
@@ -1654,7 +1679,7 @@ export async function resolveContact(
 }
 
 /**
- * Store encrypted voicemailList in SessionStorage.
+ * Store base64-encoded voicemailList in SessionStorage.
  *
  * @param context - Context for storage.
  * @param voiceMessageList - List of voicemessage.
@@ -1666,7 +1691,7 @@ export function storeVoicemailList(context: string, voiceMessageList: MessageInf
 }
 
 /**
- * Fetch decrypted voicemailList from SessionStorage.
+ * Fetch base64-decoded voicemailList from SessionStorage.
  *
  * @param context - Context for the storage.
  * @param offset - Number of voicemail records to skip.

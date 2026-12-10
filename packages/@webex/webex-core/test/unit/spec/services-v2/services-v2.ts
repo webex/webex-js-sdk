@@ -6,6 +6,7 @@ import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import sinon from 'sinon';
 import {ServicesV2} from '@webex/webex-core';
+import grantErrors from '@webex/webex-core/dist/lib/credentials/grant-errors';
 import {NewMetrics} from '@webex/internal-plugin-metrics';
 import {formattedServiceHostmapV2, serviceHostmapV2} from '../../../fixtures/host-catalog-v2';
 import fedRampServices from '../../../../src/lib/services-v2/service-fed-ramp';
@@ -39,7 +40,7 @@ describe('webex-core', () => {
         'https://u2c.gov.ciscospark.com/u2c/api/v1',
         'https://u2c.svc.webexgov.us/u2c/api/v1',
         'https://u2c.example.com/u2c/api/v1',
-        'https://u2c.wbx2.com/u2c/api/v1',
+        'https://u2c.svc.webex.com/u2c/api/v1',
       ])('preserves the existing FedRAMP U2C discovery URL %s', (u2c) => {
         const discovery = {
           hydra: 'https://hydra.example.com/v1',
@@ -83,7 +84,7 @@ describe('webex-core', () => {
       it('leaves commercial discovery configuration unchanged', () => {
         const discovery = {
           hydra: 'https://api.ciscospark.com/v1',
-          u2c: 'https://u2c.wbx2.com/u2c/api/v1',
+          u2c: 'https://u2c.svc.webex.com/u2c/api/v1',
           sqdiscovery: 'https://ds.ciscospark.com/v1/region',
         };
         webex.config = {
@@ -125,6 +126,39 @@ describe('webex-core', () => {
           otherWebex.config.services.discovery
         );
         assert.deepEqual(fedRampServices, defaults);
+      });
+    });
+
+    describe('#get override precedence', () => {
+      const name = 'conversation';
+      const override = 'https://override.example.com/conversation/api/v1';
+
+      beforeEach(() => {
+        webex.config.services = {discovery: {}, allowedDomains: [], override: {[name]: override}};
+        services.initConfig();
+        const hostMap = services._formatReceivedHostmap(serviceHostmapV2);
+        catalog.updateServiceGroups('postauth', hostMap.services, hostMap.timestamp);
+      });
+
+      it.each([undefined, true, false])(
+        'prefers the configured service override with unscoped group %p',
+        (group) => {
+          assert.strictEqual(services.get(name, group), override);
+        }
+      );
+
+      it('preserves explicit catalog-group selection', () => {
+        const clusterId = serviceHostmapV2.activeServices[name];
+
+        assert.strictEqual(services.get(name, 'override'), override);
+        assert.strictEqual(services.get(name, 'postauth'), catalog.get(clusterId, 'postauth'));
+        assert.isUndefined(services.get(name, 'signin'));
+      });
+
+      it('still resolves an explicit cluster ID', () => {
+        const clusterId = serviceHostmapV2.activeServices[name];
+
+        assert.strictEqual(services.get(clusterId), catalog.get(clusterId, 'postauth'));
       });
     });
 
@@ -702,6 +736,232 @@ describe('webex-core', () => {
 
         sinon.assert.calledWith(services.collectPreauthCatalog, {orgId: 'orgId'});
         sinon.assert.calledWith(services.logger.warn, 'services: cannot retrieve postauth catalog');
+        assert.isNull(services._getCatalogAuthFailure());
+      });
+
+      it.each([
+        {statusField: 'statusCode', status: 401, reason: 'invalid_access_token'},
+        {statusField: 'status', status: 403, reason: 'access_denied'},
+      ])(
+        'keeps a stored $reason when a second init times out during the postauth fetch',
+        async ({statusField, status, reason}) => {
+          let rejectFetch: (error: Error) => void = () => undefined;
+          const fetchPromise = new Promise((resolve, reject) => {
+            rejectFetch = reject;
+          });
+          const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+
+          services.webex.credentials = {
+            getOrgId: sinon.stub().returns('orgId'),
+            canAuthorize: true,
+            supertoken: {access_token: 'token'},
+          };
+          services.collectPreauthCatalog = sinon.stub().resolves();
+          sinon.stub(services, '_fetchNewServiceHostmap').returns(fetchPromise);
+
+          try {
+            const firstInit = services.initServiceCatalogs();
+
+            await waitForAsync();
+            assert.isTrue(catalog.status.postauth.collecting);
+
+            const secondInit = services.initServiceCatalogs();
+
+            await waitForAsync();
+            assert.calledOnce(services._fetchNewServiceHostmap);
+
+            const error = Object.assign(new Error('catalog failed'), {[statusField]: status});
+
+            rejectFetch(error);
+            await firstInit;
+
+            assert.deepEqual(services._getCatalogAuthFailure(), {status, reason});
+
+            clock.tick(60 * 1000);
+            await secondInit;
+
+            assert.deepEqual(services._getCatalogAuthFailure(), {status, reason});
+          } finally {
+            clock.restore();
+          }
+        }
+      );
+    });
+
+    describe('#updateServices catalog auth failure', () => {
+      const emptyHostmap = {
+        services: [],
+        timestamp: '1',
+      };
+
+      const recordAuthFailure = (status: number) => {
+        services._recordCatalogAuthFailure(
+          Object.assign(new Error('catalog failed'), {statusCode: status})
+        );
+      };
+
+      const rejectMissingService = async (expected: {
+        message: string;
+        reason?: string;
+        statusCode?: number;
+      }) => {
+        services.webex.config.services = {
+          servicesNotNeedValidation: [],
+        };
+        services.webex.internal.metrics = {
+          submitClientMetrics: sinon.stub(),
+        };
+        catalog.isReady = true;
+
+        try {
+          await services.waitForService({name: 'wcc-api-gateway'});
+          assert.fail('expected waitForService to reject');
+        } catch (error) {
+          assert.equal(error.message, expected.message);
+          if (expected.reason) {
+            assert.equal(error.reason, expected.reason);
+            assert.equal(error.statusCode, expected.statusCode);
+          } else {
+            assert.isUndefined(error.reason);
+          }
+        }
+      };
+
+      it.each([
+        {status: 401, reason: 'invalid_access_token'},
+        {status: 403, reason: 'access_denied'},
+      ])(
+        'stores $reason when a postauth catalog update fails with $status and surfaces it for a missing service',
+        async ({status, reason}) => {
+          const error = Object.assign(new Error('catalog failed'), {statusCode: status});
+
+          sinon.stub(services, '_fetchNewServiceHostmap').rejects(error);
+
+          try {
+            await services.updateServices();
+            assert.fail('expected updateServices to reject');
+          } catch (rejected) {
+            assert.equal(rejected, error);
+          }
+
+          assert.deepEqual(services._getCatalogAuthFailure(), {status, reason});
+          await rejectMissingService({message: reason, reason, statusCode: status});
+        }
+      );
+
+      it('stores invalid_access_token when a refresh 403 replaced a catalog 401', async () => {
+        const error = Object.assign(new Error('forbidden'), {
+          statusCode: 403,
+          catalogAuthStatus: 401,
+        });
+
+        sinon.stub(services, '_fetchNewServiceHostmap').rejects(error);
+
+        try {
+          await services.updateServices();
+          assert.fail('expected updateServices to reject');
+        } catch (rejected) {
+          assert.equal(rejected, error);
+          assert.equal(rejected.statusCode, 403);
+        }
+
+        assert.deepEqual(services._getCatalogAuthFailure(), {
+          status: 401,
+          reason: 'invalid_access_token',
+        });
+      });
+
+      it('stores invalid_access_token when a postauth update fails with InvalidGrantError', async () => {
+        const error = new grantErrors.InvalidGrantError({
+          body: {
+            error: 'invalid_grant',
+            error_description: 'The refresh token is invalid',
+          },
+        });
+
+        sinon.stub(services, '_fetchNewServiceHostmap').rejects(error);
+
+        try {
+          await services.updateServices();
+          assert.fail('expected updateServices to reject');
+        } catch (rejected) {
+          assert.equal(rejected, error);
+        }
+
+        assert.deepEqual(services._getCatalogAuthFailure(), {
+          status: 401,
+          reason: 'invalid_access_token',
+        });
+      });
+
+      it('stores invalid_access_token when a postauth update fails after the auth replay limit', async () => {
+        const error = new Error('Failed after 1 replay attempts');
+
+        sinon.stub(services, '_fetchNewServiceHostmap').rejects(error);
+
+        try {
+          await services.updateServices();
+          assert.fail('expected updateServices to reject');
+        } catch (rejected) {
+          assert.equal(rejected, error);
+        }
+
+        assert.deepEqual(services._getCatalogAuthFailure(), {
+          status: 401,
+          reason: 'invalid_access_token',
+        });
+      });
+
+      it('clears a stored auth failure when a postauth update fails with a statusless error', async () => {
+        const error = new Error('catalog failed');
+
+        recordAuthFailure(401);
+        sinon.stub(services, '_fetchNewServiceHostmap').rejects(error);
+
+        try {
+          await services.updateServices();
+          assert.fail('expected updateServices to reject');
+        } catch (rejected) {
+          assert.equal(rejected, error);
+        }
+
+        assert.isNull(services._getCatalogAuthFailure());
+        await rejectMissingService({
+          message: "services: service 'wcc-api-gateway' was not found in any of the catalogs",
+        });
+      });
+
+      it.each([
+        {status: 401, reason: 'invalid_access_token'},
+        {status: 403, reason: 'access_denied'},
+      ])(
+        'clears a stored $reason after a successful postauth update and reports a missing service as unknown',
+        async ({status}) => {
+          recordAuthFailure(status);
+          sinon.stub(services, '_fetchNewServiceHostmap').resolves(emptyHostmap);
+
+          await services.updateServices();
+
+          assert.isNull(services._getCatalogAuthFailure());
+          await rejectMissingService({
+            message: "services: service 'wcc-api-gateway' was not found in any of the catalogs",
+          });
+        }
+      );
+
+      it.each([
+        {label: 'preauth', args: {from: 'limited', query: {orgId: 'urn:EXAMPLE:org'}}},
+        {label: 'signin', args: {from: 'signin', query: {email: 'user@example.com'}}},
+      ])('leaves a postauth auth failure in place after a successful $label update', async ({args}) => {
+        recordAuthFailure(401);
+        sinon.stub(services, '_fetchNewServiceHostmap').resolves(emptyHostmap);
+
+        await services.updateServices(args);
+
+        assert.deepEqual(services._getCatalogAuthFailure(), {
+          status: 401,
+          reason: 'invalid_access_token',
+        });
       });
     });
 
@@ -801,12 +1061,12 @@ describe('webex-core', () => {
       beforeEach(() => {
         serviceHostmap = serviceHostmapV2;
         formattedHM = services._formatReceivedHostmap(serviceHostmap);
+        catalog.updateServiceGroups('postauth', formattedHM.services, formattedHM.timestamp);
 
         services.initServiceCatalogs = sinon.stub().returns(Promise.resolve());
         services.webex.credentials = {
           getOrgId: sinon.stub().returns('')
         };
-        catalog.status = {};
       });
 
       it('switches properly when id exists', async () => {
@@ -825,6 +1085,37 @@ describe('webex-core', () => {
         });
 
         assert.equal(services._activeServices.conversation, 'urn:TEAM:me-central-1_d:conversation');
+      });
+
+      [
+        {names: ['whiteboardWebappUrl'], remove: false, refresh: true},
+        {names: ['whiteboardWebappUrl', 'board'], remove: false, refresh: false},
+        {names: ['board'], remove: true, refresh: true},
+      ].forEach(({names, remove, refresh}) => {
+        it(`validates the current named destination for ${names.join(', ')}${
+          remove ? ' after removal' : ''
+        }`, async () => {
+          const clusterId = 'urn:TEAM:remote:board';
+          services.updateCatalog('postauth', {
+            services: names.map((serviceName) => ({
+              id: clusterId,
+              serviceName,
+              serviceUrls: [{baseUrl: `https://board.example.com/${serviceName}`, priority: 1}],
+            })),
+          });
+          if (remove) catalog.updateServiceGroups('postauth', []);
+          const previous = {...services._activeServices};
+
+          await services.switchActiveClusterIds({board: clusterId});
+
+          if (refresh) {
+            assert.calledOnceWithExactly(services.initServiceCatalogs, true);
+            assert.deepEqual(services._activeServices, previous);
+          } else {
+            assert.notCalled(services.initServiceCatalogs);
+            assert.equal(services._activeServices.board, clusterId);
+          }
+        });
       });
 
       it('makes request to fetch when id does not exist', async () => {
@@ -920,6 +1211,18 @@ describe('webex-core', () => {
           qs: {format: 'U2CV2', useCatalogOverride: true},
           headers: {},
         });
+      });
+
+      it('busts the HTTP cache on a forced refresh without sending timestamp', async () => {
+        sinon.stub(services, '_formatReceivedHostmap').resolves('map response');
+        sinon.stub(services, 'request').resolves({});
+
+        await services._fetchNewServiceHostmap({from: 'limited', forceRefresh: true});
+
+        const {qs} = services.request.firstCall.args[0];
+
+        assert.notProperty(qs, 'timestamp');
+        assert.isNumber(qs._);
       });
 
       it('checks service request rejects', async () => {
@@ -1067,7 +1370,7 @@ describe('webex-core', () => {
 
       it('has hostCatalog updated', () => {
         services._services = [
-          {id: 'urn:TEAM:us-east-2_a:conversation'},
+          {id: 'urn:TEAM:us-east-2_a:conversation', serviceName: 'conversation'},
           {id: 'test-left-over-services'},
         ];
         services._formatReceivedHostmap(serviceHostmap);
@@ -1383,7 +1686,7 @@ describe('webex-core', () => {
           environment: 'integration',
           services: {
             discovery: {
-              u2c: 'https://u2c.wbx2.com/u2c/api/v1',
+              u2c: 'https://u2c.svc.webex.com/u2c/api/v1',
             },
           },
         };
@@ -1419,7 +1722,7 @@ describe('webex-core', () => {
         services.webex.config = {
           services: {
             discovery: {
-              u2c: 'https://u2c.wbx2.com/u2c/api/v1',
+              u2c: 'https://u2c.svc.webex.com/u2c/api/v1',
             },
           },
         };
@@ -1483,8 +1786,9 @@ describe('webex-core', () => {
         // default current env
         services.webex.config = services.webex.config || {};
         services.webex.config.services = services.webex.config.services || {discovery: {}};
+        services.webex.config.services.servicesNotNeedValidation = [];
         services.webex.config.services.discovery.u2c =
-          services.webex.config.services.discovery.u2c || 'https://u2c.wbx2.com/u2c/api/v1';
+          services.webex.config.services.discovery.u2c || 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp =
           typeof services.webex.config.fedramp === 'boolean'
             ? services.webex.config.fedramp
@@ -1504,9 +1808,56 @@ describe('webex-core', () => {
         }
       });
 
+      [false, true].forEach((wrapped) => {
+        it(`restores service lookups and host metadata from a ${
+          wrapped ? 'wrapped' : 'legacy'
+        } cached hostmap`, async () => {
+          const hostMap = JSON.parse(JSON.stringify(serviceHostmapV2));
+          const clusterId = hostMap.activeServices.conversation;
+          const service = hostMap.services.find(({id}) => id === clusterId);
+          const expectedUrl = service.serviceUrls[0].baseUrl;
+          window.localStorage.setItem(
+            CATALOG_CACHE_KEY_V2,
+            JSON.stringify({
+              cachedAt: Date.now(),
+              postauth: wrapped ? {hostMap} : hostMap,
+            })
+          );
+
+          assert.isTrue(await services._loadCatalogFromCache());
+          catalog.isReady = true;
+
+          assert.strictEqual(services.get('conversation'), expectedUrl);
+          assert.strictEqual(await services.waitForService({name: 'conversation'}), expectedUrl);
+          assert.deepEqual(services._activeServices, hostMap.activeServices);
+          assert.deepEqual(services._services, hostMap.services);
+          assert.isTrue(services.isValidHost(new URL(expectedUrl).host));
+        });
+      });
+
+      it('does not restore service mappings from a rejected preauth selection', async () => {
+        const hostMap = JSON.parse(JSON.stringify(serviceHostmapV2));
+        window.localStorage.setItem(
+          CATALOG_CACHE_KEY_V2,
+          JSON.stringify({
+            cachedAt: Date.now(),
+            preauth: {
+              hostMap,
+              meta: {selectionType: 'mode', selectionValue: 'DEFAULT_BY_PROXIMITY'},
+            },
+          })
+        );
+
+        await services._loadCatalogFromCache();
+
+        assert.deepEqual(services._activeServices, {});
+        assert.deepEqual(services._services, []);
+        assert.isUndefined(services.get('conversation'));
+      });
+
       it('stores selection metadata and env on cache write for preauth', async () => {
         // Arrange env
-        services.webex.config.services.discovery.u2c = 'https://u2c.wbx2.com/u2c/api/v1';
+        services.webex.config.services.discovery.u2c = 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp = false;
 
         // Act
@@ -1522,7 +1873,7 @@ describe('webex-core', () => {
         const parsed = JSON.parse(raw as string);
         assert.deepEqual(parsed.env, {
           fedramp: false,
-          u2cDiscoveryUrl: 'https://u2c.wbx2.com/u2c/api/v1',
+          u2cDiscoveryUrl: 'https://u2c.svc.webex.com/u2c/api/v1',
         });
         assert.isObject(parsed.preauth);
         assert.deepEqual(parsed.preauth.meta, {
@@ -1533,7 +1884,7 @@ describe('webex-core', () => {
 
       it('warms preauth from cache when selection meta matches intended orgId', async () => {
         // Arrange current env and credentials
-        services.webex.config.services.discovery.u2c = 'https://u2c.wbx2.com/u2c/api/v1';
+        services.webex.config.services.discovery.u2c = 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp = false;
         services.webex.credentials = {
           canAuthorize: true,
@@ -1544,7 +1895,7 @@ describe('webex-core', () => {
           CATALOG_CACHE_KEY_V2,
           JSON.stringify({
             cachedAt: Date.now(),
-            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.wbx2.com/u2c/api/v1'},
+            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.svc.webex.com/u2c/api/v1'},
             preauth: {
               hostMap: {services: [], timestamp: '1'},
               meta: {selectionType: 'orgId', selectionValue: 'urn:EXAMPLE:org'},
@@ -1568,13 +1919,13 @@ describe('webex-core', () => {
 
       it('does not warm preauth when selection meta is proximity mode', async () => {
         // Arrange env
-        services.webex.config.services.discovery.u2c = 'https://u2c.wbx2.com/u2c/api/v1';
+        services.webex.config.services.discovery.u2c = 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp = false;
         window.localStorage.setItem(
           CATALOG_CACHE_KEY_V2,
           JSON.stringify({
             cachedAt: Date.now(),
-            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.wbx2.com/u2c/api/v1'},
+            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.svc.webex.com/u2c/api/v1'},
             preauth: {
               hostMap: {services: [], timestamp: '1'},
               meta: {selectionType: 'mode', selectionValue: 'DEFAULT_BY_PROXIMITY'},
@@ -1597,7 +1948,7 @@ describe('webex-core', () => {
 
       it('does not warm preauth when selection meta mismatches intended selection', async () => {
         // Arrange env and credentials
-        services.webex.config.services.discovery.u2c = 'https://u2c.wbx2.com/u2c/api/v1';
+        services.webex.config.services.discovery.u2c = 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp = false;
         services.webex.credentials = {
           canAuthorize: true,
@@ -1607,7 +1958,7 @@ describe('webex-core', () => {
           CATALOG_CACHE_KEY_V2,
           JSON.stringify({
             cachedAt: Date.now(),
-            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.wbx2.com/u2c/api/v1'},
+            env: {fedramp: false, u2cDiscoveryUrl: 'https://u2c.svc.webex.com/u2c/api/v1'},
             preauth: {
               hostMap: {services: [], timestamp: '1'},
               meta: {selectionType: 'orgId', selectionValue: 'urn:DIFF:org'},

@@ -20,6 +20,7 @@ import {Services} from '@webex/webex-core';
 import MeetingUtil from '@webex/plugin-meetings/src/meeting/util';
 import Meetings from '@webex/plugin-meetings/src/meetings';
 import MeetingCollection from '@webex/plugin-meetings/src/meetings/collection';
+import E2eeManager from '@webex/plugin-meetings/src/e2ee/E2eeManager';
 import MeetingsUtil from '@webex/plugin-meetings/src/meetings/util';
 import {SitePreferenceSelectOption} from '@webex/plugin-meetings/src/meetings/meetings.types';
 import PersonalMeetingRoom from '@webex/plugin-meetings/src/personal-meeting-room';
@@ -128,6 +129,7 @@ describe('plugin-meetings', () => {
           enable: true,
           verboseEvents: true,
         },
+        assetsBaseUrl: '/assets/plugin-meetings/',
       });
 
       Object.assign(webex, {
@@ -214,6 +216,26 @@ describe('plugin-meetings', () => {
 
     it('Should trigger h264 download', () => {
       assert.calledOnce(MeetingsUtil.checkH264Support);
+    });
+
+    describe('constructor', () => {
+      it('does not try to access webex.config', () => {
+        // WebexCore assigns webex.config only after its plugin children are constructed.
+        Object.defineProperty(webex, 'config', {
+          configurable: true,
+          get: () => {
+            throw new Error('webex.config accessed during Meetings construction');
+          },
+        });
+
+        try {
+          const meetings = new Meetings({}, {parent: webex});
+
+          assert.instanceOf(meetings, Meetings);
+        } finally {
+          delete webex.config;
+        }
+      });
     });
 
     describe('#getBasicMeetingInformation', () => {
@@ -450,6 +472,17 @@ describe('plugin-meetings', () => {
       });
     });
 
+    describe('E2EE WASM URL', () => {
+      it('resolves the E2EE WASM URL on ready from config set after construction', () => {
+        const meetings = new Meetings({}, {parent: webex});
+
+        meetings.config.assetsBaseUrl = 'https://cdn.example.com/plugin-meetings/';
+        webex.emit('ready');
+
+        assert.equal(meetings.e2eeManager.wasmUrl, 'https://cdn.example.com/plugin-meetings/e2ee-0.0.1.wasm');
+      });
+    });
+
     describe('Public API Contracts', () => {
       describe('#register', () => {
         it('emits an event and resolves when register succeeds', async () => {
@@ -461,6 +494,24 @@ describe('plugin-meetings', () => {
             {file: 'meetings', function: 'register'},
             'meetings:registered'
           );
+          assert.isTrue(webex.meetings.registered);
+        });
+
+        it('preloads E2EE resources after successful registration', async () => {
+          webex.canAuthorize = true;
+          const preloadStub = sinon.stub(E2eeManager.prototype, 'preload').resolves();
+
+          await webex.meetings.register();
+
+          assert.calledOnce(preloadStub);
+        });
+
+        it('does not fail registration when E2EE preloading rejects', async () => {
+          webex.canAuthorize = true;
+          sinon.stub(E2eeManager.prototype, 'preload').rejects(new Error('asset load failed'));
+
+          await webex.meetings.register();
+
           assert.isTrue(webex.meetings.registered);
         });
 
@@ -3396,7 +3447,11 @@ describe('plugin-meetings', () => {
                     'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
                   );
                 } else {
-                  assert.notCalled(LoggerProxy.logger.info);
+                  assert.notCalled(
+                    LoggerProxy.logger.info.withArgs(
+                      'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
+                    )
+                  );
                 }
               });
             }

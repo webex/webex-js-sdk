@@ -1,12 +1,18 @@
 import sha256 from 'crypto-js/sha256';
 
-import {toNumber, union, unionBy} from 'lodash';
+import {isString, toNumber, union, unionWith} from 'lodash';
 import WebexPlugin from '../webex-plugin';
 
 import METRICS from '../metrics';
 import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
-import {COMMERCIAL_ALLOWED_DOMAINS} from '../constants';
+import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
+import {
+  clearCatalogAuthFailure,
+  getCatalogAuthFailure,
+  recordCatalogAuthFailure,
+  serviceLookupError,
+} from '../services/catalog-auth';
 import {matchesCatalogUrl} from '../services/service-catalog';
 import {
   ActiveServices,
@@ -79,6 +85,36 @@ const Services = WebexPlugin.extend({
   },
 
   /**
+   * Remember a postauth catalog failure caused by HTTP 401 or 403.
+   * Other failures clear any previously stored auth failure.
+   * @private
+   * @param {Error} error
+   * @returns {void}
+   */
+  _recordCatalogAuthFailure(error) {
+    recordCatalogAuthFailure(this, error);
+  },
+
+  /**
+   * @private
+   * @returns {{status: number, reason: string}|null}
+   */
+  _getCatalogAuthFailure() {
+    return getCatalogAuthFailure(this);
+  },
+
+  /**
+   * Build the rejection for a service that could not be resolved.
+   * A stored catalog auth failure replaces the generic not-found text.
+   * @private
+   * @param {string} fallbackMessage
+   * @returns {Error}
+   */
+  _serviceLookupError(fallbackMessage: string) {
+    return serviceLookupError(this, fallbackMessage);
+  },
+
+  /**
    * Safely access localStorage if available; returns the Storage or null.
    * @returns {Storage | null}
    */
@@ -128,9 +164,18 @@ const Services = WebexPlugin.extend({
   get(name: string, serviceGroup?: ServiceGroup): string | undefined {
     const catalog = this._getCatalog();
 
+    // Overrides use the service name as their ID, rather than an active cluster ID.
+    // Check them first for an unscoped lookup, preserving explicit group selection.
+    if (!isString(serviceGroup) || serviceGroup === 'override') {
+      const override = catalog.get(name, 'override');
+      if (override) {
+        return override;
+      }
+    }
+
     const clusterId = this._activeServices[name];
 
-    const urlById = catalog.get(clusterId, serviceGroup);
+    const urlById = catalog.get(clusterId, serviceGroup, name);
     const urlByName = catalog.get(name, serviceGroup);
 
     // if both are undefined, then we cannot find the service
@@ -262,7 +307,12 @@ const Services = WebexPlugin.extend({
    * @returns {void}
    */
   _updateServices(services: Array<Service>): void {
-    this._services = unionBy(services, this._services, 'id');
+    this._services = unionWith(
+      services,
+      this._services,
+      (service, existing) =>
+        service.id === existing.id && service.serviceName === existing.serviceName
+    );
   },
 
   /**
@@ -357,9 +407,19 @@ const Services = WebexPlugin.extend({
         this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
         this.updateCredentialsConfig();
         catalog.status[serviceGroup].collecting = false;
+
+        // A successful postauth catalog replaces any remembered 401/403.
+        // Preauth and signin updates leave that marker alone.
+        if (serviceGroup === 'postauth') {
+          clearCatalogAuthFailure(this);
+        }
       })
       .catch((error) => {
         catalog.status[serviceGroup].collecting = false;
+
+        if (serviceGroup === 'postauth') {
+          this._recordCatalogAuthFailure(error);
+        }
 
         return Promise.reject(error);
       });
@@ -513,16 +573,14 @@ const Services = WebexPlugin.extend({
   switchActiveClusterIds(newActiveClusters: ActiveServices): Promise<void> {
     this.logger.info('services: switching active cluster ids');
 
-    const newActiveClusterIds = Object.values(newActiveClusters);
+    const catalog = this._getCatalog();
+    const missingServices = Object.entries(newActiveClusters).some(
+      ([serviceName, clusterId]) => !catalog.findServiceFromClusterId({clusterId, serviceName})
+    );
 
-    const missingClusterIds = newActiveClusterIds.some((clusterId) => {
-      // if the clusterId does not exist in the catalog, fetch the catalog
-      return !this._services.find((service) => service.id === clusterId);
-    });
-
-    if (missingClusterIds) {
+    if (missingServices) {
       this.logger.warn(
-        'services: some cluster ids do not exist in the catalog, fetching the catalog'
+        'services: some service name and cluster ID pairs do not exist in the catalog, fetching the catalog'
       );
 
       // fetch the catalog
@@ -842,7 +900,7 @@ const Services = WebexPlugin.extend({
       });
 
       return Promise.reject(
-        new Error(`services: service '${name}' was not found in any of the catalogs`)
+        this._serviceLookupError(`services: service '${name}' was not found in any of the catalogs`)
       );
     }
 
@@ -865,7 +923,7 @@ const Services = WebexPlugin.extend({
         this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
           fields: {service_name: name},
         });
-        reject(new Error(`services: service '${name}' was not found after waiting`));
+        reject(this._serviceLookupError(`services: service '${name}' was not found after waiting`));
       });
     });
   },
@@ -943,6 +1001,7 @@ const Services = WebexPlugin.extend({
    * return an object containing both the name and url of a found service.
    * @param {object} params
    * @param {string} params.clusterId - clusterId of found service
+   * @param {string} [params.serviceName] - require this service name when cluster ids are shared
    * @param {ServiceGroup} [params.serviceGroup] - specify service group
    * @returns {object} service
    * @returns {string} service.name
@@ -950,6 +1009,7 @@ const Services = WebexPlugin.extend({
    */
   getServiceFromClusterId(params: {
     clusterId: string;
+    serviceName?: string;
     serviceGroup?: ServiceGroup;
   }): {name: string; url: string} | undefined {
     const catalog = this._getCatalog();
@@ -1197,7 +1257,14 @@ const Services = WebexPlugin.extend({
         }
 
         if (hostMap) {
-          catalog.updateServiceGroups(serviceGroup, hostMap?.services, hostMap?.timestamp);
+          // Hydrate the same plugin maps and service list as a network response before
+          // initialization treats this catalog as ready and skips collection.
+          const formattedHostMap = this._formatReceivedHostmap(hostMap);
+          catalog.updateServiceGroups(
+            serviceGroup,
+            formattedHostMap.services,
+            formattedHostMap.timestamp
+          );
         }
       });
 
@@ -1256,7 +1323,7 @@ const Services = WebexPlugin.extend({
     };
 
     if (forceRefresh) {
-      qs.timestamp = new Date().getTime();
+      qs[U2C_CACHE_BUSTER_PARAM] = new Date().getTime();
     }
 
     const requestObject = {

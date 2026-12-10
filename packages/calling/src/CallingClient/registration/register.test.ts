@@ -1106,6 +1106,81 @@ describe('Registration Tests', () => {
     });
   });
 
+  describe('resumeFailover', () => {
+    const failoverKey = `wxc-failover-state.${webex.internal.device.userId}`;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      setupRegistration(MockServiceData);
+      localStorage.clear();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      localStorage.clear();
+    });
+
+    it('clears failover cache before resuming', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      localStorage.setItem(
+        failoverKey,
+        JSON.stringify({
+          attempt: 1,
+          timeElapsed: 0,
+          retryScheduledTime: now - 2,
+          serverType: 'primary',
+        })
+      );
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
+      jest.spyOn(reg as any, 'isDeviceRegistered').mockReturnValue(false);
+
+      const result = await (reg as any).resumeFailover();
+
+      expect(result).toBe(true);
+      expect(localStorage.getItem(failoverKey)).toBeNull();
+      expect(startFailoverSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('concurrent resume does not double-start failover', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      localStorage.setItem(
+        failoverKey,
+        JSON.stringify({
+          attempt: 2,
+          timeElapsed: 5,
+          retryScheduledTime: now - 1,
+          serverType: 'primary',
+        })
+      );
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
+      jest.spyOn(reg as any, 'isDeviceRegistered').mockReturnValue(false);
+
+      const [first, second] = await Promise.all([
+        (reg as any).resumeFailover(),
+        (reg as any).resumeFailover(),
+      ]);
+
+      expect(startFailoverSpy).toHaveBeenCalledTimes(1);
+      const trueCount = [first, second].filter(Boolean).length;
+      expect(trueCount).toBe(1);
+    });
+
+    it('no cached state returns false', async () => {
+      const startFailoverSpy = jest
+        .spyOn(reg as any, 'startFailoverTimer')
+        .mockResolvedValue(undefined);
+
+      const result = await (reg as any).resumeFailover();
+
+      expect(result).toBe(false);
+      expect(startFailoverSpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Registration failback tests', () => {
     let isPrimaryActiveSpy;
     beforeEach(async () => {
@@ -1384,9 +1459,23 @@ describe('Registration Tests', () => {
       const worker = reg.webWorker;
       lineEmitter.mockClear();
 
+      const reconnectSpy = jest.spyOn(reg, 'reconnectOnFailure');
+      const handle404Spy = jest.spyOn(reg, 'handle404KeepaliveFailure');
+      const clearTimerSpy = jest.spyOn(reg, 'clearKeepaliveTimer');
+      const clearFailbackSpy = jest.spyOn(reg, 'clearFailbackTimer');
+
       worker.onmessage({
         data: {type: 'KEEPALIVE_FAILURE', err: {statusCode: 503}, keepAliveRetryCount: 1},
       } as MessageEvent);
+      await flushPromises();
+
+      expect(lineEmitter).toHaveBeenCalledWith(LINE_EVENTS.RECONNECTING);
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+      expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(clearTimerSpy).not.toHaveBeenCalled();
+      expect(clearFailbackSpy).not.toHaveBeenCalled();
+      expect(reconnectSpy).not.toHaveBeenCalled();
+      expect(handle404Spy).not.toHaveBeenCalled();
 
       worker.onmessage({
         data: {type: 'KEEPALIVE_SUCCESS', statusCode: 200},
@@ -1643,6 +1732,134 @@ describe('Registration Tests', () => {
       expect(reg.reconnectPending).toStrictEqual(false);
     });
 
+    it('keepalive 404 recovery waits for the shared mutex', async () => {
+      await beforeEachSetupForKeepalive();
+
+      /* Defer the re-registration so the recovery cannot complete until it is resolved below. */
+      let resolveReRegistration: (value: unknown) => void = () => {};
+      const reRegistrationResponse = new Promise((resolve) => {
+        resolveReRegistration = resolve;
+      });
+      webex.request.mockReturnValueOnce(reRegistrationResponse);
+
+      const handle404Spy = jest.spyOn(reg, 'handle404KeepaliveFailure');
+      const registerSpy = jest.spyOn(reg, 'attemptRegistrationWithServers');
+      lineEmitter.mockClear();
+
+      const release = await reg.mutex.acquire();
+
+      /* Capture the handler promise so its pending state can be asserted against re-registration. */
+      let handlerSettled = false;
+      const handlerPromise = (
+        reg.webWorker.onmessage({
+          data: {
+            type: WorkerMessageType.KEEPALIVE_FAILURE,
+            err: {statusCode: 404},
+            keepAliveRetryCount: 1,
+          },
+        } as MessageEvent) as unknown as Promise<void>
+      ).then(() => {
+        handlerSettled = true;
+      });
+      await flushPromises();
+
+      /* While another flow holds the mutex nothing of the terminal handling is applied. */
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+      expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(handle404Spy).not.toHaveBeenCalled();
+      expect(registerSpy).not.toHaveBeenCalled();
+      expect(handlerSettled).toBe(false);
+
+      release();
+      await flushPromises();
+      await flushPromises();
+
+      /* The terminal handling now holds the mutex and awaits the re-registration, so a competing
+       * acquirer cannot proceed and the handler stays pending until recovery resolves. */
+      let competingAcquired = false;
+      const competing = reg.mutex.acquire().then((competingRelease) => {
+        competingAcquired = true;
+        competingRelease();
+      });
+      await flushPromises();
+
+      expect(handle404Spy).toBeCalledOnceWith(KEEPALIVE_UTIL);
+      expect(registerSpy).toBeCalledOnceWith(KEEPALIVE_UTIL);
+      expect(lineEmitter).toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(handlerSettled).toBe(false);
+      expect(competingAcquired).toBe(false);
+
+      /* Only once the re-registration resolves may the handler resolve and the mutex free up. */
+      resolveReRegistration(successPayload);
+      await handlerPromise;
+      await competing;
+      await flushPromises();
+
+      expect(handlerSettled).toBe(true);
+      expect(competingAcquired).toBe(true);
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+    });
+
+    it('drops a queued terminal keepalive failure after the worker is replaced', async () => {
+      await beforeEachSetupForKeepalive();
+      const handle404Spy = jest.spyOn(reg, 'handle404KeepaliveFailure');
+      const registerSpy = jest.spyOn(reg, 'attemptRegistrationWithServers');
+      lineEmitter.mockClear();
+
+      const worker = reg.webWorker;
+      const release = await reg.mutex.acquire();
+
+      worker.onmessage({
+        data: {
+          type: WorkerMessageType.KEEPALIVE_FAILURE,
+          err: {statusCode: 404},
+          keepAliveRetryCount: 1,
+        },
+      } as MessageEvent);
+      await flushPromises();
+
+      /* A concurrent re-registration replaces the worker while the failure is queued */
+      const replacement = {postMessage: jest.fn(), terminate: jest.fn(), onmessage: null};
+      reg.webWorker = replacement;
+
+      release();
+      await flushPromises();
+
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+      expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(handle404Spy).not.toHaveBeenCalled();
+      expect(registerSpy).not.toHaveBeenCalled();
+      expect(replacement.postMessage).not.toHaveBeenCalled();
+      expect(replacement.terminate).not.toHaveBeenCalled();
+      expect(reg.webWorker).toBe(replacement);
+    });
+
+    it('drops a queued threshold keepalive failure after cleanup cleared the worker', async () => {
+      await beforeEachSetupForKeepalive();
+      const reconnectSpy = jest.spyOn(reg, 'reconnectOnFailure');
+      lineEmitter.mockClear();
+
+      const worker = reg.webWorker;
+      const release = await reg.mutex.acquire();
+
+      worker.onmessage({
+        data: {
+          type: WorkerMessageType.KEEPALIVE_FAILURE,
+          err: {statusCode: 503},
+          keepAliveRetryCount: reg.isCCFlow ? 4 : 5,
+        },
+      } as MessageEvent);
+      await flushPromises();
+
+      reg.clearKeepaliveTimer();
+
+      release();
+      await flushPromises();
+
+      expect(reconnectSpy).not.toHaveBeenCalled();
+      expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+    });
+
     it('checks for keep-alive failure with final error: 404', async () => {
       await beforeEachSetupForKeepalive();
       webex.request.mockResolvedValueOnce(successPayload);
@@ -1692,7 +1909,11 @@ describe('Registration Tests', () => {
       expect(registerSpy).toBeCalledOnceWith(KEEPALIVE_UTIL);
     });
 
-    it('checks for keep-alive failure with 429', async () => {
+    it.each([
+      {headerNames: ['retry-after']},
+      {headerNames: ['Retry-After']},
+      {headerNames: ['retry-after', 'Retry-After']},
+    ])('checks for keep-alive failure with 429 and $headerNames', async ({headerNames}) => {
       await beforeEachSetupForKeepalive();
       const keepaliveSpy = jest.spyOn(reg, 'startKeepaliveTimer');
       const postMessageSpy = jest.spyOn(Worker.prototype, 'postMessage');
@@ -1702,12 +1923,32 @@ describe('Registration Tests', () => {
       // Choose a retryAfter strictly greater than keepaliveInterval so the
       // adjusted resume delay (retryAfter - keepaliveInterval) is positive and verifiable.
       const retryAfter = keepaliveInterval + 30;
+      const headers = Object.fromEntries(
+        headerNames.map((name, index) => [name, String(retryAfter - index * 30)])
+      );
       const adjustedResumeDelayMs = (retryAfter - keepaliveInterval) * SEC_TO_MSEC_MFACTOR;
 
-      reg.webWorker.onmessage({
+      const worker = reg.webWorker;
+      jest.spyOn(reg, 'postKeepAlive').mockRejectedValueOnce({statusCode: 429, headers});
+
+      await worker.onmessage({data: {type: WorkerMessageType.SEND_KEEPALIVE}} as MessageEvent);
+      const [result] = postMessageSpy.mock.calls.find(
+        ([message]) => message.type === WorkerMessageType.KEEPALIVE_RESULT
+      );
+      expect(result).toEqual({
+        type: WorkerMessageType.KEEPALIVE_RESULT,
+        err: {
+          statusCode: 429,
+          headers: {trackingid: undefined, 'retry-after': String(retryAfter)},
+          statusText: undefined,
+          type: undefined,
+        },
+      });
+
+      await worker.onmessage({
         data: {
           type: WorkerMessageType.KEEPALIVE_FAILURE,
-          err: {statusCode: 429, headers: {'retry-after': retryAfter}},
+          err: result.err,
           keepAliveRetryCount: 1,
         },
       } as MessageEvent);
@@ -1721,7 +1962,7 @@ describe('Registration Tests', () => {
         })
       );
       expect(handleErrorSpy).toBeCalledOnceWith(
-        {statusCode: 429, headers: {'retry-after': retryAfter}},
+        result.err,
         expect.anything(),
         {
           file: REGISTRATION_FILE,
@@ -2477,6 +2718,79 @@ describe('Registration Tests', () => {
       ]);
 
       expect(setSocketEnabledSpy).toHaveBeenCalledWith(true);
+    });
+  });
+
+  describe('reconnectOnFailure', () => {
+    const RETRY_COUNT_THRESHOLD = 5;
+
+    const beforeEachSetupForKeepalive = async () => {
+      postRegistrationSpy.mockResolvedValueOnce(successPayload);
+      jest.useFakeTimers();
+      await reg.triggerRegistration();
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+      expect(reg.webWorker).toBeDefined();
+    };
+
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.clearAllMocks();
+      jest.useRealTimers();
+      reg.clearKeepaliveTimer();
+      reg.reconnectPending = false;
+    });
+
+    it('keepalive-failure reconnect runs under the mutex', async () => {
+      await beforeEachSetupForKeepalive();
+      lineEmitter.mockClear();
+
+      const reconnectSpy = jest.spyOn(reg, 'reconnectOnFailure');
+      const release = await reg.mutex.acquire();
+
+      const failureEvent = {
+        data: {
+          type: WorkerMessageType.KEEPALIVE_FAILURE,
+          err: {statusCode: 503},
+          keepAliveRetryCount: RETRY_COUNT_THRESHOLD,
+        },
+      };
+
+      reg.webWorker.onmessage(failureEvent);
+      await flushPromises();
+
+      /* While the mutex is held by another flow nothing of the terminal handling is applied */
+      expect(reg.getStatus()).toBe(RegistrationStatus.ACTIVE);
+      expect(lineEmitter).not.toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(reconnectSpy).not.toHaveBeenCalled();
+
+      release();
+      await flushPromises();
+
+      expect(lineEmitter).toHaveBeenCalledWith(LINE_EVENTS.UNREGISTERED);
+      expect(reconnectSpy).toBeCalledOnceWith(RECONNECT_ON_FAILURE_UTIL);
+    });
+
+    it('reconnect still defers with active calls', async () => {
+      await beforeEachSetupForKeepalive();
+      lineEmitter.mockClear();
+
+      jest.spyOn(reg.callManager, 'getActiveCalls').mockReturnValue({
+        'call-1': {} as ICall,
+      });
+
+      const failureEvent = {
+        data: {
+          type: WorkerMessageType.KEEPALIVE_FAILURE,
+          err: {statusCode: 503},
+          keepAliveRetryCount: RETRY_COUNT_THRESHOLD,
+        },
+      };
+
+      reg.webWorker.onmessage(failureEvent);
+      await flushPromises();
+
+      expect(reg.reconnectPending).toBe(true);
+      expect(reg.isReconnectPending()).toBe(true);
     });
   });
 });

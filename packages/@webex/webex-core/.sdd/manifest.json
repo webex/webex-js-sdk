@@ -2,18 +2,18 @@
   "manifest_version": 1,
   "repository": {
     "name": "@webex/webex-core",
-    "purpose": "Core library of the Cisco Webex JS SDK: the plugin host and WebexCore class, the HTTP interceptor pipeline, OAuth credentials and token lifecycle, U2C service discovery (v1 and opt-in v2), and the pluggable storage layer that every other SDK plugin builds on.",
+    "purpose": "Core library of the Cisco Webex JS SDK: the plugin host and WebexCore class, the HTTP interceptor pipeline, OAuth credentials and token lifecycle, U2C service discovery (default v2, plus v1 for apps that register it), and the pluggable storage layer that every other SDK plugin builds on.",
     "category": "cat2-legacy",
     "primary_languages": [
       "javascript",
       "typescript"
     ]
   },
-  "topology": "Single-repo",
+  "topology": "Orchestrator-plus-components",
   "commands": {
     "install": {
-      "command": "yarn install",
-      "source_file": "package.json",
+      "command": "yarn",
+      "source_file": "../../../.github/workflows/deploy.yml",
       "role": "install"
     },
     "compile": {
@@ -380,14 +380,14 @@
         "publication": "published",
         "source_kind": "repository-path",
         "source": "package.json",
-        "summary": "v1 services plugin and its ServiceCatalog, ServiceRegistry, ServiceState, ServiceHost and ServiceUrl classes, plus the ServiceInterceptor, HostMapInterceptor and ServerErrorInterceptor: U2C catalog collection, name/URL resolution and host failover. Native declaration: src/lib/services/index.js (re-exported by the package entry point declared in package.json)."
+        "summary": "v1 services plugin (exported, no longer registered by default) and its ServiceCatalog, ServiceRegistry, ServiceState, ServiceHost and ServiceUrl classes, plus the ServiceInterceptor, HostMapInterceptor and ServerErrorInterceptor: U2C catalog collection, name/URL resolution and host failover. Native declaration: src/lib/services/index.js (re-exported by the package entry point declared in package.json)."
       },
       "webex-core-services-v2": {
         "kind": "sdk",
         "publication": "published",
         "source_kind": "repository-path",
         "source": "package.json",
-        "summary": "Opt-in v2 services plugin: ServicesV2, ServiceCatalogV2 and ServiceDetail over the U2CV2 hostmap. Not registered by default; a host must register it with replace. Native declaration: src/lib/services-v2/index.ts (re-exported by the package entry point declared in package.json)."
+        "summary": "Default services plugin (v2): ServicesV2, ServiceCatalogV2 and ServiceDetail over the U2CV2 hostmap, registered as internal plugin services with ServiceInterceptor and ServerErrorInterceptor by src/lib/services-v2/register.js. Native declaration: src/lib/services-v2/index.ts (re-exported by the package entry point declared in package.json)."
       },
       "webex-core-storage": {
         "kind": "sdk",
@@ -567,7 +567,12 @@
       "canonical": ".sdd/templates/repo-standards"
     },
     "repo_skills_root": ".sdd/skills",
-    "contract_index_path": "docs/architecture.md"
+    "contract_index_path": "docs/architecture.md",
+    "monorepo_package": {
+      "package_path": "packages/@webex/webex-core",
+      "root_manifest_path": "../../../.sdd/manifest.json",
+      "templates_root_path": "../../../.sdd/templates/repo-standards"
+    }
   },
   "substrate": {
     "source": "WebexTools/repo-standards@d89a7fe59126ae3ad9bac9ca352aa7f12b4c85dc",
@@ -601,5 +606,10 @@
     },
     "resolved_by": "claude-code/claude-sonnet-5-5 (host metadata; bootstrap questionnaire)",
     "resolved_at": "2026-10-07T11:00:00Z"
+  },
+  "tooling": {
+    "sdlc_skills": {
+      "source_ref": "repo-annotation@2.3.1"
+    }
   }
 }

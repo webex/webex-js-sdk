@@ -1,14 +1,20 @@
 import sha256 from 'crypto-js/sha256';
 
-import {union, forEach} from 'lodash';
+import {union, forEach, isString} from 'lodash';
 import WebexPlugin from '../webex-plugin';
 
 import METRICS from '../metrics';
+import {
+  clearCatalogAuthFailure,
+  getCatalogAuthFailure,
+  recordCatalogAuthFailure,
+  serviceLookupError,
+} from './catalog-auth';
 import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
-import {COMMERCIAL_ALLOWED_DOMAINS} from '../constants';
+import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
 
@@ -22,6 +28,9 @@ const DEFAULT_CLUSTER_IDENTIFIER =
   process.env.WEBEX_CONVERSATION_DEFAULT_CLUSTER || `${DEFAULT_CLUSTER}:${CLUSTER_SERVICE}`;
 const CATALOG_CACHE_KEY_V1 = 'services.v1.u2cHostMap';
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+// _updateHostCatalog replaces the catalog object, so a new snapshot gets a new index.
+// Weak keys allow old snapshots and their indexes to be garbage collected together.
+const validHostsByCatalog = new WeakMap();
 
 /* eslint-disable no-underscore-dangle */
 /**
@@ -112,6 +121,42 @@ const Services = WebexPlugin.extend({
    */
   _getCatalog() {
     return this._catalogs.get(this.webex);
+  },
+
+  /**
+   * Remember a postauth catalog failure caused by HTTP 401 or 403.
+   * 401 means the access token was rejected. 403 means the token can be
+   * valid and the caller still has no access. A refresh or replay failure
+   * that replaced a catalog 401 is recorded as invalid_access_token.
+   * A refresh 403 keeps that original 401 on error.catalogAuthStatus.
+   * Other failures clear any previously stored auth failure.
+   *
+   * @private
+   * @param {Error} error
+   * @returns {void}
+   */
+  _recordCatalogAuthFailure(error) {
+    recordCatalogAuthFailure(this, error);
+  },
+
+  /**
+   * @private
+   * @returns {{status: number, reason: string}|null}
+   */
+  _getCatalogAuthFailure() {
+    return getCatalogAuthFailure(this);
+  },
+
+  /**
+   * Build the rejection for a service that could not be resolved.
+   * A stored catalog auth failure replaces the generic not-found text.
+   *
+   * @private
+   * @param {string} fallbackMessage
+   * @returns {Error}
+   */
+  _serviceLookupError(fallbackMessage) {
+    return serviceLookupError(this, fallbackMessage);
   },
 
   /**
@@ -250,14 +295,37 @@ const Services = WebexPlugin.extend({
   },
 
   /**
-   * Check is valid host from the legacy host catalog.
+   * Check canonical and alternate hosts declared in the legacy host catalog.
    * @param {string} host
    * @returns {Boolean}
    */
   isValidHost(host) {
-    const hostCatalog = this._hostCatalog || {};
+    const hostCatalog = this._hostCatalog;
 
-    return !!hostCatalog[host]?.length;
+    if (!isString(host) || !host || !hostCatalog) {
+      return false;
+    }
+
+    let validHosts = validHostsByCatalog.get(hostCatalog);
+
+    if (!validHosts) {
+      validHosts = new Set();
+
+      forEach(hostCatalog, (entries, logicalHost) => {
+        if (entries?.length) {
+          validHosts.add(logicalHost);
+        }
+        forEach(entries, (entry) => {
+          if (isString(entry?.host) && entry.host) {
+            validHosts.add(entry.host);
+          }
+        });
+      });
+      validHostsByCatalog.set(hostCatalog, validHosts);
+    }
+
+    // Priority controls host selection, not whether a declared host is recognised.
+    return validHosts.has(host);
   },
 
   /**
@@ -401,9 +469,19 @@ const Services = WebexPlugin.extend({
         catalog.updateServiceUrls(serviceGroup, formattedServiceHostMap);
         this.updateCredentialsConfig();
         catalog.status[serviceGroup].collecting = false;
+
+        // A successful postauth catalog replaces any remembered 401/403.
+        // Preauth and signin updates leave that marker alone.
+        if (serviceGroup === 'postauth') {
+          clearCatalogAuthFailure(this);
+        }
       })
       .catch((error) => {
         catalog.status[serviceGroup].collecting = false;
+
+        if (serviceGroup === 'postauth') {
+          this._recordCatalogAuthFailure(error);
+        }
 
         return Promise.reject(error);
       });
@@ -820,7 +898,7 @@ const Services = WebexPlugin.extend({
       });
 
       return Promise.reject(
-        new Error(`services: service '${name}' was not found in any of the catalogs`)
+        this._serviceLookupError(`services: service '${name}' was not found in any of the catalogs`)
       );
     }
 
@@ -843,7 +921,7 @@ const Services = WebexPlugin.extend({
         this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_SERVICE_NOT_FOUND, {
           fields: {service_name: name},
         });
-        reject(new Error(`services: service '${name}' was not found after waiting`));
+        reject(this._serviceLookupError(`services: service '${name}' was not found after waiting`));
       });
     });
   },
@@ -978,6 +1056,7 @@ const Services = WebexPlugin.extend({
    * return an object containing both the name and url of a found service.
    * @param {object} params
    * @param {string} params.clusterId - clusterId of found service
+   * @param {string} [params.serviceName] - require this service name when cluster ids are shared
    * @param {boolean} [params.priorityHost] - returns priority host url if true
    * @param {string} [params.serviceGroup] - specify service group
    * @returns {object} service
@@ -1099,7 +1178,7 @@ const Services = WebexPlugin.extend({
     const qs = {...query, format: 'hostmap'};
 
     if (forceRefresh) {
-      qs.timestamp = new Date().getTime();
+      qs[U2C_CACHE_BUSTER_PARAM] = new Date().getTime();
     }
 
     const requestObject = {

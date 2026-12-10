@@ -473,7 +473,11 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
 
       const clientRegionInfo = response.body as ClientRegionInfo;
 
-      regionInfo.clientRegion = clientRegionInfo?.clientRegion || '';
+      /* Region discovery can report the region as regionCode instead of clientRegion, so
+       * fall back to it and let the rest of discovery treat it as the client region.
+       */
+      regionInfo.clientRegion =
+        clientRegionInfo?.clientRegion || clientRegionInfo?.regionCode || '';
 
       regionInfo.countryCode = clientRegionInfo?.countryCode || '';
 
@@ -492,7 +496,8 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
         this.mobiusHost,
         clientRegionInfo.clientRegion,
         clientRegionInfo.countryCode,
-        response?.headers?.trackingid ?? ''
+        response?.headers?.trackingid ?? '',
+        clientRegionInfo.regionCode
       );
     } catch (err: unknown) {
       log.error(`Failed to get client region info: ${JSON.stringify(err)}`, {
@@ -866,20 +871,28 @@ export class CallingClient extends Eventing<CallingClientEventTypes> implements 
       MOBIUS_EVENT_KEYS.CALL_SESSION_EVENT_INCLUSIVE,
       async (event?: CallSessionEvent) => {
         if (event && event.data.userSessions.userSessions) {
-          const sessionArr = event?.data.userSessions.userSessions;
+          const sessionArr = event.data.userSessions.userSessions;
 
-          if (sessionArr.length === 1) {
-            if (sessionArr[0].sessionType !== SessionType.WEBEX_CALLING) {
-              return;
-            }
+          if (!Array.isArray(sessionArr) || sessionArr.length === 0) {
+            return;
           }
 
-          for (let i = 0; i < sessionArr.length; i += 1) {
-            if (sessionArr[i].sessionType !== SessionType.WEBEX_CALLING) {
-              sessionArr.splice(i, 1);
-            }
+          const filtered = sessionArr.filter((s) => s.sessionType === SessionType.WEBEX_CALLING);
+
+          if (filtered.length === 0) {
+            return;
           }
-          this.emit(CALLING_CLIENT_EVENT_KEYS.USER_SESSION_INFO, event as CallSessionEvent);
+
+          this.emit(CALLING_CLIENT_EVENT_KEYS.USER_SESSION_INFO, {
+            ...event,
+            data: {
+              ...event.data,
+              userSessions: {
+                ...event.data.userSessions,
+                userSessions: filtered,
+              },
+            },
+          });
         }
       }
     );

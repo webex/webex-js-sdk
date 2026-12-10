@@ -25,9 +25,11 @@ import {
   getIsConferenceInProgress,
   isCampaignPreviewTask,
   isCampaignPreviewReservation,
+  isNonEmptyString,
   isSecondaryEpDnAgent,
   shouldAutoAnswerTask,
 } from './TaskUtils';
+import type Task from './Task';
 import TaskFactory from './TaskFactory';
 import AnswerCallOnWebexService from '../AnswerCallOnWebexService';
 import {getWebexCallingDeviceDetailsForAgent} from './WebexCallingUtils';
@@ -109,7 +111,15 @@ export default class TaskManager extends EventEmitter {
     this.taskCollection = {};
     this.webRtcEnabled = false;
     this.registerTaskListeners();
-    this.registerIncomingCallEvent();
+  }
+
+  /** Retire the previous station's tasks before the new socket delivers task events. */
+  public invalidateRegionalTasks(): void {
+    for (const task of new Set(Object.values(this.taskCollection))) {
+      (task as Task).invalidateForRegionRecovery();
+      this.removeTaskFromCollection(task);
+    }
+    this.taskCollection = {};
   }
 
   public handleRealtimeWebsocketEvent(event: string) {
@@ -1692,10 +1702,20 @@ export default class TaskManager extends EventEmitter {
     if (!action || !this.apiAIAssistant) return;
     if (this.configFlags?.aiFeature?.realtimeTranscripts?.enable !== true) return;
 
+    const trimmedId = interactionId.trim();
+    if (!isNonEmptyString(trimmedId)) {
+      LoggerProxy.error(`Rejected transcript ${action} event with invalid interactionId`, {
+        module: TASK_MANAGER_FILE,
+        method: METHODS.REQUEST_REAL_TIME_TRANSCRIPTS,
+      });
+
+      return;
+    }
+
     this.apiAIAssistant
       .sendEvent(
         this.agentId,
-        interactionId,
+        trimmedId,
         AIAssistantEventType.CUSTOM_EVENT,
         AIAssistantEventName.GET_TRANSCRIPTS,
         {action}

@@ -29,6 +29,8 @@ export {default as Task} from './services/task/Task';
 export {default as AddressBook} from './services/AddressBook';
 export {default as ApiAIAssistant} from './services/ApiAiAssistant';
 export {AI_SUMMARY_ERROR_CODES} from './constants';
+export {REGION_RECOVERY_EVENTS, REGION_RECOVERY_ERROR_CODES} from './constants';
+export type {RegionRecoveryState} from './types';
 export {default as UserPreference} from './services/UserPreference';
 
 /** Agent Wellness Break notification and action wire values. */
@@ -83,8 +85,16 @@ export {CC_AGENT_EVENTS} from './services/config/types';
  * @enum {string}
  * @category Enums
  */
-export {CC_EVENTS} from './services/config/types';
+export {CC_EVENTS, VOICE_CONNECTION_EVENTS} from './services/config/types';
 export type {CC_EVENTS as ContactCenterEvents} from './services/config/types';
+
+/** Browser voice connection state event and status values */
+export {
+  VOICE_CONNECTION_ERROR,
+  VOICE_CONNECTION_STATUS,
+  VoiceLineStatus,
+  VoiceMobiusSocketStatus,
+} from './types';
 
 // Interfaces
 /** Main types and interfaces for Contact Center functionality */
@@ -95,6 +105,7 @@ export type {
   CCPluginConfig,
   /** WebexSDK interface */
   WebexSDK,
+  VoiceConnectionState,
 } from './types';
 
 // Types
@@ -200,6 +211,12 @@ export type {
   BuddyDetails,
   /** Buddy agents success response */
   BuddyAgentsSuccess,
+  /** V2: channel type for granular agent state */
+  ChannelType,
+  /** V2: state of one channel */
+  AgentChannelTypeStates,
+  /** V2: state of every channel, keyed by channel type */
+  ChannelStates,
 } from './services/agent/types';
 
 /** Config related types */

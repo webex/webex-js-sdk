@@ -14,6 +14,7 @@ import {
   UpdateUserPreferenceRequest,
 } from './services/config/types';
 import {PaginatedResponse, BaseSearchParams} from './utils/PageCache';
+import type {REGION_RECOVERY_ERROR_CODES} from './services/core/constants';
 
 /**
  * Generic type for converting a const enum object into a union type of its values.
@@ -22,6 +23,40 @@ import {PaginatedResponse, BaseSearchParams} from './utils/PageCache';
  * @ignore
  */
 type Enum<T extends Record<string, unknown>> = T[keyof T];
+
+/** Plain lifecycle-error reasons exposed by recovery operations. */
+export type RegionRecoveryErrorCode = Enum<typeof REGION_RECOVERY_ERROR_CODES>;
+
+/**
+ * Complete recovery snapshot. Replace the previous snapshot so omitted fields clear.
+ * `stationLoginRequired` hands off to the app's sign-in flow after SDK recovery ends.
+ * @public
+ */
+export type RegionRecoveryState = {
+  /**
+   * `ready` confirms backend station acceptance.
+   * Voice readiness, Available state and call continuity are independent.
+   */
+  status: 'recovering' | 'ready' | 'stationLoginRequired' | 'unavailable';
+  /** Cause of the current recovery snapshot. */
+  reason:
+    | 'initial-login'
+    | 'reconnect'
+    | 'region-switch'
+    | 'region-mismatch'
+    | 'not-eligible'
+    | 'session-restore-failed'
+    | 'automatic-relogin-disabled'
+    | 'authentication-failed'
+    | 'recovery-failed';
+  trackingId?: string;
+  operation?: 'FAILOVER' | 'FAILBACK';
+  scope?: 'REGION' | 'ORG';
+  homeRegion?: string;
+  retryAfterMs?: number;
+  /** Outcome of the conditional automatic state action, separate from readiness. */
+  autoAvailable?: 'waitingForVoice' | 'requesting' | 'succeeded' | 'failed' | 'cancelled';
+};
 
 /**
  * HTTP methods supported by WebexRequest.
@@ -126,6 +161,13 @@ type ServiceHost = {
   id: string;
   /** Whether this is the home cluster for the user */
   homeCluster?: boolean;
+};
+
+/** Native Services V2 catalogue entry used by internal routing. */
+type DiscoveredService = {
+  id: string;
+  serviceName: string;
+  serviceUrls: {baseUrl: string; priority: number; host?: string}[];
 };
 
 /**
@@ -317,9 +359,28 @@ interface IWebexInternal {
   /** Services discovery and management */
   services: {
     /** Get a service URL by name */
-    get: (service: string) => string;
+    get: (service: string, serviceGroup?: string) => string;
+    /** Read the URLs in a service group. */
+    list?: (priorityHost?: boolean, serviceGroup?: string) => Record<string, string>;
+    /** Update a service group using the existing U2C host-map format. */
+    updateCatalog: (
+      serviceGroup: string,
+      hostMap:
+        | {
+            serviceLinks: Record<string, string>;
+            hostCatalog: Record<string, ServiceHost[]>;
+          }
+        | {services: DiscoveredService[]}
+    ) => unknown;
+    /** Native V2 catalogue and advertised services. */
+    _getCatalog?: () => {
+      serviceGroups: {override: (DiscoveredService & {get: () => string})[]};
+    };
+    _services?: DiscoveredService[];
     /** Wait for service catalog to be loaded */
     waitForCatalog: (service: string) => Promise<void>;
+    /** Refresh authenticated service routing from U2C. */
+    updateServices: (options: {forceRefresh: boolean}) => Promise<unknown>;
     /** Check if current environment is INT (integration) */
     isIntegrationEnvironment: () => boolean;
     /** Host catalog for service discovery */
@@ -402,6 +463,50 @@ export interface WebexSDK {
   logger: Logger;
 }
 
+/** Current browser voice availability. @public */
+export enum VOICE_CONNECTION_STATUS {
+  READY = 'ready',
+  UNAVAILABLE = 'unavailable',
+  NOT_REQUIRED = 'not-required',
+}
+
+/** Stable error codes for browser voice availability failures. @public */
+export enum VOICE_CONNECTION_ERROR {
+  NOT_READY = 'BROWSER_VOICE_NOT_READY',
+}
+
+/** Browser voice line registration states. @public */
+export enum VoiceLineStatus {
+  UNKNOWN = 'unknown',
+  CONNECTING = 'connecting',
+  REGISTERED = 'registered',
+  RECONNECTING = 'reconnecting',
+  RECONNECTED = 'reconnected',
+  UNREGISTERED = 'unregistered',
+  ERROR = 'error',
+}
+
+/** Mobius socket states reported by the Calling SDK. @public */
+export enum VoiceMobiusSocketStatus {
+  UNKNOWN = 'unknown',
+  NOT_IN_USE = 'not-in-use',
+  CONNECTED = 'connected',
+  DISCONNECTED = 'disconnected',
+}
+
+/**
+ * Current browser voice availability and the underlying line and Mobius states.
+ * Mobius socket state is separate from Contact Center WebSocket health.
+ * @public
+ */
+export type VoiceConnectionState = {
+  status: VOICE_CONNECTION_STATUS;
+  lineStatus: VoiceLineStatus;
+  mobiusSocketStatus: VoiceMobiusSocketStatus;
+  reason?: string;
+  retryable?: boolean;
+};
+
 /**
  * An interface for the `ContactCenter` class.
  * The `ContactCenter` package is designed to provide a set of APIs to perform various operations for the Agent flow within Webex Contact Center.
@@ -425,6 +530,13 @@ export interface IContactCenter {
 
   /** Returns the system-managed WellbeingBreak idle code for the registered session. */
   getWellbeingBreakIdleCode(): Promise<Entity>;
+
+  /**
+   * Returns the current browser voice availability snapshot.
+   * @returns Current browser voice state, including line and Mobius socket status
+   * @public
+   */
+  getVoiceConnectionState(): VoiceConnectionState;
 }
 
 /**

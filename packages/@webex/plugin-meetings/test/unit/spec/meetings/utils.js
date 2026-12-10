@@ -18,6 +18,21 @@ describe('plugin-meetings', () => {
     sinon.restore();
   });
   describe('Meetings utils function', () => {
+    describe('#isE2eeEnabledAndSupported', () => {
+      it('requires E2EE config and WebAssembly support', () => {
+        const supportsWasmStub = sinon.stub(WebCapabilities, 'supportsWasm');
+        supportsWasmStub.returns(CapabilityState.CAPABLE);
+
+        assert.isTrue(MeetingsUtil.isE2eeEnabledAndSupported({meetings: {enableE2ee: true}}));
+        assert.isFalse(MeetingsUtil.isE2eeEnabledAndSupported({meetings: {enableE2ee: false}}));
+        assert.isFalse(MeetingsUtil.isE2eeEnabledAndSupported({}));
+        assert.isFalse(MeetingsUtil.isE2eeEnabledAndSupported(undefined));
+
+        supportsWasmStub.returns(CapabilityState.NOT_CAPABLE);
+        assert.isFalse(MeetingsUtil.isE2eeEnabledAndSupported({meetings: {enableE2ee: true}}));
+      });
+    });
+
     describe('#parseDefaultSiteFromMeetingPreferences', () => {
       it('should return the default true site from user preferences', () => {
         const userPreferences = {
@@ -84,6 +99,8 @@ describe('plugin-meetings', () => {
       let isCapableOfReceivingVideoCodecStub;
 
       beforeEach(() => {
+        // Use a fresh logger so warning assertions do not inherit shared Sinon stubs.
+        sinon.stub(LoggerProxy, 'logger').value({warn: sinon.stub()});
         isCapableOfReceivingVideoCodecStub = sinon.stub(
           WebCapabilities,
           'isCapableOfReceivingVideoCodec'
@@ -157,7 +174,6 @@ describe('plugin-meetings', () => {
         });
 
         it('logs a warning and returns false when createOffer throws', async () => {
-          sinon.stub(LoggerProxy.logger, 'warn');
           mockPc.createOffer.rejects(new Error('createOffer failed'));
 
           assert.equal(await MeetingsUtil.hasH264Codec(), false);
@@ -169,7 +185,6 @@ describe('plugin-meetings', () => {
         });
 
         it('logs a warning and returns false when RTCPeerConnection constructor throws', async () => {
-          sinon.stub(LoggerProxy.logger, 'warn');
           global.window.RTCPeerConnection = sinon.stub().throws(new Error('no RTCPeerConnection'));
 
           assert.equal(await MeetingsUtil.hasH264Codec(), false);

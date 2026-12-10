@@ -47,7 +47,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | `module.has_tiers`                   | N/A        | No tier policy exists in this package | Tier |
 | `module.has_ui`                      | N/A        | No view or screen | UI use-case flow |
 | `module.crosses_service_boundaries`  | Applicable | Opens a WebSocket to the Mercury service in `src/socket/socket-base.js` | Cross-boundary use-case flow |
-| `module.holds_client_state`          | Applicable | Private native socket, ping and pong timers, and `expectedSequenceNumber` per instance | Client state model |
+| `module.holds_client_state`          | Applicable | Private native socket, ping and pong timers, and expectedSequenceNumber per instance | Client state model |
 | `module.enforces_domain_rules`       | Applicable | Required open options, allowed close codes, and one open per instance | Business rules and invariants |
 | `module.is_concurrent_async`         | Applicable | Timer-driven ping/pong and forced close; event-driven message and close handling | Concurrency and reactive flow |
 | `module.owns_persistence`            | N/A        | No storage | Data, schema, and migration discipline |
@@ -55,11 +55,11 @@ Related context: [documentation index](../../../docs/index.md) ·
 | `module.exposes_wire_protocol`       | Applicable | Authorization, ping, pong, and ack frames and close-code handling | Protocol and wire format |
 | `module.ui_multi_screen`             | N/A        | No UI | UI flow |
 | `module.large_data_model`            | N/A        | Four small frame shapes | Data model |
-| `module.returns_caller_errors`       | Applicable | `open()`, `close()`, and `send()` reject with errors the parent classifies | Caller-visible failure modes |
-| `module.module_specific_conventions` | Applicable | `socket,<domain>:` log prefix and the `getWebSocketConstructor` platform hook | Module-specific rules |
-| `module.published_package`           | N/A        | `Socket` is exported only through the parent barrel `src/index.js`; the parent spec owns its export stability | Export stability |
+| `module.returns_caller_errors`       | Applicable | open(), close(), and send() reject with errors the parent classifies | Caller-visible failure modes |
+| `module.module_specific_conventions` | Applicable | socket,\<domain\>: log prefix and the getWebSocketConstructor platform hook | Module-specific rules |
+| `module.published_package`           | N/A        | Socket is exported only through the parent barrel `src/index.js`; the parent spec owns its export stability | Export stability |
 | `module.embedded_in_host`            | N/A        | No host embed API | Host integration and theming |
-| `module.has_design_tradeoff`         | Applicable | Private native socket in a `WeakMap`, manual close for `CONNECTING` sockets, and a forced-close timer | Key design trade-off |
+| `module.has_design_tradeoff`         | Applicable | Private native socket in a WeakMap, manual close for CONNECTING sockets, and a forced-close timer | Key design trade-off |
 | `module.has_submodules`              | N/A        | Computed false by the Repo Annotation module_tree.py script | Sub-modules |
 
 ## Evidence register
@@ -139,9 +139,9 @@ source `src/socket/socket-base.js`. Required: `webex-common-sdk`, `webex-common-
 | `MOD-005` | Each inbound frame is JSON-parsed, checked against `expectedSequenceNumber`, acknowledged, and emitted as `pong` when `type` is `pong`, otherwise as `message`, with payload `{data}`. A frame that fails to parse is logged and dropped. | Lost frames are detectable and the service gets acks. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#onmessage()` cases | — | Present |
 | `MOD-006` | `send()` rejects with `INVALID_STATE_ERROR` unless `readyState` is `OPEN`, and JSON-encodes objects. | Avoid native send errors on closed sockets. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#send()` cases | — | Present |
 | `MOD-007` | `_acknowledge()` rejects without an event or `data.id`, resolves without sending when not open, and swallows `INVALID_STATE_ERROR` from `send()`. | Acks must not fail on a socket that is closing. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_acknowledge` | — | Present |
-| `MOD-008` | After authorization, each ping waits `pongTimeout` for a pong. A pong clears the timer, schedules the next ping after `pingInterval`, emits `ping-pong-latency` in milliseconds, and closes with 1000 `Pong mismatch` when its id differs. No pong closes with 1000 `Pong not received`. | Detect dead connections the native socket does not report. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_ping()` cases | — | Present |
-| `MOD-009` | `close()` resolves at once before `open()` or when already closing or closed, rejects codes outside `INV-002`, defaults to code 1000 and reason `Done`, and resolves on the native close event. A `CONNECTING` socket runs the close handler at once with the requested code. Without a close event within `forceCloseDelay`, the close handler runs with the fallback `INV-003`. | Callers get a settled promise even when the server never answers. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#close()` cases | — | Present |
-| `MOD-010` | The post-open close handler clears both timers, applies `MOD-011`, emits `close`, and removes every listener. | No late pong handling and no retained listeners. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#onclose()` | — | Present |
+| `MOD-008` | After authorization, each ping waits `pongTimeout` for a pong. A pong clears the timer, schedules the next ping after `pingInterval`, emits `ping-pong-latency` in milliseconds, and closes with 1000 `Pong mismatch` when its id differs. No pong closes with 1000 `Pong not received`. Heartbeat becomes inactive when a close request is accepted or a close event arrives; late pongs cannot schedule another ping, and `_ping()` resolves without sending while stopping or when the transport is not open. Ping-send rejection is logged and handled inside the heartbeat; the existing missed-pong deadline still detects a failed open connection. | Detect dead connections the native socket does not report. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_ping()` cases | — | Present |
+| `MOD-009` | `close()` resolves at once before `open()` or when already closing or closed, rejects codes outside `INV-002`, defaults to code 1000 and reason `Done`, stops heartbeat timers when native closure is accepted, and resolves on the native close event. Invalid close codes or a throwing native close leave heartbeat active; a native close failure cancels the fallback timer and restores the previous native close handler. A `CONNECTING` socket runs the close handler at once with the requested code. Without a close event within `forceCloseDelay`, the close handler runs with the fallback `INV-003`. If a close listener throws, `close()` rejects with that error and listener cleanup still runs, including the forced and `CONNECTING` paths. | Callers get a settled promise even when the server never answers. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#close()` cases | — | Present |
+| `MOD-010` | The post-open close handler stops heartbeat, clears both timers, applies `MOD-011`, emits `close`, and removes every listener even if a close listener throws. | No late pong handling and no retained listeners. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#onclose()` | — | Present |
 | `MOD-011` | A 1005 close with reason `replaced` becomes 4000; with reason `authentication failed` or `authentication did not happen within the timeout window of 30000 seconds.` it becomes 1008. Reasons are compared lower-cased. | Some browsers drop close codes but keep reasons. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `when it receives close code 1005` | — | Present |
 | `MOD-012` | The proxy getters read the private native socket; `getWebSocketConstructor()` is replaced by `ws` in Node and by the first global `WebSocket` or `MozWebSocket` in browsers. | One class serves both platforms. | `src/socket/socket-base.js`, `src/socket/socket.js`, `src/socket/socket.shim.js` | `test/unit/spec/socket.js` proxy cases | The unit spec stubs the hook, so neither platform file is unit-tested | Weak |
 
@@ -165,8 +165,8 @@ Transport: JSON text frames over WebSocket to the Mercury service; events and pr
 | --------------- | ----------------- | ------------------- | ----------------------------- |
 | Open and authorize | `open()` → native open → auth frame → readiness message → resolve | Open diagram below | Pre-open close rejects with mapped error |
 | Keepalive | ping → pong or timeout | Keepalive diagram below | Timeout and mismatch close with 1000 |
-| Inbound frame | parse → sequence check → ack → emit | `MOD-005` | Parse errors logged |
-| Send | `send()` → native send | `MOD-006` | `INVALID_STATE_ERROR` |
+| Inbound frame | parse → sequence check → ack → emit | MOD-005 | Parse errors logged |
+| Send | `send()` → native send | MOD-006 | `INVALID_STATE_ERROR` |
 | Close | `close()` → native close or forced close | State machine section | Forced close after `forceCloseDelay` |
 
 Open and authorize:
@@ -345,6 +345,8 @@ outside `INV-002`; `send()` outside `Ready`.
 
 ## Pitfalls and constraints
 
+Heartbeat shutdown is separate from Mercury disconnect completion. A delayed native close must not allow a pending ping or late pong to restart heartbeat. The `heartbeat during delayed close` unit group covers these interleavings with fake timers and a native transport held in `CLOSING`. This does not change public `send()` rejection or the parent reconnect/close-code policy.
+
 - `_authorize()` waits with `once('message', …)`. If the first message after authorization is not a
   readiness message, or has no `data.data`, the listener is consumed and `open()` never resolves.
   Found by code reading; no test sends a different first message.
@@ -387,8 +389,8 @@ outside `INV-002`; `send()` outside `Ready`.
 | `MOD-004` | Unit | `test/unit/spec/socket.js` | none found | Non-readiness first message |
 | `MOD-005`, `MOD-007` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` missing id case | Unhandled rejection path |
 | `MOD-006` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` not-open case | — |
-| `MOD-008` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` timeout and mismatch | — |
-| `MOD-009`, `INV-002`, `INV-003` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` invalid code and `manually triggers close handler when socket is still connecting` | — |
+| `MOD-008` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` timeout, mismatch, delayed close, late pong, non-open transport and handled ping-send failure | — |
+| `MOD-009`, `INV-002`, `INV-003` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` invalid code or throwing native close retains heartbeat, throwing native/forced/connecting close listeners reject and clean up, delayed native close, and manually triggers close handler when socket is still connecting | — |
 | `MOD-010`, `MOD-011` | Unit | `test/unit/spec/socket.js` | none found | — |
 | `MOD-012` | Unit | `test/unit/spec/socket.js` | none found | Platform hooks in `src/socket/socket.js` and `src/socket/socket.shim.js` |
 

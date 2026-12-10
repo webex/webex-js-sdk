@@ -7451,7 +7451,7 @@ __metadata:
     "@web/dev-server": 0.4.5
     "@webex/common": "workspace:*"
     "@webex/common-timers": "workspace:*"
-    "@webex/internal-media-core": 2.32.1
+    "@webex/internal-media-core": 2.32.4
     "@webex/internal-plugin-device": "workspace:*"
     "@webex/internal-plugin-feature": "workspace:*"
     "@webex/internal-plugin-metrics": "workspace:*"
@@ -7476,23 +7476,10 @@ __metadata:
     jest: 29.3.1
     jest-html-reporters: 3.0.11
     jest-junit: 13.0.0
-    karma: 6.4.3
-    karma-chai: 0.1.0
-    karma-chrome-launcher: 3.1.0
-    karma-coverage: 2.0.3
-    karma-firefox-launcher: 2.1.1
-    karma-junit-reporter: 2.0.1
-    karma-mocha: 2.0.1
-    karma-mocha-reporter: 2.2.5
-    karma-safari-launcher: 1.0.0
-    karma-sauce-launcher: 4.3.6
-    karma-typescript: 5.5.3
-    karma-typescript-es6-transform: 5.5.3
     lodash: ^4.17.21
     mocha: 10.6.0
     platform: 1.3.6
     prettier: 2.5.1
-    puppeteer: 22.13.0
     rimraf: 3.0.2
     rollup: 2.68.0
     rollup-plugin-polyfill-node: 0.8.0
@@ -7804,23 +7791,23 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@webex/internal-media-core@npm:2.32.1":
-  version: 2.32.1
-  resolution: "@webex/internal-media-core@npm:2.32.1"
+"@webex/internal-media-core@npm:2.32.4":
+  version: 2.32.4
+  resolution: "@webex/internal-media-core@npm:2.32.4"
   dependencies:
     "@babel/runtime": ^7.18.9
     "@babel/runtime-corejs2": ^7.25.0
     "@webex/rtcstats": ^1.5.5
     "@webex/ts-sdp": 1.8.2
     "@webex/web-capabilities": ^1.13.1
-    "@webex/web-client-media-engine": 3.47.3
+    "@webex/web-client-media-engine": 3.47.4
     events: ^3.3.0
     ip-anonymize: ^0.1.0
     typed-emitter: ^2.1.0
     uuid: ^8.3.2
     webrtc-adapter: ^8.1.2
     xstate: ^4.30.6
-  checksum: 7ce80ff670dc07bbd8a86b63042d00449eba2d8a91181d036c4278fb80eb2964ff329175e8c085b375d41eb5af671a84706eae6320659aec50fc327806cd5db6
+  checksum: f69280b08e143914921955fe11f892f2e543260d12090e615718fc3a37b7bb51632d0142fa270b17c7771cfb7a41c4964c77458559aa53d7c91df28e180c7dc0
   languageName: node
   linkType: hard
 
@@ -8160,10 +8147,12 @@ __metadata:
     "@webex/eslint-config-legacy": "workspace:*"
     "@webex/jest-config-legacy": "workspace:*"
     "@webex/legacy-tools": "workspace:*"
+    "@webex/plugin-people": "workspace:*"
     "@webex/test-helper-chai": "workspace:*"
     "@webex/test-helper-mock-webex": "workspace:*"
     "@webex/webex-core": "workspace:*"
     asn1js: 3.0.10
+    base64-js: 1.5.1
     eslint: ^8.24.0
     jsdom: 19.0.0
     jsdom-global: 3.0.2
@@ -8694,13 +8683,13 @@ __metadata:
     "@babel/preset-typescript": 7.22.11
     "@webex/babel-config-legacy": "workspace:*"
     "@webex/eslint-config-legacy": "workspace:*"
-    "@webex/internal-media-core": 2.32.1
+    "@webex/internal-media-core": 2.32.4
     "@webex/jest-config-legacy": "workspace:*"
     "@webex/legacy-tools": "workspace:*"
     "@webex/test-helper-chai": "workspace:*"
     "@webex/test-helper-mock-webex": "workspace:*"
     "@webex/ts-events": ^1.1.0
-    "@webex/web-media-effects": 2.39.0
+    "@webex/web-media-effects": 2.40.0
     eslint: ^8.24.0
     jsdom-global: 3.0.2
     prettier: ^2.7.1
@@ -8963,9 +8952,10 @@ __metadata:
     "@types/jsdom": ^21
     "@webex/babel-config-legacy": "workspace:*"
     "@webex/common": "workspace:*"
+    "@webex/env-config-legacy": "workspace:*"
     "@webex/eslint-config-legacy": "workspace:*"
     "@webex/event-dictionary-ts": ^1.0.2215
-    "@webex/internal-media-core": 2.32.1
+    "@webex/internal-media-core": 2.32.4
     "@webex/internal-plugin-conversation": "workspace:*"
     "@webex/internal-plugin-device": "workspace:*"
     "@webex/internal-plugin-identity": "workspace:*"
@@ -8985,6 +8975,7 @@ __metadata:
     "@webex/test-helper-mock-webex": "workspace:*"
     "@webex/test-helper-retry": "workspace:*"
     "@webex/test-helper-test-users": "workspace:*"
+    "@webex/test-users": "workspace:*"
     "@webex/ts-sdp": ^1.8.1
     "@webex/web-capabilities": ^1.13.1
     "@webex/webex-core": "workspace:*"
@@ -9634,9 +9625,11 @@ __metadata:
     chai: ^4.3.4
     chai-as-promised: ^7.1.1
     eslint: ^8.24.0
+    jest: ^29.3.1
     lodash: ^4.17.21
     node-random-name: ^1.0.1
     prettier: ^2.7.1
+    sinon: ^9.2.4
     uuid: ^3.3.2
   languageName: unknown
   linkType: soft
@@ -9682,22 +9675,22 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@webex/web-client-media-engine@npm:3.47.3":
-  version: 3.47.3
-  resolution: "@webex/web-client-media-engine@npm:3.47.3"
+"@webex/web-client-media-engine@npm:3.47.4":
+  version: 3.47.4
+  resolution: "@webex/web-client-media-engine@npm:3.47.4"
   dependencies:
     "@webex/json-multistream": ^2.4.3
     "@webex/rtcstats": ^1.5.5
     "@webex/ts-events": ^1.2.1
     "@webex/ts-sdp": 1.8.2
     "@webex/web-capabilities": ^1.13.1
-    "@webex/web-media-effects": 2.39.0
-    "@webex/webrtc-core": 2.15.1
+    "@webex/web-media-effects": 2.40.0
+    "@webex/webrtc-core": 2.15.3
     async: ^3.2.4
     js-logger: ^1.6.1
     typed-emitter: ^2.1.0
     uuid: ^8.3.2
-  checksum: 1babda72a779ebab47253eebbbb988d140991d81356fb4977017d6b69fc8343f88f484e741324dfb174d1bc2780bf7df5de96248a6f4c6e7b59e50975b86f5b1
+  checksum: 00e69984280143fbcdaed7f0184988f8a5a16ba8e2bc06d1f511a5ce794dccddf16955df120d7b016bcf83b1d076799e44c505e73a94ac097a93a9d8e8ebc8aa
   languageName: node
   linkType: hard
 
@@ -9720,9 +9713,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@webex/web-media-effects@npm:2.39.0":
-  version: 2.39.0
-  resolution: "@webex/web-media-effects@npm:2.39.0"
+"@webex/web-media-effects@npm:2.40.0":
+  version: 2.40.0
+  resolution: "@webex/web-media-effects@npm:2.40.0"
   dependencies:
     "@webex/ladon-ts": ^5.10.0
     "@webex/web-capabilities": ^1.13.1
@@ -9732,7 +9725,7 @@ __metadata:
     uuid: ^9.0.1
     worker-timers: ^8.0.21
     yarn: ^1.22.22
-  checksum: 6dd6efa0b69bc1874a1d8abcc99e79ffd16d5c855f50ceb895214b4a89bb5029e0b2466d7300ef01dcdc96db2a6476108b7bfa50b0ffd1eceb3f2f0e75de3fee
+  checksum: ddf66f0086bfefcb6bbfea1e03f650ad98f7744248b8d1afeff38d0a31bd5df5821489dcd747406b900e0cf719e1ce5393968e5259d84b28779d3af582febe08
   languageName: node
   linkType: hard
 
@@ -9840,18 +9833,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@webex/webrtc-core@npm:2.15.1":
-  version: 2.15.1
-  resolution: "@webex/webrtc-core@npm:2.15.1"
+"@webex/webrtc-core@npm:2.15.3":
+  version: 2.15.3
+  resolution: "@webex/webrtc-core@npm:2.15.3"
   dependencies:
     "@webex/ts-events": ^1.2.1
     "@webex/web-capabilities": ^1.13.1
-    "@webex/web-media-effects": 2.39.0
+    "@webex/web-media-effects": 2.40.0
     events: ^3.3.0
     js-logger: ^1.6.1
     typed-emitter: ^2.1.0
     webrtc-adapter: ^8.1.2
-  checksum: 253d9842b36e562e5bfe5c1c7758a989122163d95840a1b7116a9bb94a32558902f036d8e2225c46e0b98ead506008e0e612bef819840c59cdc7f1c8b383bfbc
+  checksum: 87b86a647ecf656aea2b42956cf7236e10166dce969b58991eaa5269c91f84bfbc442c2a25138b4fb3eeb897ab0de6e43df5d60a82f6396700dc3b833bd4b93d
   languageName: node
   linkType: hard
 
@@ -11629,7 +11622,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"base64-js@npm:*, base64-js@npm:^1.0.2, base64-js@npm:^1.3.0, base64-js@npm:^1.3.1, base64-js@npm:^1.5.1":
+"base64-js@npm:*, base64-js@npm:1.5.1, base64-js@npm:^1.0.2, base64-js@npm:^1.3.0, base64-js@npm:^1.3.1, base64-js@npm:^1.5.1":
   version: 1.5.1
   resolution: "base64-js@npm:1.5.1"
   checksum: 669632eb3745404c2f822a18fc3a0122d2f9a7a13f7fb8b5823ee19d1d2ff9ee5b52c53367176ea4ad093c332fd5ab4bd0ebae5a8e27917a4105a4cfc86b1005
@@ -26238,10 +26231,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"node-forge@npm:^1, node-forge@npm:^1.2.1":
-  version: 1.4.0
-  resolution: "node-forge@npm:1.4.0"
-  checksum: c97c634d4d483aae815677db5b1bd14bfea4d873ab48817e020610a2b4d8bc6b3e77994860189b44151ff8e0842c0c4ba6faa80b9a6e6fbd6989865e8eb80b96
+"node-forge@npm:^1.4.3":
+  version: 1.4.3
+  resolution: "node-forge@npm:1.4.3"
+  checksum: 4ddd9d9eaf2f1b67282af205546ea53665b7e3853fea46c5cd7350fbcb949c1264609e6c03eca99ee8ba605dd5f51feac8be8130ac5afb528d9ae7749f70d077
   languageName: node
   linkType: hard
 

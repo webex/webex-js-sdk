@@ -21,6 +21,8 @@ describe('webex-core', () => {
         })
       );
 
+      afterEach('log out fixture clients', () => webex?.logout({noRedirect: true}));
+
       describe('#downscope()', () => {
         it('retrieves an access token with a subset of scopes', () => {
           webex = new WebexCore({credentials: user.token});

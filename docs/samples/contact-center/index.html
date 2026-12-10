@@ -12,6 +12,13 @@
 </head>
 
 <body>
+  <dialog id="region-recovery-dialog" aria-labelledby="region-recovery-heading"
+    aria-describedby="region-recovery-description">
+    <h2 id="region-recovery-heading">Reconnecting to Contact Center</h2>
+    <p id="region-recovery-description">Please stay on this page while your station reconnects.</p>
+    <progress aria-label="Reconnecting"></progress>
+  </dialog>
+
   <!-- Expand and Collapse -->
   <div class="box global-toggle-btn-wrapper">
     <button onclick="expandAll()" class="global-toggle-btn" title="Expand all">
@@ -109,6 +116,7 @@
               <button id="webexcc-deregister" type="button" class="btn-code" disabled
                 style="color: white;">webex.cc.unregister()</button>
               <p id="ws-connection-status" class="status-par">Not Subscribed</p>
+              <p id="region-recovery-status" role="status" class="status-par"></p>
             </div>
           </fieldset>
         </form>
@@ -249,6 +257,10 @@
               </fieldset>
               <fieldset style="display: flex; flex-direction: column; align-items: flex-start; gap: 10px;">
                 <legend>Agent status</legend>
+                <p id="agent-state-mode" aria-live="polite">Agent state mode: not registered</p>
+                <p id="voice-connection-state" aria-live="polite">Browser voice: not-required</p>
+
+                <div id="legacy-agent-state">
                 <select name="idleCodesDropdown" id="idleCodesDropdown" class="form-control w-auto my-3"
                   onchange="handleAgentStatus(event)">
                   <option value="" selected hidden>Select Idle Codes</option>
@@ -258,6 +270,13 @@
                   Status</button>
                 <div class="timer-container my-3">
                   <span id="timerDisplay">00:00:00</span>
+                </div>
+                </div>
+
+                <!-- V2: Granular Agent State, mirrors the cc-widgets GranularAgentState (hidden until a V2 session is detected) -->
+                <div id="granular-agent-state" style="display: none;">
+                  <div id="granular-agent-state-container" class="granular-agent-state-container" aria-live="off">
+                  </div>
                 </div>
               </fieldset>
             </div>

@@ -432,7 +432,7 @@ flowchart TB
         Mercury[Mercury WebSocket]
         Mobius[Mobius API]
         MobiusWss[Mobius WebSocket<br/>wss://...]
-        DS[ds.ciscospark.com<br/>Region Discovery]
+        DS[sqdiscovery.webex.com<br/>Region Discovery]
     end
 
     App -->|createClient| CC
@@ -490,7 +490,7 @@ sequenceDiagram
     participant API as APIRequest
     participant MS as MobiusSocket
     participant Line as Line
-    participant DS as ds.ciscospark.com
+    participant DS as sqdiscovery.webex.com
     participant Mobius as Mobius API
 
     App->>CC: createClient(webex, config)
@@ -799,7 +799,7 @@ const callingClient = await createClient(webex, {
 The `createClient` factory instantiates `CallingClient` and calls `init()`, which:
 
 1. Performs ICE warmup (Windows Chromium only)
-2. Discovers Mobius servers: requests the U2C `serviceLinks.mobius` host first (region/country from SDK config or `ds.ciscospark.com`), then remaining catalog clusters only on non-final failure
+2. Discovers Mobius servers: requests the U2C `serviceLinks.mobius` host first (region/country from SDK config or `sqdiscovery.webex.com`), then remaining catalog clusters only on non-final failure
 3. Creates a Line object internally, handing it `localAudioStream` so that it can discover the client's host ip addresses when it registers
 
 **Note:** `init()` does NOT register the line. The application must call `line.register()` explicitly after obtaining the line via `getLines()`.
@@ -891,6 +891,7 @@ const devices = await callingClient.getDevices();
 - Mobius WSS is enabled only by the WDM developer flag or the allow-listed local override; absence of a WSS URL falls back to HTTP.
 - Async `registration.down` events go to Registration; other Mobius async events go to CallManager.
 - Active calls defer disruptive re-registration until calls clear. Evidence: `src/CallingClient/CallingClient.ts`, `src/CallingClient/utils/wsFeatureFlag.ts`, `src/CallingClient/utils/request.ts`.
+- Outbound-call destination addresses are strictly validated against the fully-anchored `MAKE_CALL_PHONE_REGEX` (`/^[\d\s()*#+.-]+$/`), which requires the entire address to consist only of valid dial characters before a `tel:` URI is formed; addresses that do not match are rejected. The unanchored `VALID_PHONE_REGEX` (`/[\d\s()*#+.-]+/`) remains available for partial-match consumers such as caller-id resolution. Evidence: `src/CallingClient/constants.ts`.
 
 ## Concurrency & Reactive Flow
 
