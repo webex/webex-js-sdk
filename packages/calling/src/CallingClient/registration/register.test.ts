@@ -1750,13 +1750,15 @@ describe('Registration Tests', () => {
 
       /* Capture the handler promise so its pending state can be asserted against re-registration. */
       let handlerSettled = false;
-      const handlerPromise = (reg.webWorker.onmessage({
-        data: {
-          type: WorkerMessageType.KEEPALIVE_FAILURE,
-          err: {statusCode: 404},
-          keepAliveRetryCount: 1,
-        },
-      } as MessageEvent) as unknown as Promise<void>).then(() => {
+      const handlerPromise = (
+        reg.webWorker.onmessage({
+          data: {
+            type: WorkerMessageType.KEEPALIVE_FAILURE,
+            err: {statusCode: 404},
+            keepAliveRetryCount: 1,
+          },
+        } as MessageEvent) as unknown as Promise<void>
+      ).then(() => {
         handlerSettled = true;
       });
       await flushPromises();
