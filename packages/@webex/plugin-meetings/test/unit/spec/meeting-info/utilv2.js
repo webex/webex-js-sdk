@@ -9,6 +9,8 @@ import MeetingInfoUtil from '@webex/plugin-meetings/src/meeting-info/utilv2';
 import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
 import LoggerConfig from '@webex/plugin-meetings/src/common/logs/logger-config';
 
+// Conversation URL detection is covered in conversation-url.js, which tests both
+// meeting-info helpers against the v1 and v2 service catalogs.
 describe('plugin-meetings', () => {
   const logger = {
     log: () => {},
@@ -25,7 +27,12 @@ describe('plugin-meetings', () => {
 
   describe('Meeting Info Utils V2', () => {
     beforeEach(() => {
-      MeetingInfoUtil.getHydraId = sinon.stub().returns(false);
+      sinon.stub(MeetingInfoUtil, 'getHydraId').returns(false);
+    });
+
+    afterEach(() => {
+      // Don't leave helper stubs installed for other test suites.
+      sinon.restore();
     });
 
     describe('#getDestinationType', () => {
@@ -67,7 +74,7 @@ describe('plugin-meetings', () => {
       });
 
       it('for conversation url ', async () => {
-        MeetingInfoUtil.isConversationUrl = sinon.stub().returns(true);
+        sinon.stub(MeetingInfoUtil, 'isConversationUrl').returns(true);
         const res = await MeetingInfoUtil.getDestinationType({
           destination: 'https://conv-a.wbx2.com/conversation/api/v1/conversations/bfb49280',
         });
