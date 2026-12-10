@@ -129,6 +129,39 @@ describe('webex-core', () => {
       });
     });
 
+    describe('#get override precedence', () => {
+      const name = 'conversation';
+      const override = 'https://override.example.com/conversation/api/v1';
+
+      beforeEach(() => {
+        webex.config.services = {discovery: {}, allowedDomains: [], override: {[name]: override}};
+        services.initConfig();
+        const hostMap = services._formatReceivedHostmap(serviceHostmapV2);
+        catalog.updateServiceGroups('postauth', hostMap.services, hostMap.timestamp);
+      });
+
+      it.each([undefined, true, false])(
+        'prefers the configured service override with unscoped group %p',
+        (group) => {
+          assert.strictEqual(services.get(name, group), override);
+        }
+      );
+
+      it('preserves explicit catalog-group selection', () => {
+        const clusterId = serviceHostmapV2.activeServices[name];
+
+        assert.strictEqual(services.get(name, 'override'), override);
+        assert.strictEqual(services.get(name, 'postauth'), catalog.get(clusterId, 'postauth'));
+        assert.isUndefined(services.get(name, 'signin'));
+      });
+
+      it('still resolves an explicit cluster ID', () => {
+        const clusterId = serviceHostmapV2.activeServices[name];
+
+        assert.strictEqual(services.get(clusterId), catalog.get(clusterId, 'postauth'));
+      });
+    });
+
     describe('#initialize', () => {
       it('initFailed is false when initialization succeeds and credentials are available', async () => {
         services.listenToOnce = sinon.stub();
@@ -1028,12 +1061,12 @@ describe('webex-core', () => {
       beforeEach(() => {
         serviceHostmap = serviceHostmapV2;
         formattedHM = services._formatReceivedHostmap(serviceHostmap);
+        catalog.updateServiceGroups('postauth', formattedHM.services, formattedHM.timestamp);
 
         services.initServiceCatalogs = sinon.stub().returns(Promise.resolve());
         services.webex.credentials = {
           getOrgId: sinon.stub().returns('')
         };
-        catalog.status = {};
       });
 
       it('switches properly when id exists', async () => {
@@ -1052,6 +1085,37 @@ describe('webex-core', () => {
         });
 
         assert.equal(services._activeServices.conversation, 'urn:TEAM:me-central-1_d:conversation');
+      });
+
+      [
+        {names: ['whiteboardWebappUrl'], remove: false, refresh: true},
+        {names: ['whiteboardWebappUrl', 'board'], remove: false, refresh: false},
+        {names: ['board'], remove: true, refresh: true},
+      ].forEach(({names, remove, refresh}) => {
+        it(`validates the current named destination for ${names.join(', ')}${
+          remove ? ' after removal' : ''
+        }`, async () => {
+          const clusterId = 'urn:TEAM:remote:board';
+          services.updateCatalog('postauth', {
+            services: names.map((serviceName) => ({
+              id: clusterId,
+              serviceName,
+              serviceUrls: [{baseUrl: `https://board.example.com/${serviceName}`, priority: 1}],
+            })),
+          });
+          if (remove) catalog.updateServiceGroups('postauth', []);
+          const previous = {...services._activeServices};
+
+          await services.switchActiveClusterIds({board: clusterId});
+
+          if (refresh) {
+            assert.calledOnceWithExactly(services.initServiceCatalogs, true);
+            assert.deepEqual(services._activeServices, previous);
+          } else {
+            assert.notCalled(services.initServiceCatalogs);
+            assert.equal(services._activeServices.board, clusterId);
+          }
+        });
       });
 
       it('makes request to fetch when id does not exist', async () => {
@@ -1147,6 +1211,18 @@ describe('webex-core', () => {
           qs: {format: 'U2CV2', useCatalogOverride: true},
           headers: {},
         });
+      });
+
+      it('busts the HTTP cache on a forced refresh without sending timestamp', async () => {
+        sinon.stub(services, '_formatReceivedHostmap').resolves('map response');
+        sinon.stub(services, 'request').resolves({});
+
+        await services._fetchNewServiceHostmap({from: 'limited', forceRefresh: true});
+
+        const {qs} = services.request.firstCall.args[0];
+
+        assert.notProperty(qs, 'timestamp');
+        assert.isNumber(qs._);
       });
 
       it('checks service request rejects', async () => {
@@ -1294,7 +1370,7 @@ describe('webex-core', () => {
 
       it('has hostCatalog updated', () => {
         services._services = [
-          {id: 'urn:TEAM:us-east-2_a:conversation'},
+          {id: 'urn:TEAM:us-east-2_a:conversation', serviceName: 'conversation'},
           {id: 'test-left-over-services'},
         ];
         services._formatReceivedHostmap(serviceHostmap);
@@ -1710,6 +1786,7 @@ describe('webex-core', () => {
         // default current env
         services.webex.config = services.webex.config || {};
         services.webex.config.services = services.webex.config.services || {discovery: {}};
+        services.webex.config.services.servicesNotNeedValidation = [];
         services.webex.config.services.discovery.u2c =
           services.webex.config.services.discovery.u2c || 'https://u2c.svc.webex.com/u2c/api/v1';
         services.webex.config.fedramp =
@@ -1729,6 +1806,53 @@ describe('webex-core', () => {
         if (services._getLocalStorageSafe && services._getLocalStorageSafe.restore) {
           services._getLocalStorageSafe.restore();
         }
+      });
+
+      [false, true].forEach((wrapped) => {
+        it(`restores service lookups and host metadata from a ${
+          wrapped ? 'wrapped' : 'legacy'
+        } cached hostmap`, async () => {
+          const hostMap = JSON.parse(JSON.stringify(serviceHostmapV2));
+          const clusterId = hostMap.activeServices.conversation;
+          const service = hostMap.services.find(({id}) => id === clusterId);
+          const expectedUrl = service.serviceUrls[0].baseUrl;
+          window.localStorage.setItem(
+            CATALOG_CACHE_KEY_V2,
+            JSON.stringify({
+              cachedAt: Date.now(),
+              postauth: wrapped ? {hostMap} : hostMap,
+            })
+          );
+
+          assert.isTrue(await services._loadCatalogFromCache());
+          catalog.isReady = true;
+
+          assert.strictEqual(services.get('conversation'), expectedUrl);
+          assert.strictEqual(await services.waitForService({name: 'conversation'}), expectedUrl);
+          assert.deepEqual(services._activeServices, hostMap.activeServices);
+          assert.deepEqual(services._services, hostMap.services);
+          assert.isTrue(services.isValidHost(new URL(expectedUrl).host));
+        });
+      });
+
+      it('does not restore service mappings from a rejected preauth selection', async () => {
+        const hostMap = JSON.parse(JSON.stringify(serviceHostmapV2));
+        window.localStorage.setItem(
+          CATALOG_CACHE_KEY_V2,
+          JSON.stringify({
+            cachedAt: Date.now(),
+            preauth: {
+              hostMap,
+              meta: {selectionType: 'mode', selectionValue: 'DEFAULT_BY_PROXIMITY'},
+            },
+          })
+        );
+
+        await services._loadCatalogFromCache();
+
+        assert.deepEqual(services._activeServices, {});
+        assert.deepEqual(services._services, []);
+        assert.isUndefined(services.get('conversation'));
       });
 
       it('stores selection metadata and env on cache write for preauth', async () => {

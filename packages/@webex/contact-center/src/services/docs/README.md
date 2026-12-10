@@ -70,7 +70,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | Evidence | What it establishes |
 | --- | --- |
 | `src/services/index.ts` | The `Services` singleton and its constructor wiring (What Services creates, in Design overview); a code comment on the RTD manager says its reconnection logic is still to be implemented |
-| `src/services/constants.ts` | `WCC_API_GATEWAY`, `POST_AUTH`, the RTMS domain constants, `ALLOWED_RTMS_DOMAIN`, API path constants, `WEB_RTC_PREFIX`, `WEBSOCKET_EVENT_TIMEOUT`, `METHODS`, and the AI Assistant URL template and environment map |
+| `src/services/constants.ts` | `WCC_API_GATEWAY`, `POST_AUTH`, the RTMS domain constants, `ALLOWED_RTMS_DOMAINS`, API path constants, `WEB_RTC_PREFIX`, `WEBSOCKET_EVENT_TIMEOUT`, `METHODS`, and the AI Assistant URL template and environment map |
 | `src/cc.ts` | The READY callback that creates this module's collaborators, the wellness context provider, and the station-login and wxApp call sites (parent spec) |
 | `src/services/AddressBook.ts`, `src/services/EntryPoint.ts`, `src/services/Queue.ts` | Direct REST paginated list services, their default policies, cache use, metrics, and error propagation |
 | `src/services/UserPreference.ts` | Direct REST CRUD for user preferences |
@@ -78,7 +78,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | `src/services/WebCallingService.ts` | Browser calling over `@webex/calling`, line registration, voice connection state, call-to-task mapping |
 | `src/services/WebexCrossClientService.ts`, `src/services/AnswerCallOnWebexService.ts`, `src/services/WxAppTelephonyMercurySync.ts`, `src/services/wxAppDiagnosticLogging.ts`, `src/services/wxAppTelephonyUtils.ts` | wxApp Better Together: usersub publish, Hydra telephony REST, Mercury mute sync, diagnostics, call-not-found classification |
 | `src/services/core/Utils.ts` | `isAllowedUrlHost` (hostname equals or ends with `.` plus an allowed domain) and `getErrorDetails` used by these services |
-| `test/unit/spec/cc.ts` | READY calls `Services.getInstance` (mocked); no direct test of the `Services` constructor |
+| `test/unit/spec/cc.ts` | READY calls `Services.getInstance` (mocked); real CC wiring tests also exercise the constructor |
 | `test/unit/spec/services/AddressBook.ts`, `test/unit/spec/services/EntryPoint.ts`, `test/unit/spec/services/Queue.ts`, `test/unit/spec/services/UserPreference.ts` | Request shapes, defaults, overrides, cache behavior, metrics, and failures of the data services |
 | `test/unit/spec/services/ApiAiAssistant.ts`, `test/unit/spec/services/WebCallingService.ts` | Wellness, transcript validation, RTD correlation; line registration, RTMS fallback, voice state |
 | `test/unit/spec/services/WebexCrossClientService.ts`, `test/unit/spec/services/AnswerCallOnWebexService.ts`, `test/unit/spec/services/WxAppTelephonyMercurySync.ts`, `test/unit/spec/services/wxAppDiagnosticLogging.ts` | The wxApp Better Together services |
@@ -175,7 +175,7 @@ Use [`constants.ts`](../constants.ts) as the canonical source for service-level 
 - `WEB_RTC_PREFIX` — `webrtc-` prefix that `cc.ts` puts before the agent id to form the browser device id
 - `WEBSOCKET_EVENT_TIMEOUT` — defined as `20000` ms in `src/services/constants.ts` but not used by AqmReqs; active AQM correlation defaults to Core's `TIMEOUT_REQ = 20000`
 - `DEFAULT_RTMS_DOMAIN`, `WCC_CALLING_RTMS_DOMAIN` — RTMS/WebRTC domain constants
-- `ALLOWED_RTMS_DOMAIN` — trusted RTMS domain suffix (`rtmsprod.net`); a catalog-provided RTMS host is used only when its hostname equals or is a subdomain of this value, otherwise `DEFAULT_RTMS_DOMAIN` is used
+- `ALLOWED_RTMS_DOMAINS` — trusted RTMS domain suffixes (`rtmsprod.net` for production and `rtmslab.net` for integration, QA, and load environments); a catalog-provided RTMS host is used only when its hostname equals or is a subdomain of one of these values, otherwise `DEFAULT_RTMS_DOMAIN` is used
 - `POST_AUTH`, `DEREGISTER_WEBCALLING_LINE_MSG`, `METHODS` — catalog wait key, log message, and method name constants used by `WebCallingService`
 - `AI_ASSISTANT_API_URLS`, `AI_ASSISTANT_BASE_URL_TEMPLATE`, `AI_ASSISTANT_ENV_MAP` — AI Assistant paths and the gateway-host-to-environment map used by `ApiAIAssistant`
 
@@ -186,7 +186,7 @@ Use [`constants.ts`](../constants.ts) as the canonical source for service-level 
 | Host Webex SDK (`webex`) | Host Webex SDK READY lifecycle and authenticated request facilities: `webex.request`, `webex.credentials.getOrgId()`, `webex.internal.services`, `webex.internal.device`, `webex.internal.mercury` | Request errors propagate to the caller; a missing catalog host or Mercury is handled per service (Caller-visible failure modes) |
 | `WebexRequest` (core sub-module) | `WebexRequest` initialized by ContactCenter before `Services.getInstance()`; the data services, UserPreference, AgentConfigService, and AqmReqs send through it | Rejections are rethrown unchanged |
 | WCC API gateway and WebSockets (contracts `wxcc-api-gateway`, `wxcc-websocket-notifications`) | WCC REST endpoints plus primary Contact Center and RTD WebSocket transports | HTTP errors reject; socket loss is handled by ConnectionService for the primary socket only |
-| `@webex/calling` (contract `webex-calling-sdk`) | `@webex/calling` for browser calling: `createClient`, the line, and `ICall` events | Registration rejects on line error or after 20 seconds |
+| `@webex/calling` (contract `webex-calling-sdk`) | `@webex/calling` for browser calling: `createMicrophoneStream`, `createClient` with optional `localAudioStream`, the line, and `ICall` events | Capture failure or missing audio permits client creation and registration; the line-registration wait rejects on line error or after 20 seconds |
 | Mercury (contract `webex-internal-mercury`) | wxApp mute and unmute events | Subscription is skipped and a failure metric is tracked when Mercury is absent |
 | AI Assistant, usersub, and Hydra telephony services | Wellness and AI events, cross-client state, wxApp call control | Errors are wrapped by `getErrorDetails` (AI, Hydra) or rethrown (usersub) |
 | `MetricsManager` (metrics module) | `timeEvent` and `trackEvent` around every backend call | Telemetry only |
@@ -195,7 +195,7 @@ Use [`constants.ts`](../constants.ts) as the canonical source for service-level 
 
 | ID | WHAT | WHY | Source Evidence | Test / Example Evidence | Assumptions / Gaps | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| SERVICES-R-001 | Build the Services singleton with agent/config/contact/dialer, two WebSocket managers, AqmReqs, and ConnectionService after WebexRequest is initialized. | Every AQM and transport collaborator depends on one shared authenticated host and primary message stream. | `src/services/index.ts` | `test/unit/spec/cc.ts` | The Services constructor has no direct test; the ContactCenter test mocks `Services.getInstance` and asserts only that READY calls it. | PRESENT |
+| SERVICES-R-001 | Build the Services singleton with agent/config/contact/dialer, two WebSocket managers, AqmReqs, and ConnectionService after WebexRequest is initialized. | Every AQM and transport collaborator depends on one shared authenticated host and primary message stream. | `src/services/index.ts` | `test/unit/spec/cc.ts` | The real CC wiring graph exercises the collaborators; no dedicated repeated-get singleton test exists. | PRESENT |
 | SERVICES-R-002 | Keep direct REST services, including UserPreference, separate from AQM request factories. | Direct data/config/user-preference calls complete from HTTP while AQM operations require correlated WebSocket completion. | `src/services/index.ts`, `src/services/UserPreference.ts` | `test/unit/spec/services/AddressBook.ts`, `test/unit/spec/services/UserPreference.ts` | None. | PRESENT |
 | SERVICES-R-003 | Construct TaskManager, UserPreference, and other non-Services collaborators in ContactCenter's READY callback, not in `register()`. | Registration is a connection boundary; changing construction timing can duplicate listeners or access uninitialized host services. | `src/cc.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/UserPreference.ts` | None. | PRESENT |
 | SERVICES-R-004 | Pass ApiAIAssistant, contact routing, WebCallingService, primary WebSocket, and RTD WebSocket into TaskManager. | Voice, task, transcript, and suggestion behavior depend on the complete collaborator set. | `src/cc.ts` | `test/unit/spec/services/task/TaskManager.ts` | None. | PRESENT |
@@ -203,14 +203,15 @@ Use [`constants.ts`](../constants.ts) as the canonical source for service-level 
 | SERVICES-R-006 | Treat Services composition as unconditionally created by the ContactCenter READY callback; Services owns no rollout or feature-flag decision. | Capability flags belong to the consuming config/task/calling collaborators, so the composition root must not silently gate construction. | `src/services/index.ts`, `src/cc.ts` | `test/unit/spec/cc.ts` | None; rollout applicability is explicitly N/A for Services. | PRESENT |
 | SERVICES-R-007 | `Queue.getQueues` applies the inbound, active, telephony filter, desktop-profile views (`desktopProfileFilter`, `agentView`, `firstLevelView`), and `name,ASC` defaults while keeping its parameter and full-record response types; caller-supplied filter (an empty string removes it), sort, or `desktopProfileFilter` override the defaults; `sortOrder` without `sortBy` sorts by name; the default policy bypasses the simple-page cache. `EntryPoint.getEntryPoints` requests the dial-number mapping with SDK-owned `desktopProfileFilter=true` and `includeEntryPointName=true`, merges caller attributes into the required mapping fields, sorts by `entryPointName,ASC` unless the caller sorts another field, and maps each record to `id`, `name`, and an optional `number`. | Defaults on the established methods let thin consumers request consult/transfer lists without a parallel API, while existing parameters preserve specialized behavior for other consumers; the EntryPoint projection gives callers the dialled number a transfer needs. | `src/services/Queue.ts`, `src/services/EntryPoint.ts`, `src/types.ts` | `test/unit/spec/services/Queue.ts`, `test/unit/spec/services/EntryPoint.ts`, `test/unit/spec/cc.ts` | The backend honors the view flags and combined CMS sort value. | PRESENT |
 | SERVICES-R-008 | ApiAIAssistant wellness requests must accept no public identity or context-mutating input, read effective enablement and non-empty SDK-owned organization/agent/session context from a read-only provider supplied at construction, then POST the exact `WellnessBreakAction` custom-event body directly to `/event`; only HTTP 202 resolves successfully. Public action unions derive from exported `as const` action-value objects. | SDK-owned live context prevents callers from supplying stale/different login identities to action calls, one value/type source prevents wire drift, and direct HTTP matches the AI event endpoint rather than AQM completion semantics. | `src/services/ApiAiAssistant.ts`, `src/types.ts`, `src/index.ts`, `src/cc.ts` | `test/unit/spec/services/ApiAiAssistant.ts`, `test/unit/spec/cc.ts` | None. | PRESENT |
-| SERVICES-R-009 | `WebCallingService.getRTMSDomain()` returns a catalog-provided RTMS hostname only when it equals `ALLOWED_RTMS_DOMAIN` (`rtmsprod.net`) or is a subdomain of it; a parseable but non-allow-listed host, or a catalog value that is not a valid URL, falls back to `DEFAULT_RTMS_DOMAIN`. The rejected host is logged as a diagnostic before fallback. | The u2c service catalog is an untrusted input at the calling trust boundary; allow-listing the RTMS host prevents WebRTC registration against an attacker-controlled domain. | `src/services/WebCallingService.ts`, `src/services/constants.ts` | `test/unit/spec/services/WebCallingService.ts` | The `@webex/calling` client accepts the resolved domain string. | PRESENT |
+| SERVICES-R-009 | `WebCallingService.getRTMSDomain()` returns a catalog-provided RTMS hostname only when it equals a suffix in `ALLOWED_RTMS_DOMAINS` (`rtmsprod.net`, `rtmslab.net`) or is a subdomain of one; a parseable but non-allow-listed host, or a catalog value that is not a valid URL, falls back to `DEFAULT_RTMS_DOMAIN`. The rejected host is logged as a diagnostic before fallback. | The u2c service catalog is an untrusted input at the calling trust boundary; allow-listing the RTMS host prevents WebRTC registration against an attacker-controlled domain. | `src/services/WebCallingService.ts`, `src/services/constants.ts` | `test/unit/spec/services/WebCallingService.ts` | The `@webex/calling` client accepts the resolved domain string. | PRESENT |
 | SERVICES-R-010 | `ApiAIAssistant.fetchHistoricTranscripts(agentId: string, interactionId: string): Promise<HistoricTranscriptsResponse>` validates both caller-supplied identifiers before building the authenticated request, accepting only non-empty strings matching the identifier format `^[A-Za-z0-9_-]{1,128}$`. Invalid inputs reject with a typed error and no request is sent. | `agentId`/`interactionId` are caller-controlled inputs on an authenticated request boundary; validating them before use rejects malformed identifiers instead of forwarding them to the backend. | `src/services/ApiAiAssistant.ts` | `test/unit/spec/services/ApiAiAssistant.ts` | Real-time transcription feature flag must already be enabled; format validation runs after that gate. | PRESENT |
-| SERVICES-R-011 | `WebCallingService.registerWebCallingLine()` retires any earlier registration first, rejects with `WebCallingService Registration timed out` after 20000 ms (line status `error`, reason `REGISTRATION_TIMEOUT`, retryable), and emits `voice:connectionStateChange` with a copy of the state on every change; the state is `ready` only when browser voice is required, the line is registered or reconnected, and the Mobius socket is not disconnected. | Consumers query `cc.getVoiceConnectionState()` and subscribe to the event; the snapshot keeps Mobius socket status separate from Contact Center WebSocket health, and `cc.setAgentState()` blocks Available only when browser voice is required and not ready. | `src/services/WebCallingService.ts`, `src/constants.ts`, `src/cc.ts` | `test/unit/spec/services/WebCallingService.ts` | None. | PRESENT |
+| SERVICES-R-011 | `WebCallingService.registerWebCallingLine()` retires earlier registration, awaits `createMicrophoneStream()` before `createClient()` and passes available audio as `localAudioStream`; rejection or missing audio omits that configuration property. An unanswered permission prompt keeps capture pending. If superseded during capture, the attempt waits for capture to settle, stops any returned stream, and skips stale client creation. Keep attempt audio through host-IP discovery and initial registration, then stop it on completion, initialization/registration failure, timeout, or supersession, including late captures. `WebRTC.accept()` owns separate call audio. The line-registration wait rejects with `WebCallingService Registration timed out` after 20000 ms (line status `error`, reason `REGISTRATION_TIMEOUT`, retryable), and emits `voice:connectionStateChange` with a copy of the state on every change; the state is `ready` only when browser voice is required, the line is registered or reconnected, and the Mobius socket is not disconnected. Regional restoration preserves existing lines unless they are in error or unregistered, and leaves ongoing registration and reconnection to Calling. When browser voice is required and the line is missing, failed, or unregistered, regional restoration can start registration in the background. | Consumers query `cc.getVoiceConnectionState()` and subscribe to the event; the snapshot keeps Mobius socket status separate from Contact Center WebSocket health, and `cc.setAgentState()` blocks Available only when browser voice is required and not ready. | `src/services/WebCallingService.ts`, `src/constants.ts`, `src/cc.ts` | `test/unit/spec/services/WebCallingService.ts` | None. | PRESENT |
 | SERVICES-R-012 | `WebexCrossClientService.setManageWebexCallingInWxcc(enable)` publishes a usersub `cross-client-state` composition with `answer-calls-on-wxcc` for app name `wxcc`, TTL 900 s by default; while enabled it republishes 60 s before expiry and retries a failed refresh up to 3 times 30 s apart; `teardown()` stops refresh and clears the active flag. It throws before publishing when the user id or device URL is missing. | Webex App reads the `wxcc` cross-client state to suppress its native calling toasts while Contact Center answers the call, and the state expires unless refreshed. | `src/services/WebexCrossClientService.ts` | `test/unit/spec/services/WebexCrossClientService.ts` | None. | PRESENT |
 | SERVICES-R-013 | `AnswerCallOnWebexService` POSTs answer, reject, mute, unmute, and transmitDtmf to the Hydra `telephony/calls` resource and GETs call details, adding `lineOwnerId` only when given; failures reject with a structured error marked `isWxAppTelephonyError` carrying `trackingId` and `status` when present, and `getCallDetails` does not log an expected call-not-found response as an error. | The wxApp thick-client answer path controls the Webex App call over REST, separate from WebRTC, and the mute backfill can race call creation. | `src/services/AnswerCallOnWebexService.ts`, `src/services/wxAppTelephonyUtils.ts` | `test/unit/spec/services/AnswerCallOnWebexService.ts` | None. | PRESENT |
 | SERVICES-R-014 | `WxAppTelephonyMercurySync.subscribe(agentId, onMuteChange)` replaces any earlier subscription, listens to `event:telephony_calls.muted` and `event:telephony_calls.unmuted`, base64-decodes `actorId` and `callId`, and calls back only when all fields are present and the decoded actor id ends with the agent id; without Mercury it tracks a failure metric and does not subscribe. | Mute state changed in Webex App must be mirrored to the Contact Center task for Agent Desktop parity, without reacting to another user's calls. | `src/services/WxAppTelephonyMercurySync.ts` | `test/unit/spec/services/WxAppTelephonyMercurySync.ts` | None. | PRESENT |
 | SERVICES-R-015 | `UserPreference.getUserPreference(params?)` defaults the user id to the agent id from the agent configuration; create requires `data.userId`, update (PUT) and delete require a `userId`, and each method throws an `Error` before any request when the id is missing. | User preferences are per-user records; a request without a user id would target the wrong resource. | `src/services/UserPreference.ts`, `src/cc.ts` | `test/unit/spec/services/UserPreference.ts` | None. | PRESENT |
 | SERVICES-R-016 | `AddressBook.getEntries(params?)` uses `params.addressBookId` or the agent profile address book, sorts by `name,ASC` by default, and throws `AddressBook: addressBookId is not available for the current agent.` before any request when neither exists. | The code validates the address book id early to avoid bad requests, and agents normally browse their own address book. | `src/services/AddressBook.ts`, `src/cc.ts` | `test/unit/spec/services/AddressBook.ts` | None. | PRESENT |
+| SERVICES-R-017 | Regional RTD interruption settles pending RTD requests for the current subscription. | Station and RTD recovery use their own transport lifecycles. | `src/services/ApiAiAssistant.ts`, `src/cc.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/ApiAiAssistant.ts` | ContactCenter applies RTD effects for ConnectionService's recovery policy. | PRESENT |
 
 ## Design overview
 
@@ -236,9 +237,19 @@ What Services creates in its constructor:
 | `agent` | `routingAgent(aqmReq)` | Agent operations factory |
 | `contact` | `routingContact(aqmReq)` | Task/contact operations factory |
 | `dialer` | `aqmDialer(aqmReq)` | Outbound dialing factory |
-| `connectionService` | `new ConnectionService({webSocketManager, subscribeRequest})` | WebSocket lifecycle management |
+| `connectionService` | `new ConnectionService({webex, webSocketManager, subscribeRequest})` | WebSocket lifecycle management |
 
 Understanding the instantiation order is essential — getting it wrong causes runtime errors. Services does not create `WebexRequest`, which is initialized by `cc.ts` before `Services.getInstance()`, nor `MetricsManager`, an independent singleton initialized by `cc.ts`. ContactCenter owns the broader READY-time graph: in its READY callback it creates WebCallingService, the three wxApp services, ApiAIAssistant, MetricsManager, TaskManager (through `TaskManager.getTaskManager`, receiving ApiAIAssistant, contact routing, calling, and both WebSocket managers, and then AnswerCallOnWebexService), EntryPoint, AddressBook, Queue, and UserPreference, in the order of the READY composition diagram. None of these collaborators is created by `register()`; registration attaches runtime listeners and connects the primary socket after READY initialization, and line registration is conditional on a `BROWSER` login with WebRTC enabled.
+
+Each WebSocketManager uses its existing subscribe-and-connect path for primary or RTD transport.
+The subscription has a 20-second HTTP timeout and adds the organization header required in INT.
+ConnectionService reuses its constructor's subscribe settings and Webex host for primary connection
+and recognized mismatch/U2C refresh with effective-region fallback. ConnectionService owns regional filtering, retry timing, snapshots
+and diagnostics. ContactCenter listens for `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`
+and `recoveryStateChanged`. It performs application cleanup, restores the station and acknowledges
+success or failure before the coordinator advances. Station retries, deferred Available, profile/device
+updates and task/RTD effects remain in ContactCenter; public recovery snapshots are forwarded from the
+coordinator and no application-recovery callback configuration is installed.
 
 AQM factory shape (`routingAgent`, `routingContact`, `aqmDialer`): agent and task operations use a
 factory pattern where each method is defined as a `routing.req()` call. Each entry returns a
@@ -278,16 +289,24 @@ default filter makes every default call a search request. Reference files:
 
 ApiAIAssistant wellness reporting is also direct REST, but it reads live context through a read-only provider supplied by ContactCenter at construction rather than a separate factory or context setter. It fails closed unless wellness is effectively enabled and the SDK owns a current organization, agent, and session; public action calls do not accept identity fields.
 
-ApiAIAssistant resolves its base URL by looking up the `WCC_API_GATEWAY` host in
-`AI_ASSISTANT_ENV_MAP` and filling `AI_ASSISTANT_BASE_URL_TEMPLATE`; an unknown host fails with
+Direct AI event requests, wellness actions, and historic transcript reads retain their HTTP
+settlement during recovery. ContactCenter clears pending summary requests when it pauses the
+current RTD subscription.
+
+ApiAIAssistant reads its base URL from U2C's `api-ai-assistant` service and removes a trailing slash
+before appending a resource path. When that entry is absent, it retains the existing fallback:
+look up the `WCC_API_GATEWAY` host in `AI_ASSISTANT_ENV_MAP` and fill
+`AI_ASSISTANT_BASE_URL_TEMPLATE`; an unknown gateway then fails with
 `AI_ASSISTANT_BASE_URL_NOT_AVAILABLE`. It sends through `webex.request` with `addAuthHeader`, not
 through `WebexRequest`, as do AnswerCallOnWebexService (Hydra) and WebexCrossClientService (usersub).
 
-**WebCallingService** follows a different pattern: EventEmitter-based call lifecycle orchestration around `@webex/calling` (`createClient`, line registration/deregistration, `ICall` events), `callTaskMap` tracking, and async registration flows with timeout handling. The line `REGISTERED` listener remains attached for the lifetime of a registered line so recovery registration events restore readiness; deregistration removes it with all other line listeners. Before registering the calling line it resolves the RTMS domain from the u2c service catalog through `getRTMSDomain()`, which trusts the catalog host only when it is on the `ALLOWED_RTMS_DOMAIN` allow-list and otherwise falls back to `DEFAULT_RTMS_DOMAIN`. It tracks browser voice readiness from line lifecycle and Mobius socket events; consumers query `cc.getVoiceConnectionState()` and subscribe to `voice:connectionStateChange`. The snapshot keeps Mobius socket status separate from Contact Center WebSocket health. `cc.setAgentState()` is guarded only when browser WebRTC registration is required.
+**WebCallingService** follows a different pattern: EventEmitter-based call lifecycle orchestration around `@webex/calling` (`createClient`, line registration/deregistration, `ICall` events), `callTaskMap` tracking, and async registration flows with timeout handling. The line `REGISTERED` listener remains attached for the lifetime of a registered line so recovery registration events restore readiness; deregistration removes it with all other line listeners. Before registering the calling line it resolves the RTMS domain from the u2c service catalog through `getRTMSDomain()`, which trusts the catalog host only when it is on the `ALLOWED_RTMS_DOMAINS` allow-list and otherwise falls back to `DEFAULT_RTMS_DOMAIN`. It tracks browser voice readiness from line lifecycle and Mobius socket events; consumers query `cc.getVoiceConnectionState()` and subscribe to `voice:connectionStateChange`. The snapshot keeps Mobius socket status separate from Contact Center WebSocket health. `cc.setAgentState()` is guarded only when browser WebRTC registration is required.
 
-ContactCenter calls `registerWebCallingLine()` at station login and silent relogin only when the
-login option is `BROWSER`, the agent profile has `webRtcEnabled`, and `disableWebRTCRegistration`
-is not set.
+ContactCenter calls `registerWebCallingLine()` for an explicit station login that requires browser
+voice and for ordinary browser relogin when `disableWebRTCRegistration` is off. Regional station
+restoration keeps active lines and ongoing reconnection under Calling's ownership. If browser voice
+is required and the line is missing, failed, or unregistered, the SDK can start line registration
+without delaying station readiness.
 
 ## Data flow and sequence coverage
 
@@ -440,12 +459,15 @@ sequenceDiagram
   CC->>W: registerWebCallingLine()
   W->>W: retire earlier registration, line status connecting
   W->>Cat: waitForCatalog(postauth), get RTMS host
-  alt host on rtmsprod.net allow-list
+  alt host on rtmsprod.net or rtmslab.net allow-list
     Cat-->>W: catalog hostname
   else not allow-listed or invalid URL
     W->>W: log, use DEFAULT_RTMS_DOMAIN
   end
-  W->>L: createClient, attach listeners, register()
+  W->>W: await createMicrophoneStream(), omit audio on rejection or missing stream
+  Note over W: Capture waits until settled, then generation check stops superseded audio and skips stale clients
+  W->>L: createClient(optional localAudioStream), attach listeners, register()
+  Note over W,L: Keep temporary audio alive through host-IP discovery and initial registration
   alt REGISTERED before 20 s
     L-->>W: REGISTERED
     W-->>CC: resolve, emit voice:connectionStateChange
@@ -455,6 +477,7 @@ sequenceDiagram
   else superseded by a newer registration
     W-->>CC: resolve without registering this line
   end
+  W->>W: stop attempt audio on completion, failure, timeout, or supersession
 ```
 
 ### usersub publish and refresh
@@ -629,6 +652,7 @@ cc.ts
 | --- | --- | --- | --- | --- |
 | `Services.instance` | `Services` (static) | Unset | The first `getInstance` call constructs the composed graph synchronously; later calls return it | Never reset in code; lives for the process |
 | Voice connection state (`status`, `lineStatus`, `mobiusSocketStatus`, `reason`, `retryable`) | `WebCallingService` | `not-required`, `unknown`, `unknown` | Browser-voice flag, line events, Mobius socket events, registration timeout or error | `deregisterWebCallingLine()` restores the default state and emits once if it changed |
+| Temporary registration microphone stream | `WebCallingService.registerWebCallingLine()` attempt | Unset | Best-effort capture before client creation | Stopped after initial registration settles or is superseded, including late capture; separate from active-call audio |
 | `callTaskMap`, current call | `WebCallingService` | Empty | `mapCallToTask`, incoming call | `cleanUpCall()` and deregistration |
 | `answerCallsState`, refresh timers, generation | `WebexCrossClientService` | false, none, 0 | Successful publish, refresh timers | `teardown()` |
 | Mercury subscription (agent id, handlers) | `WxAppTelephonyMercurySync` | None | `subscribe` | `unsubscribe()` |
@@ -640,9 +664,9 @@ cc.ts
 | --- | --- | --- | --- | --- |
 | `INV-001` | The first singleton construction fixes the host SDK and connection configuration for that Services instance. | One composed graph per process keeps every factory on the same sockets | `src/services/index.ts` | `test/unit/spec/cc.ts` |
 | `INV-002` | The primary WebSocket manager is used for AQM correlation and Contact Center events; the RTD manager remains a distinct TaskManager dependency. | Swapping or omitting either stream loses task or AI events | `src/services/index.ts`, `src/cc.ts` | `test/unit/spec/services/task/TaskManager.ts` |
-| `INV-003` | Untrusted external inputs are validated at the service trust boundary: catalog-provided RTMS hosts must pass the `ALLOWED_RTMS_DOMAIN` allow-list before use, and caller-supplied `agentId`/`interactionId` must match the accepted identifier format before an authenticated transcript request is built. | Catalog hosts and caller ids cross a trust boundary | `src/services/WebCallingService.ts`, `src/services/ApiAiAssistant.ts` | `test/unit/spec/services/WebCallingService.ts`, `test/unit/spec/services/ApiAiAssistant.ts` |
+| `INV-003` | Untrusted external inputs are validated at the service trust boundary: catalog-provided RTMS hosts must pass the `ALLOWED_RTMS_DOMAINS` allow-list before use, and caller-supplied `agentId`/`interactionId` must match the accepted identifier format before an authenticated transcript request is built. | Catalog hosts and caller ids cross a trust boundary | `src/services/WebCallingService.ts`, `src/services/ApiAiAssistant.ts` | `test/unit/spec/services/WebCallingService.ts`, `test/unit/spec/services/ApiAiAssistant.ts` |
 | `INV-004` | ApiAIAssistant evaluates the current effective wellness flag and identities through its constructor-supplied read-only provider; the public object exposes no context mutator, and the Services singleton itself remains unconditionally composed. | Callers cannot inject identities into wellness actions | `src/services/ApiAiAssistant.ts` | `test/unit/spec/services/ApiAiAssistant.ts` |
-| `INV-005` | Only the newest WebCallingService registration may change state: listeners from a retired registration are ignored and a superseded registration resolves without touching the line. | Overlapping station logins must not leave two lines or a stale error | `src/services/WebCallingService.ts` | `test/unit/spec/services/WebCallingService.ts` |
+| `INV-005` | Only the newest WebCallingService registration may change readiness: listeners from a retired registration are ignored and a superseded registration resolves once its pending capture, initialization, or registration wait settles. | Overlapping station logins must not leave two lines or a stale error | `src/services/WebCallingService.ts` | `test/unit/spec/services/WebCallingService.ts` |
 
 ## Concurrency and reactive flow
 
@@ -709,7 +733,7 @@ Request, response, and event payload ownership for the composed transports is an
 | No user id for a preference call | `Error` starting `UserPreference: userId` | Log in or pass the id | None | `src/services/UserPreference.ts` |
 | Wellness disabled, missing org, agent, or session, invalid action, or non-202 status | Structured error with reasons such as `WELLNESS_BREAK_NOT_ENABLED` or `WELLNESS_BREAK_ACTION_UNEXPECTED_STATUS_` followed by the status code | Do not retry until the session or flag changes | None | `src/services/ApiAiAssistant.ts` |
 | AI feature off, bad ids, or unknown gateway host | `REAL_TIME_TRANSCRIPTION_NOT_ENABLED`, `SUGGESTED_RESPONSES_NOT_ENABLED`, `INVALID_AGENT_ID_OR_INTERACTION_ID`, `AI_ASSISTANT_BASE_URL_NOT_AVAILABLE` | Check flags and inputs | None | `src/services/ApiAiAssistant.ts` |
-| RTD-correlated request times out or is cleared | The caller's `createTimeoutError()` result, or `Error('RTD request cleared')` | The task reports the summary failure | A new request may be sent | `src/services/ApiAiAssistant.ts` |
+| RTD-correlated request times out or is cleared | The caller's `createTimeoutError()` result, or `Error('RTD request cleared')`, including when ContactCenter pauses RTD during regional recovery | The task reports the summary failure | A new request may be sent when RTD resumes | `src/services/ApiAiAssistant.ts`, `src/cc.ts` |
 | Calling line registration timeout | `Error('WebCallingService Registration timed out')`, state `error` with `retryable: true` | Retry station login or registration | Caller-owned | `src/services/WebCallingService.ts` |
 | wxApp telephony failure | Structured error with `isWxAppTelephonyError`, `trackingId`, `status` | Task layer decides | None | `src/services/AnswerCallOnWebexService.ts` |
 | usersub publish preflight failure | `Error('User ID is unavailable for cross-client publish')` or the device URL variant | ContactCenter rolls back the flag | Refresh retries only after a successful enable | `src/services/WebexCrossClientService.ts` |
@@ -744,7 +768,7 @@ Unit tests mirror module paths under `test/unit/spec/services`. Preserve positiv
 
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
 | --- | --- | --- | --- | --- |
-| `SERVICES-R-001`, `INV-001` | Unit (incidental) | `test/unit/spec/cc.ts` READY calls the mocked Services.getInstance | None found | Add a focused Services singleton composition test if constructor wiring changes; no test calls `Services.getInstance` twice. |
+| `SERVICES-R-001`, `INV-001` | Unit | `test/unit/spec/cc.ts` creates the real service graph for recovery and checks subscription requests | Primary and RTD subscription failure cases | Singleton reuse is not directly asserted. |
 | `SERVICES-R-002` | Unit | `test/unit/spec/services/config/index.ts`, `test/unit/spec/services/UserPreference.ts`, `test/unit/spec/services/core/aqm-reqs.ts` | `test/unit/spec/services/core/aqm-reqs.ts` failure and timeout cases | Coverage is split across direct and AQM owners. |
 | `SERVICES-R-003` | Unit | `test/unit/spec/cc.ts`, `test/unit/spec/services/UserPreference.ts` | None found | None. |
 | `SERVICES-R-004`, `INV-002` | Unit | `test/unit/spec/services/task/TaskManager.ts`, `test/unit/spec/cc.ts` | None found | None. |
@@ -752,14 +776,15 @@ Unit tests mirror module paths under `test/unit/spec/services`. Preserve positiv
 | `SERVICES-R-006` | Unit | `test/unit/spec/cc.ts` | None found | None. |
 | `SERVICES-R-007` | Unit | `test/unit/spec/services/Queue.ts`, `test/unit/spec/services/EntryPoint.ts`, `test/unit/spec/cc.ts` default and override cases | `test/unit/spec/services/Queue.ts` empty-filter, sort-order-only, and undefined-override cases | None. |
 | `SERVICES-R-008`, `INV-004` | Unit | `test/unit/spec/services/ApiAiAssistant.ts` exact REQUESTED body with 202 | `test/unit/spec/services/ApiAiAssistant.ts` disabled context, missing organization, network failure, unsupported action | None. |
-| `SERVICES-R-009`, `INV-003` | Unit | `test/unit/spec/services/WebCallingService.ts` custom allow-listed RTMS host | `test/unit/spec/services/WebCallingService.ts` invalid URL and non-allow-listed host fallback | No case for a catalog host exactly equal to `rtmsprod.net`; the existing allow-listed case is a subdomain. |
+| `SERVICES-R-009`, `INV-003` | Unit | `test/unit/spec/services/WebCallingService.ts` production, integration, QA, and load RTMS hosts | `test/unit/spec/services/WebCallingService.ts` invalid URL, untrusted host, and lookalike-domain fallback | No case for a catalog host exactly equal to `rtmsprod.net`; the allow-listed cases use subdomains. |
 | `SERVICES-R-010`, `INV-003` | Unit | `test/unit/spec/services/ApiAiAssistant.ts` historic transcripts with mapped base URL | `test/unit/spec/services/ApiAiAssistant.ts` empty and disallowed-character identifiers, disabled feature | No over-length (more than 128 characters) identifier case. |
-| `SERVICES-R-011`, `INV-005` | Unit | `test/unit/spec/services/WebCallingService.ts` register, reconnect, and Mobius cases | `test/unit/spec/services/WebCallingService.ts` timeout, failure, and superseded cases | None |
+| `SERVICES-R-011`, `INV-005` | Unit | `test/unit/spec/services/WebCallingService.ts` register, reconnect, and Mobius cases | `test/unit/spec/services/WebCallingService.ts` capture ordering/fallback, pending capture, retained audio, initialization/registration failure, line-registration timeout, and superseded/late-capture cleanup cases | None |
 | `SERVICES-R-012` | Unit | `test/unit/spec/services/WebexCrossClientService.ts` publish and refresh cases | `test/unit/spec/services/WebexCrossClientService.ts` missing user id, device URL, retry, and teardown cases | None |
 | `SERVICES-R-013` | Unit | `test/unit/spec/services/AnswerCallOnWebexService.ts` each POST and GET case | `test/unit/spec/services/AnswerCallOnWebexService.ts` failure and call-not-found cases | None |
 | `SERVICES-R-014` | Unit | `test/unit/spec/services/WxAppTelephonyMercurySync.ts` subscribe and callback cases | `test/unit/spec/services/WxAppTelephonyMercurySync.ts` mismatch, missing fields, no Mercury | None |
 | `SERVICES-R-015` | Unit | `test/unit/spec/services/UserPreference.ts` CRUD success cases | `test/unit/spec/services/UserPreference.ts` missing user id and API error cases | None |
 | `SERVICES-R-016` | Unit | `test/unit/spec/services/AddressBook.ts` default and custom parameter cases | `test/unit/spec/services/AddressBook.ts` API error case | The missing-address-book-id error has no direct case |
+| `SERVICES-R-017` | Unit | `test/unit/spec/cc.ts` covers RTD pause and resubscription independently of primary recovery. | `test/unit/spec/services/ApiAiAssistant.ts` covers HTTP/RTD completion, timeout, and clearing a pending RTD request. | Live RTD recovery remains release verification. |
 
 A module specification is complete only when its public surface, invariants, failure modes, and
 test evidence agree with the implementation.
