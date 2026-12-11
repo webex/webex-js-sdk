@@ -10,7 +10,7 @@ import sinon from 'sinon';
 import {browserOnly, nodeOnly} from '@webex/test-helper-mocha';
 import Logger from '@webex/plugin-logger';
 import MockWebex from '@webex/test-helper-mock-webex';
-import {
+import WebexCore, {
   AuthInterceptor,
   config,
   Credentials,
@@ -438,6 +438,66 @@ describe('webex-core', () => {
 
       describe('#onResponseError()', () => {
         describe('when the server responds with 401', () => {
+          it('retains the 401 status when authentication replay is exhausted', async () => {
+            webex.config.maxAuthenticationReplays = 1;
+            webex.config.credentials.refreshCallback = sinon.stub();
+            webex.credentials.supertoken = new Token(
+              {access_token: 'ST1', refresh_token: 'RT1'},
+              {parent: webex}
+            );
+            const refresh = sinon.stub(webex.credentials, 'refresh').resolves();
+            const options = {
+              uri: `${config.services.discovery.hydra}/ping`,
+              headers: {},
+              replayCount: 1,
+            };
+            const unauthorized = new WebexHttpError.Unauthorized({statusCode: 401, options});
+
+            const error = await assert.isRejected(interceptor.onResponseError(options, unauthorized));
+
+            assert.equal(error.message, 'Failed after 1 replay attempts');
+            assert.equal(error.statusCode, 401);
+            assert.calledOnceWithExactly(refresh);
+            assert.notCalled(webex.request);
+          });
+
+          it('retains the terminal 401 after a redirect without refreshing again', async () => {
+            const client = new WebexCore({
+              config: {
+                maxAuthenticationReplays: 1,
+                services: {skipPreauthCatalogOnUnauthenticated: true},
+              },
+            });
+            sinon.stub(client.credentials, 'canRefresh').get(() => true);
+            const refresh = sinon.stub(client.credentials, 'refresh').resolves();
+            const responses = [
+              {statusCode: 200, headers: {'cisco-location': 'https://redirect.example.com/ping'}},
+              {statusCode: 401},
+              {statusCode: 401},
+            ];
+            const request = sinon.stub().callsFake((options) =>
+              Promise.resolve({
+                headers: {},
+                body: {},
+                ...responses[request.callCount - 1],
+                options,
+              })
+            );
+
+            const error = await assert.isRejected(
+              client.request({
+                uri: 'https://original.example.com/ping',
+                addAuthHeader: false,
+                request,
+              })
+            );
+
+            assert.equal(error.message, 'Failed after 1 replay attempts');
+            assert.equal(error.statusCode, 401);
+            assert.calledThrice(request);
+            assert.calledTwice(refresh);
+          });
+
           nodeOnly(it)('refreshes the access token and replays the request', () => {
             webex.request.onCall(0).returns(
               Promise.resolve({
