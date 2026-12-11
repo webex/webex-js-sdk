@@ -1,0 +1,442 @@
+/*!
+ * Copyright (c) 2026 Cisco Systems, Inc. See LICENSE file.
+ */
+
+import Mercury, {config as mercuryConfig, Socket} from '@webex/internal-plugin-mercury';
+import {assert} from '@webex/test-helper-chai';
+import MockWebex from '@webex/test-helper-mock-webex';
+import MockWebSocket from '@webex/test-helper-mock-web-socket';
+import sinon from 'sinon';
+import backoff from 'backoff';
+
+describe('Mercury S8 recovery policy', () => {
+  const originalUrl = 'wss://example.com/registrations/original/messages';
+  const nextUrl = 'wss://example.com/registrations/new/messages';
+  const delay = 100;
+  let clock;
+  let webex;
+  let mercury;
+  let sockets;
+  let token;
+
+  const connect = async () => {
+    const pending = mercury.connect(originalUrl);
+
+    await clock.tickAsync(0);
+    sockets[0].open();
+    await pending;
+  };
+
+  beforeEach(() => {
+    clock = sinon.useFakeTimers();
+    sinon.stub(backoff.ExponentialStrategy.prototype, 'next').callsFake(function next() {
+      return this.next_();
+    });
+    sockets = [];
+    token = {isExpired: false, toString: () => 'Bearer fixture-original'};
+    webex = new MockWebex({children: {mercury: Mercury}});
+    webex.config.mercury = {...mercuryConfig.mercury, backoffTimeReset: delay};
+    webex.credentials.getUserToken = sinon.stub().callsFake(() => Promise.resolve(token));
+    webex.credentials.refresh = sinon.stub().resolves();
+    webex.internal.device.registered = true;
+    webex.internal.device.register = sinon.stub().resolves();
+    webex.internal.device.refresh = sinon.stub().resolves();
+    webex.internal.device.clear = sinon.stub().callsFake(() => {
+      webex.internal.device.registered = false;
+    });
+    webex.internal.metrics.submitClientMetrics = sinon.stub();
+    webex.internal.newMetrics.callDiagnosticMetrics.setMercuryConnectedStatus = sinon.stub();
+    webex.internal.services = {
+      markFailedUrl: sinon.stub().resolves(),
+      isValidHost: sinon.stub().returns(true),
+      convertUrlToPriorityHostUrl: sinon.stub().callsFake((candidate) => candidate),
+    };
+
+    /** Native transport fixture; Mercury's real authorization and retry flow runs. */
+    class TestSocket extends MockWebSocket {
+      /** @param {...*} args Native constructor arguments. */
+      constructor(...args) {
+        super(...args);
+        this.readyState = 0;
+        sockets.push(this);
+      }
+    }
+    sinon.stub(Socket, 'getWebSocketConstructor').returns(TestSocket);
+    mercury = webex.internal.mercury;
+  });
+
+  afterEach(async () => {
+    try {
+      await mercury.disconnect();
+    } finally {
+      sinon.restore();
+    }
+  });
+
+  [
+    {code: 1000, reason: 'Unknown normal reason'},
+    {code: 1001, reason: 'Shutdown'},
+    {code: 1002, reason: 'Protocol error'},
+    {code: 1003, reason: 'Unsupported message'},
+    {code: 1006, reason: ''},
+    {code: 1008, reason: 'Rate limit'},
+    {code: 1008, reason: ''},
+    {code: 1008, reason: 'Unknown policy reason'},
+    {code: 1011, reason: 'Server error'},
+    {code: 4000, reason: 'replaced'},
+    {code: 4001, reason: 'Shutdown replacement failed'},
+    {code: 4401, reason: 'Token revoked'},
+    {code: 4410, reason: 'Moved'},
+    {code: 4999, reason: 'Future code'},
+  ].forEach(({code, reason}) => {
+    it(`recovers after ${code} (${reason}) with a wait before reconnecting`, async () => {
+      await connect();
+      sockets[0].close(code, reason);
+      await clock.tickAsync(delay - 1);
+      assert.lengthOf(sockets, 1);
+      await clock.tickAsync(1);
+      assert.lengthOf(sockets, 2);
+      sockets[1].open();
+      await clock.tickAsync(0);
+      assert.isTrue(mercury.connected);
+    });
+  });
+
+  [4403, 4400, 1007].forEach((code) => {
+    it(`stops unchanged recovery for ${code} and reports the reason`, async () => {
+      await connect();
+      const permanent = sinon.spy();
+
+      mercury.on('offline.permanent', permanent);
+      sockets[0].close(code, 'Requires correction');
+      await clock.tickAsync(delay * 10);
+      assert.lengthOf(sockets, 1);
+      assert.calledOnce(permanent);
+      assert.calledWith(
+        webex.internal.metrics.submitClientMetrics,
+        'JS_SDK_MERCURY_RECOVERY_STOPPED',
+        {
+          fields: {close_code: code, close_reason: 'Requires correction'},
+        }
+      );
+    });
+  });
+
+  it('uses credentials already rotated since authorization without refreshing again', async () => {
+    await connect();
+    token = {isExpired: false, toString: () => 'Bearer fixture-rotated'};
+    sockets[0].close(4401, 'Old token revoked');
+    await clock.tickAsync(delay);
+    assert.notCalled(webex.credentials.refresh);
+    assert.lengthOf(sockets, 2);
+    sockets[1].open();
+    await clock.tickAsync(0);
+  });
+
+  it('refreshes an expired token before retrying an established 1008', async () => {
+    await connect();
+    token.isExpired = true;
+    webex.credentials.refresh.callsFake(async () => {
+      token = {isExpired: false, toString: () => 'Bearer fixture-refreshed'};
+    });
+    sockets[0].close(1008, '');
+    await clock.tickAsync(delay);
+    assert.calledOnce(webex.credentials.refresh);
+    assert.lengthOf(sockets, 2);
+    sockets[1].open();
+    await clock.tickAsync(0);
+  });
+
+  it('cancels a scheduled recovery on disconnect', async () => {
+    await connect();
+    sockets[0].close(1001, 'Shutdown');
+    await clock.tickAsync(0);
+    await mercury.disconnect();
+    await clock.tickAsync(delay * 10);
+    assert.lengthOf(sockets, 1);
+    assert.isFalse(mercury.connected);
+  });
+
+  it('finishes disconnect while initial token retrieval is pending and ignores the late token', async () => {
+    let finishToken;
+
+    webex.credentials.getUserToken.returns(
+      new Promise((resolve) => {
+        finishToken = resolve;
+      })
+    );
+    const pending = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+    await clock.tickAsync(0);
+    await mercury.disconnect();
+    await pending;
+    finishToken(token);
+    await clock.tickAsync(delay * 10);
+    assert.isEmpty(sockets);
+  });
+
+  it('cancels recovery while credential refresh is pending', async () => {
+    await connect();
+    let finishRefresh;
+
+    webex.credentials.refresh.returns(
+      new Promise((resolve) => {
+        finishRefresh = resolve;
+      })
+    );
+    sockets[0].close(4401, 'Revoked');
+    await clock.tickAsync(delay);
+    assert.calledOnce(webex.credentials.refresh);
+    await mercury.disconnect();
+    finishRefresh();
+    await clock.tickAsync(delay * 10);
+    assert.lengthOf(sockets, 1);
+  });
+
+  it('honors WDM response Retry-After and retries before creating a socket', async () => {
+    webex.internal.device.registered = false;
+    webex.internal.device.register
+      .onFirstCall()
+      .rejects({statusCode: 503, headers: {'retry-after': '2'}});
+    const pending = mercury.connect(originalUrl);
+
+    await clock.tickAsync(1999);
+    assert.calledOnce(webex.internal.device.register);
+    assert.isEmpty(sockets);
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.internal.device.register);
+    sockets[0].open();
+    await pending;
+  });
+
+  it('does not retry a forbidden WDM registration', async () => {
+    webex.internal.device.registered = false;
+    const error = Object.assign(new Error('Forbidden'), {statusCode: 403});
+
+    webex.internal.device.register.rejects(error);
+    const pending = assert.isRejected(mercury.connect(originalUrl), 'Forbidden');
+
+    await clock.tickAsync(delay * 10);
+    await pending;
+    assert.calledOnce(webex.internal.device.register);
+    assert.isEmpty(sockets);
+  });
+
+  it('cancels a pending WDM request without opening a late socket', async () => {
+    let finishRegistration;
+
+    webex.internal.device.registered = false;
+    webex.internal.device.register.returns(
+      new Promise((resolve) => {
+        finishRegistration = resolve;
+      })
+    );
+    const pending = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+    await clock.tickAsync(0);
+    await mercury.disconnect();
+    await pending;
+    finishRegistration();
+    await clock.tickAsync(delay * 10);
+    assert.isEmpty(sockets);
+  });
+
+  it('uses the new WDM WebSocket URL after an established main Mercury 4404', async () => {
+    await connect();
+    webex.internal.device.register.callsFake(async () => {
+      webex.internal.device.webSocketUrl = nextUrl;
+      webex.internal.device.registered = true;
+    });
+    sockets[0].close(4404, 'Registration missing');
+    await clock.tickAsync(delay);
+    assert.calledOnce(webex.internal.device.clear);
+    assert.calledOnce(webex.internal.device.register);
+    assert.equal(new URL(sockets[1].url).pathname, new URL(nextUrl).pathname);
+    sockets[1].open();
+    await clock.tickAsync(0);
+  });
+
+  it('adds jitter and retains exponential waits across short-lived authorized sockets', async () => {
+    backoff.ExponentialStrategy.prototype.next.restore();
+    sinon.stub(Math, 'random').returns(0.5);
+    await connect();
+    sockets[0].close(1001, 'Shutdown');
+    await clock.tickAsync(124);
+    assert.lengthOf(sockets, 1);
+    await clock.tickAsync(1);
+    sockets[1].open();
+    await clock.tickAsync(0);
+    sockets[1].close(1001, 'Shutdown');
+    await clock.tickAsync(249);
+    assert.lengthOf(sockets, 2);
+    await clock.tickAsync(1);
+    assert.lengthOf(sockets, 3);
+    sockets[2].open();
+    await clock.tickAsync(0);
+  });
+  it('reads native non-enumerable close codes when selecting 4404 recovery', async () => {
+    await connect();
+    webex.internal.device.register.callsFake(async () => {
+      webex.internal.device.webSocketUrl = nextUrl;
+      webex.internal.device.registered = true;
+    });
+    const event = Object.create(null, {
+      code: {value: 4404},
+      reason: {value: 'Registration missing'},
+    });
+
+    sockets[0].emit('close', event);
+    await clock.tickAsync(delay);
+    assert.calledOnce(webex.internal.device.clear);
+    assert.equal(new URL(sockets[1].url).pathname, new URL(nextUrl).pathname);
+    sockets[1].open();
+    await clock.tickAsync(0);
+  });
+
+  it('does not clear main WDM state for a secondary channel 4404', async () => {
+    const secondary = new Mercury({parent: webex});
+    const pending = secondary.connect(originalUrl);
+
+    await clock.tickAsync(0);
+    sockets[0].open();
+    await pending;
+    sockets[0].close(4404, 'Channel registration missing');
+    await clock.tickAsync(delay);
+    assert.notCalled(webex.internal.device.clear);
+    assert.notCalled(webex.internal.device.register);
+    assert.isFalse(mercury.connected);
+    sockets[1].open();
+    await clock.tickAsync(0);
+    await secondary.disconnect();
+  });
+
+  it('retains the registration retry cap for proxy fallback', async () => {
+    webex.internal.device.registered = false;
+    mercury.config.initialConnectionMaxRetries = 2;
+    webex.internal.device.register.rejects(
+      Object.assign(new Error('Unavailable'), {statusCode: 503})
+    );
+    const pending = assert.isRejected(mercury.connect(originalUrl), 'Unavailable');
+
+    await clock.tickAsync(delay * 10);
+    await pending;
+    assert.calledThrice(webex.internal.device.register);
+    assert.isEmpty(sockets);
+    assert.isFalse(mercury.connecting);
+  });
+
+  it('ignores a retired connection feature result after a new socket connects', async () => {
+    let finishFeatureCheck;
+    const firstCheck = new Promise((resolve) => {
+      finishFeatureCheck = resolve;
+    });
+    const feature = webex.internal.feature.getFeature.withArgs(
+      'developer',
+      'web-high-availability'
+    );
+    feature.onCall(0).resolves(false);
+    feature.onCall(1).returns(firstCheck);
+    feature.onCall(2).resolves(false);
+    feature.onCall(3).resolves(false);
+    await connect();
+    const originalSignal = mercury._connectionController.signal;
+    sockets[0].close(1006, '');
+    await clock.tickAsync(delay);
+    sockets[1].open();
+    await clock.tickAsync(0);
+    const replacementSignal = mercury._connectionController.signal;
+    assert.isTrue(originalSignal.aborted);
+    assert.isTrue(mercury.connected);
+    assert.notStrictEqual(originalSignal, replacementSignal);
+
+    finishFeatureCheck(true);
+    await clock.tickAsync(0);
+
+    assert.notCalled(webex.internal.device.refresh);
+    assert.strictEqual(mercury._connectionController.signal, replacementSignal);
+    assert.isTrue(mercury.connected);
+  });
+
+  it('captures refresh ownership before an online listener starts a new connection', async () => {
+    const feature = webex.internal.feature.getFeature.withArgs(
+      'developer',
+      'web-high-availability'
+    );
+    feature.onCall(0).resolves(false);
+    feature.onCall(1).resolves(true);
+    feature.onCall(2).resolves(false);
+    feature.onCall(3).resolves(false);
+    let disconnecting;
+    let replacement;
+    mercury.once('online', () => {
+      disconnecting = mercury.disconnect();
+      replacement = mercury.connect(nextUrl);
+    });
+    await connect();
+    await clock.tickAsync(0);
+    assert.lengthOf(sockets, 2);
+    sockets[1].open();
+    await replacement;
+    await disconnecting;
+    await clock.tickAsync(0);
+
+    assert.notCalled(webex.internal.device.refresh);
+    assert.isTrue(mercury.connected);
+  });
+
+  it('retries a post-connection WDM refresh using response Retry-After', async () => {
+    webex.internal.feature.getFeature.withArgs('developer', 'web-high-availability').resolves(true);
+    webex.internal.device.refresh
+      .onFirstCall()
+      .rejects({statusCode: 429, headers: {'retry-after': '2'}});
+    await connect();
+    await clock.tickAsync(1999);
+    assert.calledOnce(webex.internal.device.refresh);
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.internal.device.refresh);
+    assert.isTrue(mercury.connected);
+  });
+
+  it('stops post-connection WDM refresh retries when the receive channel stops', async () => {
+    webex.internal.feature.getFeature.withArgs('developer', 'web-high-availability').resolves(true);
+    webex.internal.device.refresh.rejects({statusCode: 503});
+    await connect();
+    await clock.tickAsync(0);
+    assert.calledOnce(webex.internal.device.refresh);
+    sockets[0].close(4403, 'Forbidden');
+    await clock.tickAsync(delay * 10);
+    assert.calledOnce(webex.internal.device.refresh);
+  });
+
+  it('backs off if refreshing credentials still leaves an expired token', async () => {
+    token.isExpired = true;
+    const pending = assert.isRejected(mercury.connect(originalUrl), /Aborted/);
+
+    await clock.tickAsync(0);
+    assert.calledOnce(webex.credentials.refresh);
+    assert.isEmpty(sockets);
+    await clock.tickAsync(delay - 1);
+    assert.calledOnce(webex.credentials.refresh);
+    await mercury.disconnect();
+    await pending;
+  });
+
+  [4400, 4403, 1007].forEach((code) => {
+    it(`stops setup-time ${code} with an observable terminal reason`, async () => {
+      const pending = assert.isRejected(mercury.connect(originalUrl));
+
+      await clock.tickAsync(0);
+      sockets[0].close(code, 'Requires correction');
+      await pending;
+      await clock.tickAsync(delay * 10);
+      assert.lengthOf(sockets, 1);
+      assert.calledWith(
+        webex.internal.metrics.submitClientMetrics,
+        'JS_SDK_MERCURY_RECOVERY_STOPPED',
+        {
+          fields: {close_code: code, close_reason: 'Requires correction'},
+        }
+      );
+    });
+  });
+});

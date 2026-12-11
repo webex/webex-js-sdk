@@ -7,6 +7,7 @@ import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import MockWebSocket from '@webex/test-helper-mock-web-socket';
 import sinon from 'sinon';
+import backoff from 'backoff';
 
 describe('Mercury recovery hooks', () => {
   const originalUrl = 'wss://example.com/registrations/assignment-a/messages';
@@ -45,6 +46,9 @@ describe('Mercury recovery hooks', () => {
 
   beforeEach(() => {
     clock = sinon.useFakeTimers();
+    sinon.stub(backoff.ExponentialStrategy.prototype, 'next').callsFake(function next() {
+      return this.next_();
+    });
     nativeSockets = [];
     webex = new MockWebex({children: {mercury: Mercury}});
     webex.config.mercury = {...mercuryConfig.mercury, backoffTimeReset: backoffDelay};
@@ -492,7 +496,7 @@ describe('Mercury recovery hooks', () => {
     {
       code: 4000,
       reason: 'Replaced',
-      metric: {action: 'no_action', messageType: 'replaced'},
+      metric: {action: 'reconnect', messageType: 'replaced'},
     },
     {code: 3050, reason: 'Logout'},
     {
@@ -552,7 +556,7 @@ describe('Mercury recovery hooks', () => {
   fallbackCases.forEach(({code, reason, hookThrows}) => {
     const outcomeDescription = hookThrows ? 'throws' : 'leaves the close unhandled';
 
-    it(`keeps remote close ${code} permanent when the recovery hook ${outcomeDescription}`, async () => {
+    it(`retries remote close ${code} when the recovery hook ${outcomeDescription}`, async () => {
       await connect();
       if (hookThrows) {
         establishedClose.restore();
@@ -568,9 +572,9 @@ describe('Mercury recovery hooks', () => {
       assert.include(establishedClose.firstCall.args[0], closeEvent);
       assert.deepEqual(emit.args, [
         ['offline', closeEvent],
-        ['offline.permanent', closeEvent],
+        ['offline.transient', closeEvent],
       ]);
-      assert.notCalled(reconnect);
+      assert.calledOnce(reconnect);
     });
   });
 
@@ -578,7 +582,7 @@ describe('Mercury recovery hooks', () => {
     await connect();
 
     nativeSockets[0].close(1001, 'Server shutdown');
-    await clock.tickAsync(0);
+    await clock.tickAsync(backoffDelay);
     const [, reconnectSocket] = nativeSockets;
 
     reconnectSocket.open();

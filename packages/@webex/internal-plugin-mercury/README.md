@@ -29,6 +29,19 @@ const webex = new WebexCore();
 webex.internal.mercury.WHATEVER;
 ```
 
+### Automatic recovery
+
+Mercury retries remote closes with backoff and jitter, including unknown close codes.
+Explicit disconnect/logout stays stopped. Forbidden (`4403`) and invalid request/data
+(`4400`, `1007`) require correction before retry. Authentication recovery and main
+Mercury registration renewal run before reconnecting where required.
+
+If you configure `initialConnectionMaxRetries` or `maxRetries`, continue retrying
+with backoff/jitter after `connect()` rejects while your application still requires
+connectivity. This includes applications that alternate direct and proxy connections.
+See the [recovery policy](src/docs/README.md#se-502-s8-recovery-policy-7-december-2026)
+for cancellation, credential and secondary-channel behavior.
+
 ### Multiple Connections
 
 Mercury now supports multiple simultaneous websocket connections scoped by `sessionId`.
