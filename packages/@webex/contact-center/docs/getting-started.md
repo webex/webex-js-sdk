@@ -23,7 +23,7 @@ followed by the script name; `package.json` in `packages/@webex/contact-center` 
 
 | Tool or access | Version or requirement |
 | -------------- | ---------------------- |
-| Node.js        | 22.14 (workspace root `AGENTS.md`; the workspace `.nvmrc` selects `lts/jod`); `engines.node` in `package.json` is `>=20.x` |
+| Node.js        | 22.14 (workspace root `AGENTS.md`; the workspace `.nvmrc` selects `lts/jod`); `engines.node` in `package.json` is `>=22.0.0` |
 | Yarn           | 3.4.1 (`packageManager` in the workspace root `package.json`) |
 | Webex access   | N/A for building, unit tests, and linting. Running against Contact Center needs a Webex access token for a Contact Center agent |
 
