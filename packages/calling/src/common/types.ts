@@ -60,6 +60,7 @@ export type WebexRequestPayload = {
   method?: HTTP_METHODS;
   uri?: string;
   addAuthHeader?: boolean;
+  withCredentials?: boolean;
   headers?: {
     [key: string]: string | null;
   };

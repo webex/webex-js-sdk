@@ -6,19 +6,12 @@ import {CallingPartyInfo, IWxCallBackendConnector} from './types';
 import {NO_VOICEMAIL_MSG, NO_VOICEMAIL_STATUS_CODE} from './constants';
 import log from '../Logger';
 import {
-  braodworksUserMessageInfo,
-  broadworksUserMessageId,
-  getAscVoicemailListJsonWXC,
-  getDescVoicemailListJsonWXC,
-  getEmptyVoicemailListJsonWxC,
-  getInvalidVoicemailListJsonWxC,
-  getVoicemailListJsonWXC,
-  mockVoicemailBody,
-  mockVoicemailTranscriptResponse,
-  mockWXCData,
+  CXAPI_VOICEMAIL_BASE,
+  WXC_MESSAGE_ID,
+  cxapiAscMessages,
+  cxapiDescMessages,
+  getCxapiVoicemailListWXC,
   responseDetails422,
-  userId,
-  voicemailSummaryUrl,
 } from './voicemailFixture';
 import {WxCallBackendConnector} from './WxCallBackendConnector';
 import * as utils from '../common/Utils';
@@ -36,11 +29,14 @@ describe('Voicemail webex call Backend Connector Test case', () => {
   let infoSpy: jest.SpyInstance;
   let errorSpy: jest.SpyInstance;
   let logSpy: jest.SpyInstance;
-  const {messageId} = mockVoicemailBody.body.items[0];
+  const messageId = WXC_MESSAGE_ID;
+  const voiceMessagesUri = `${CXAPI_VOICEMAIL_BASE}/telephony/voiceMessages`;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    webex.config.fedramp = false;
+    webex.internal.services.get = jest.fn().mockReturnValue(CXAPI_VOICEMAIL_BASE);
     wxCallBackendConnector = new WxCallBackendConnector(webex, {level: LOGGER.INFO});
-    wxCallBackendConnector.init();
+    await wxCallBackendConnector.init();
     wxCallBackendConnector['context'] = CONTEXT;
     wxCallBackendConnector.getSDKConnector();
   });
@@ -52,18 +48,15 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     infoSpy = jest.spyOn(log, 'info');
     errorSpy = jest.spyOn(log, 'error');
     logSpy = jest.spyOn(log, 'log');
+    webex.request.mockReset();
   });
 
   describe('Voicemail failure tests for webex call', () => {
     const FAILURE = 'FAILURE';
     let serviceErrorCodeHandlerSpy: jest.SpyInstance;
 
-    beforeAll(() => {
-      const voiceMailPayload = <WebexRequestPayload>mockWXCData;
-
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      wxCallBackendConnector.init();
+    beforeAll(async () => {
+      await wxCallBackendConnector.init();
     });
 
     beforeEach(() => {
@@ -128,7 +121,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId.$);
+      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -141,13 +134,10 @@ describe('Voicemail webex call Backend Connector Test case', () => {
           method: 'voicemailMarkAsRead',
         }
       );
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'voicemailMarkAsRead',
-        }
-      );
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'voicemailMarkAsRead',
+      });
       expect(errorSpy).toHaveBeenNthCalledWith(
         1,
         `Failed to mark voicemail as read: ${JSON.stringify(failurePayload)}`,
@@ -170,7 +160,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId.$);
+      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -183,13 +173,10 @@ describe('Voicemail webex call Backend Connector Test case', () => {
           method: 'voicemailMarkAsUnread',
         }
       );
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'voicemailMarkAsUnread',
-        }
-      );
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'voicemailMarkAsUnread',
+      });
       expect(errorSpy).toHaveBeenNthCalledWith(
         1,
         `Failed to mark voicemail as unread: ${JSON.stringify(failurePayload)}`,
@@ -213,7 +200,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.deleteVoicemail(messageId.$);
+      const response = await wxCallBackendConnector.deleteVoicemail(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -226,13 +213,10 @@ describe('Voicemail webex call Backend Connector Test case', () => {
           method: 'deleteVoicemail',
         }
       );
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'deleteVoicemail',
-        }
-      );
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'deleteVoicemail',
+      });
       expect(errorSpy).toHaveBeenCalledWith(
         `Failed to delete voicemail: ${JSON.stringify(failurePayload)}`,
         {
@@ -255,7 +239,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.getVMTranscript(messageId.$);
+      const response = await wxCallBackendConnector.getVMTranscript(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response?.message).toBe(FAILURE);
@@ -309,7 +293,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId.$);
+      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -336,7 +320,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId.$);
+      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -364,7 +348,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.deleteVoicemail(messageId.$);
+      const response = await wxCallBackendConnector.deleteVoicemail(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response.message).toBe(FAILURE);
@@ -392,7 +376,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         message: FAILURE,
       };
 
-      const response = await wxCallBackendConnector.getVMTranscript(messageId.$);
+      const response = await wxCallBackendConnector.getVMTranscript(messageId);
 
       expect(response).toStrictEqual(responseDetails);
       expect(response?.message).toBe(FAILURE);
@@ -423,7 +407,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: voicemailSummaryUrl,
+        uri: `${voiceMessagesUri}/summary`,
         headers: {},
       });
 
@@ -452,14 +436,13 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify failure case for the voicemail content when api response is invalid', async () => {
-      webex.request.mockResolvedValueOnce({});
-      const xsiActionsEndpointUrl = mockWXCData.body.items[0].xsiActionsEndpoint;
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
       const response = await wxCallBackendConnector.getVoicemailContent(messageId);
 
       expect(response).toStrictEqual(responseDetails422);
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: `${xsiActionsEndpointUrl}${messageId}`,
+        uri: `${voiceMessagesUri}/${messageId}`,
         headers: {},
       });
       expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(expect.anything(), {
@@ -482,16 +465,10 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successfully fetching voicemail summary with newMessages and newUrgentMessage', async () => {
-      const mockRawRequest = {
-        response: `<?xml version="1.0" encoding="UTF-8"?><VoiceMailMessageSummary xmlns="http://schema.broadsoft.com/xsi"><summary><newMessages>2</newMessages><newUrgentMessages>1</newUrgentMessages></summary></VoiceMailMessageSummary>`,
-      } as XMLHttpRequest;
-
-      const mockVoicemailSummary = {
+      const voicemailSummary = <WebexRequestPayload>(<unknown>{
         statusCode: 200,
-        rawRequest: mockRawRequest,
-      };
-
-      const voicemailSummary = <WebexRequestPayload>(<unknown>mockVoicemailSummary);
+        body: {newMessages: 2, newUrgentMessages: 1},
+      });
 
       webex.request.mockResolvedValueOnce(voicemailSummary);
 
@@ -514,7 +491,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: voicemailSummaryUrl,
+        uri: `${voiceMessagesUri}/summary`,
         headers: {},
       });
       expect(response).toStrictEqual(responseDetails);
@@ -529,16 +506,10 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successfully fetching voicemail summary with oldMessages and oldUrgentMessage', async () => {
-      const mockRawRequest = {
-        response: `<?xml version="1.0" encoding="UTF-8"?><VoiceMailMessageSummary xmlns="http://schema.broadsoft.com/xsi"><summary><oldMessages>2</oldMessages><oldUrgentMessages>1</oldUrgentMessages></summary></VoiceMailMessageSummary>`,
-      } as XMLHttpRequest;
-
-      const mockVoicemailSummary = {
+      const voicemailSummary = <WebexRequestPayload>(<unknown>{
         statusCode: 200,
-        rawRequest: mockRawRequest,
-      };
-
-      const voicemailSummary = <WebexRequestPayload>(<unknown>mockVoicemailSummary);
+        body: {oldMessages: 2, oldUrgentMessages: 1},
+      });
 
       webex.request.mockResolvedValueOnce(voicemailSummary);
 
@@ -561,7 +532,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: voicemailSummaryUrl,
+        uri: `${voiceMessagesUri}/summary`,
         headers: {},
       });
       expect(response).toStrictEqual(responseDetails);
@@ -577,25 +548,15 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
     it('verify that PENDING transcription status is passed while transcribing is in progress in the backend', async () => {
       const pending = 'PENDING';
-      const mockPendingResponse = {
-        response:
-          '<?xml version="1.0" encoding="UTF-8"?><VoiceMessageTranscript xmlns="http://schema.broadsoft.com/xsi"><status>PENDING</status></VoiceMessageTranscript>',
-      } as unknown as XMLHttpRequest;
 
-      const mockVoicemailTranscript = {
-        ...mockVoicemailTranscriptResponse,
-        rawRequest: mockPendingResponse,
-      };
-
-      const voicemailTranscript = <WebexRequestPayload>(<unknown>mockVoicemailTranscript);
-
-      webex.request.mockResolvedValueOnce(voicemailTranscript);
-      const response = await wxCallBackendConnector.getVMTranscript(
-        '98099432-9d81-4224-bd04-00def73cd262'
-      );
+      webex.request.mockResolvedValueOnce({
+        statusCode: 200,
+        body: {cloudTranscriptionContent: {status: pending}},
+      });
+      const response = await wxCallBackendConnector.getVMTranscript(messageId);
 
       const responseDetails = {
-        data: {voicemailTranscript: undefined},
+        data: {},
         message: pending,
         statusCode: 200,
       };
@@ -606,22 +567,24 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
     it('verify successfully fetching voicemail transcript', async () => {
       const ready = 'READY';
-      const mockRawRequest = {
-        response:
-          '<?xml version="1.0" encoding="UTF-8"?><VoiceMessageTranscript xmlns="http://schema.broadsoft.com/xsi"><status>READY</status><content lang="EN">Hi, uh, testing, voice mail script, so dropping this message to be able to fetch it later.</content></VoiceMessageTranscript>',
-      } as unknown as XMLHttpRequest;
+      const transcript =
+        'Hi, uh, testing, voice mail script, so dropping this message to be able to fetch it later.';
+      const signedUrl = 'https://storage.example/vm?X-Amz-Signature=secret';
 
-      const mockVoicemailTranscript = {
-        ...mockVoicemailTranscriptResponse,
-        rawRequest: mockRawRequest,
-      };
-
-      const voicemailTranscript = <WebexRequestPayload>(<unknown>mockVoicemailTranscript);
-
-      webex.request.mockResolvedValueOnce(voicemailTranscript);
-      const response = await wxCallBackendConnector.getVMTranscript(
-        '98099432-9d81-4224-bd04-00def73cd262'
-      );
+      webex.internal.encryption.decryptText.mockResolvedValueOnce(transcript);
+      webex.request
+        .mockResolvedValueOnce({
+          statusCode: 200,
+          body: {
+            cloudTranscriptionContent: {
+              status: ready,
+              contentURI: signedUrl,
+              kmsURI: 'kms://voicemail',
+            },
+          },
+        })
+        .mockResolvedValueOnce({statusCode: 200, body: 'encrypted-transcript'});
+      const response = await wxCallBackendConnector.getVMTranscript(messageId);
 
       const voicemailResponseInfo = {
         voicemailTranscript:
@@ -639,14 +602,13 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful voicemail listing in descending order with offset 0 and limit 20', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
       webex.request.mockResolvedValueOnce(voiceMailPayload);
       const response = await wxCallBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
 
       const voicemailResponseInfo = {
-        voicemailList:
-          getDescVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo,
+        voicemailList: cxapiDescMessages,
       };
 
       const responseDetails = {
@@ -657,6 +619,11 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(response.message).toBe(NO_VOICEMAIL_MSG);
       expect(response).toStrictEqual(responseDetails);
+      expect(webex.request).toBeCalledOnceWith({
+        method: HTTP_METHODS.GET,
+        uri: voiceMessagesUri,
+        headers: {},
+      });
       expect(getSortedVoicemailListSpy).toBeCalledOnceWith(
         voicemailResponseInfo.voicemailList,
         'DESC'
@@ -672,14 +639,13 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful voicemail listing in ascending order with offset 0 and limit 20', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
       webex.request.mockResolvedValueOnce(voiceMailPayload);
       const response = await wxCallBackendConnector.getVoicemailList(0, 20, SORT.ASC, true);
 
       const voicemailResponseInfo = {
-        voicemailList:
-          getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo,
+        voicemailList: cxapiAscMessages,
       };
 
       const responseDetails = {
@@ -705,7 +671,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful voicemail listing in descending order with offset 0 and limit 2 with incorrect SORT param', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
       webex.request.mockResolvedValueOnce(voiceMailPayload);
       const response = await wxCallBackendConnector.getVoicemailList(
@@ -716,11 +682,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       );
 
       const voicemailResponseInfo = {
-        voicemailList:
-          getDescVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo.slice(
-            0,
-            2
-          ),
+        voicemailList: cxapiDescMessages.slice(0, 2),
       };
 
       const responseDetails = {
@@ -731,14 +693,8 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(response.message).toBe(SUCCESS);
       expect(response).toStrictEqual(responseDetails);
-      expect(getSortedVoicemailListSpy).toBeCalledOnceWith(
-        getDescVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo,
-        'DESC'
-      );
-      expect(storeVoicemailListSpy).toBeCalledOnceWith(
-        CONTEXT,
-        getDescVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo
-      );
+      expect(getSortedVoicemailListSpy).toBeCalledOnceWith(cxapiDescMessages, 'DESC');
+      expect(storeVoicemailListSpy).toBeCalledOnceWith(CONTEXT, cxapiDescMessages);
       expect(fetchVoicemailListSpy).toBeCalledOnceWith(CONTEXT, 0, 2, {
         file: 'WxCallBackendConnector',
         method: 'getVoicemailList',
@@ -746,17 +702,13 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful voicemail listing in ascending order with offset 0 and limit 4', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
       webex.request.mockResolvedValueOnce(voiceMailPayload);
       const response = await wxCallBackendConnector.getVoicemailList(0, 4, SORT.ASC, true);
 
       const voicemailResponseInfo = {
-        voicemailList:
-          getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo.slice(
-            0,
-            4
-          ),
+        voicemailList: cxapiAscMessages.slice(0, 4),
       };
 
       const responseDetails = {
@@ -767,14 +719,8 @@ describe('Voicemail webex call Backend Connector Test case', () => {
 
       expect(response.message).toBe(SUCCESS);
       expect(response).toStrictEqual(responseDetails);
-      expect(getSortedVoicemailListSpy).toBeCalledOnceWith(
-        getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo,
-        'ASC'
-      );
-      expect(storeVoicemailListSpy).toBeCalledOnceWith(
-        CONTEXT,
-        getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo
-      );
+      expect(getSortedVoicemailListSpy).toBeCalledOnceWith(cxapiAscMessages, 'ASC');
+      expect(storeVoicemailListSpy).toBeCalledOnceWith(CONTEXT, cxapiAscMessages);
       expect(fetchVoicemailListSpy).toBeCalledOnceWith(CONTEXT, 0, 4, {
         file: 'WxCallBackendConnector',
         method: 'getVoicemailList',
@@ -782,7 +728,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify empty voicemail list data', async () => {
-      webex.request.mockResolvedValueOnce(getEmptyVoicemailListJsonWxC);
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {items: []}});
 
       const response = await wxCallBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
 
@@ -809,12 +755,12 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify empty voicemail list data when response data is in invalid format', async () => {
-      webex.request.mockResolvedValueOnce(getInvalidVoicemailListJsonWxC);
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
 
       const response = await wxCallBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
 
       const voicemailResponseInfo = {
-        voicemailList: [{}],
+        voicemailList: [],
       };
 
       const responseDetails = {
@@ -836,25 +782,15 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful fetching of voicemail list without refresh', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-      const vmEncodedList = Buffer.from(
-        JSON.stringify(
-          getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo
-        ),
-        'utf8'
-      ).toString('base64');
+      const vmEncodedList = Buffer.from(JSON.stringify(cxapiAscMessages), 'utf8').toString(
+        'base64'
+      );
 
       sessionStorage.setItem(CONTEXT, vmEncodedList.toString());
       const response = await wxCallBackendConnector.getVoicemailList(0, 4, SORT.ASC, false);
 
       const voicemailResponseInfo = {
-        voicemailList:
-          getAscVoicemailListJsonWXC.body.VoiceMessagingMessages.messageInfoList.messageInfo.slice(
-            0,
-            4
-          ),
+        voicemailList: cxapiAscMessages.slice(0, 4),
       };
 
       const responseDetails = {
@@ -871,24 +807,26 @@ describe('Voicemail webex call Backend Connector Test case', () => {
         file: 'WxCallBackendConnector',
         method: 'getVoicemailList',
       });
+      expect(webex.request).not.toHaveBeenCalled();
       sessionStorage.removeItem(CONTEXT);
     });
 
     it('verify successful voicemailMarkAsRead', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      webex.request.mockResolvedValueOnce({statusCode: 200});
 
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId.$);
+      const response = await wxCallBackendConnector.voicemailMarkAsRead(messageId);
 
       expect(response).toStrictEqual(EMPTY_SUCCESS_RESPONSE);
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'voicemailMarkAsRead',
-        }
-      );
+      expect(webex.request).toBeCalledOnceWith({
+        method: HTTP_METHODS.POST,
+        uri: `${voiceMessagesUri}/markAsRead`,
+        headers: {},
+        body: {messageId},
+      });
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'voicemailMarkAsRead',
+      });
       expect(logSpy).toHaveBeenCalledWith('Successfully marked voicemail as read', {
         file: 'WxCallBackendConnector',
         method: 'voicemailMarkAsRead',
@@ -896,20 +834,21 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful voicemailMarkAsUnread', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      webex.request.mockResolvedValueOnce({statusCode: 204});
 
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
+      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId);
 
-      const response = await wxCallBackendConnector.voicemailMarkAsUnread(messageId.$);
-
-      expect(response).toStrictEqual(EMPTY_SUCCESS_RESPONSE);
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'voicemailMarkAsUnread',
-        }
-      );
+      expect(response).toStrictEqual({data: {}, message: SUCCESS, statusCode: 204});
+      expect(webex.request).toBeCalledOnceWith({
+        method: HTTP_METHODS.POST,
+        uri: `${voiceMessagesUri}/markAsUnread`,
+        headers: {},
+        body: {messageId},
+      });
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'voicemailMarkAsUnread',
+      });
       expect(logSpy).toHaveBeenCalledWith('Successfully marked voicemail as unread', {
         file: 'WxCallBackendConnector',
         method: 'voicemailMarkAsUnread',
@@ -917,27 +856,131 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('verify successful deleteVoicemail', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      webex.request.mockResolvedValueOnce({statusCode: 204});
+      const response = await wxCallBackendConnector.deleteVoicemail(messageId);
 
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-      const response = await wxCallBackendConnector.deleteVoicemail(messageId.$);
-
-      expect(response).toStrictEqual(EMPTY_SUCCESS_RESPONSE);
-      expect(infoSpy).toHaveBeenCalledWith(
-        `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
-        {
-          file: 'WxCallBackendConnector',
-          method: 'deleteVoicemail',
-        }
-      );
+      expect(response).toStrictEqual({data: {}, message: SUCCESS, statusCode: 204});
+      expect(webex.request).toBeCalledOnceWith({
+        method: HTTP_METHODS.DELETE,
+        uri: `${voiceMessagesUri}/${messageId}`,
+        headers: {},
+      });
+      expect(infoSpy).toHaveBeenCalledWith(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, {
+        file: 'WxCallBackendConnector',
+        method: 'deleteVoicemail',
+      });
       expect(logSpy).toHaveBeenCalledWith('Successfully deleted voicemail', {
         file: 'WxCallBackendConnector',
         method: 'deleteVoicemail',
       });
     });
 
+    it('keeps the previous cache when refresh fails', async () => {
+      const encoded = Buffer.from(JSON.stringify(cxapiAscMessages), 'utf8').toString('base64');
+
+      sessionStorage.setItem(CONTEXT, encoded);
+      webex.request.mockRejectedValueOnce({statusCode: 500});
+      const failed = await wxCallBackendConnector.getVoicemailList(0, 1, SORT.ASC, true);
+
+      expect(failed.statusCode).toBe(500);
+      expect(storeVoicemailListSpy).not.toBeCalled();
+
+      const cached = await wxCallBackendConnector.getVoicemailList(0, 1, SORT.ASC, false);
+
+      expect(cached.data.voicemailList).toEqual(cxapiAscMessages.slice(0, 1));
+      expect(webex.request).toHaveBeenCalledTimes(1);
+      sessionStorage.removeItem(CONTEXT);
+    });
+
+    it('clears caller fields when privacyEnabled is true', async () => {
+      webex.request.mockResolvedValueOnce({
+        statusCode: 200,
+        body: {
+          items: [
+            {
+              id: 'private-1',
+              created: 'not-a-date',
+              callingParty: {
+                name: 'Hidden',
+                number: '100',
+                personId: 'person-1',
+                privacyEnabled: true,
+              },
+            },
+          ],
+        },
+      });
+      const response = await wxCallBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
+      const message = response.data.voicemailList?.[0];
+
+      expect(message?.callingPartyInfo).toEqual({name: {$: ''}, address: {$: ''}});
+      expect(message?.callingPartyInfo.userId).toBeUndefined();
+      expect(message?.read).toBeUndefined();
+      expect(message?.duration).toEqual({$: ''});
+      expect(message?.time).toEqual({$: 0});
+    });
+
+    it('downloads audio without credentials and returns base64', async () => {
+      const signedUrl = 'https://storage.example/audio?X-Amz-Signature=secret';
+
+      webex.internal.encryption.decryptBinaryData.mockResolvedValueOnce(
+        Uint8Array.from([82, 73, 70, 70])
+      );
+      webex.request
+        .mockResolvedValueOnce({
+          statusCode: 200,
+          body: {mediaType: 'WAV', contentURI: signedUrl, kmsURI: 'kms://audio'},
+        })
+        .mockResolvedValueOnce({statusCode: 200, body: 'ciphertext'});
+
+      const response = await wxCallBackendConnector.getVoicemailContent(messageId);
+
+      expect(response.data.voicemailContent).toEqual({
+        type: 'audio/wav',
+        content: btoa(String.fromCharCode(82, 73, 70, 70)),
+      });
+      expect(webex.request).toHaveBeenNthCalledWith(2, {
+        uri: signedUrl,
+        method: HTTP_METHODS.GET,
+        addAuthHeader: false,
+        withCredentials: false,
+        headers: {},
+      });
+    });
+
+    it('returns NA when transcript metadata is missing', async () => {
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
+      const response = await wxCallBackendConnector.getVMTranscript(messageId);
+
+      expect(response).toEqual({statusCode: 200, data: {}, message: 'NA'});
+      expect(webex.internal.encryption.decryptText).not.toHaveBeenCalled();
+    });
+
+    it('rejects an XSI id locally and does not call CXAPI', async () => {
+      const response = await wxCallBackendConnector.deleteVoicemail(
+        '/v2.0/user/a/VoiceMessagingMessages/b'
+      );
+
+      expect(response).toEqual({
+        statusCode: 400,
+        data: {error: '400 Bad request'},
+        message: 'FAILURE',
+      });
+      expect(webex.request).not.toHaveBeenCalled();
+    });
+
+    it('returns 422 when the cxapi catalog entry is missing', async () => {
+      webex.internal.services.get.mockImplementationOnce(() => {
+        throw new Error('CXAPI service unavailable');
+      });
+      const connector = new WxCallBackendConnector(webex, {level: LOGGER.INFO});
+      const response = await connector.init();
+
+      expect(response).toEqual(responseDetails422);
+    });
+
     it('verify resolveContact', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
       webex.request.mockResolvedValueOnce(voiceMailPayload);
       const samplePeopleListResponse = getSamplePeopleListResponse();
@@ -962,17 +1005,19 @@ describe('Voicemail webex call Backend Connector Test case', () => {
   });
 
   describe('Voicemail Fedramp webex call Backend Connector Test case', () => {
-    webex.config.fedramp = true;
-    const MOCK_FEDRAMP_URL = 'https://mock-fedramp-url/com.broadsoft.xsi-actions';
+    const authHeaders = {authorization: 'mockAuthToken'};
 
     beforeAll(async () => {
+      webex.config.fedramp = true;
       webex.credentials.getUserToken.mockResolvedValue('mockAuthToken');
-      jest.spyOn(utils, 'getXsiActionEndpoint').mockResolvedValue(MOCK_FEDRAMP_URL);
       wxCallBackendConnector = new WxCallBackendConnector(webex, {level: LOGGER.INFO});
-      jest.spyOn(webex, 'request');
       await wxCallBackendConnector.init();
       wxCallBackendConnector['context'] = CONTEXT;
       wxCallBackendConnector.getSDKConnector();
+    });
+
+    afterAll(() => {
+      webex.config.fedramp = false;
     });
 
     beforeEach(() => {
@@ -982,95 +1027,86 @@ describe('Voicemail webex call Backend Connector Test case', () => {
     });
 
     it('getVoicemailList: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
+      const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
       webex.request.mockResolvedValueOnce(voiceMailPayload);
 
       await wxCallBackendConnector.getVoicemailList(0, 4, SORT.ASC, true);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: `${MOCK_FEDRAMP_URL}/v2.0/user/${userId}/VoiceMessagingMessages?format=json`,
-        headers: {
-          Authorization: 'mockAuthToken',
-        },
+        uri: voiceMessagesUri,
+        headers: authHeaders,
       });
     });
 
     it('getVoicemailContent: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-      await wxCallBackendConnector.getVoicemailContent(messageId.$);
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
+      await wxCallBackendConnector.getVoicemailContent(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: `${MOCK_FEDRAMP_URL}${braodworksUserMessageInfo}/${broadworksUserMessageId}`,
-        headers: {Authorization: 'mockAuthToken'},
+        uri: `${voiceMessagesUri}/${messageId}`,
+        headers: authHeaders,
       });
     });
 
     it('getVoicemailSummary: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
+      webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
       await wxCallBackendConnector.getVoicemailSummary();
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: `${MOCK_FEDRAMP_URL}/v2.0/user/${userId}/calls/MessageSummary`,
-        headers: {Authorization: 'mockAuthToken'},
+        uri: `${voiceMessagesUri}/summary`,
+        headers: authHeaders,
       });
     });
 
     it('voicemailMarkAsRead: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      await wxCallBackendConnector.voicemailMarkAsRead(messageId.$);
+      webex.request.mockResolvedValueOnce({statusCode: 200});
+      await wxCallBackendConnector.voicemailMarkAsRead(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
-        method: HTTP_METHODS.PUT,
-        uri: `${MOCK_FEDRAMP_URL}${messageId.$}/MarkAsRead`,
-        headers: {Authorization: 'mockAuthToken'},
+        method: HTTP_METHODS.POST,
+        uri: `${voiceMessagesUri}/markAsRead`,
+        headers: authHeaders,
+        body: {messageId},
       });
     });
 
     it('voicemailMarkAsUnread: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      await wxCallBackendConnector.voicemailMarkAsUnread(messageId.$);
+      webex.request.mockResolvedValueOnce({statusCode: 204});
+      await wxCallBackendConnector.voicemailMarkAsUnread(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
-        method: HTTP_METHODS.PUT,
-        uri: `${MOCK_FEDRAMP_URL}${messageId.$}/MarkAsUnread`,
-        headers: {Authorization: 'mockAuthToken'},
+        method: HTTP_METHODS.POST,
+        uri: `${voiceMessagesUri}/markAsUnread`,
+        headers: authHeaders,
+        body: {messageId},
       });
     });
 
     it('deleteVoicemail: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      await wxCallBackendConnector.deleteVoicemail(messageId.$);
+      webex.request.mockResolvedValueOnce({statusCode: 204});
+      await wxCallBackendConnector.deleteVoicemail(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.DELETE,
-        uri: `${MOCK_FEDRAMP_URL}${messageId.$}`,
-        headers: {Authorization: 'mockAuthToken'},
+        uri: `${voiceMessagesUri}/${messageId}`,
+        headers: authHeaders,
       });
     });
 
     it('getVMTranscript: adds the authorization header when in fedramp', async () => {
-      const voiceMailPayload = <WebexRequestPayload>getVoicemailListJsonWXC;
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      await wxCallBackendConnector.getVMTranscript(messageId.$);
+      webex.request.mockResolvedValueOnce({
+        statusCode: 200,
+        body: {cloudTranscriptionContent: {status: 'PENDING'}},
+      });
+      await wxCallBackendConnector.getVMTranscript(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
-        uri: `${MOCK_FEDRAMP_URL}${messageId.$}/transcript`,
-        headers: {Authorization: 'mockAuthToken'},
+        uri: `${voiceMessagesUri}/${messageId}`,
+        headers: authHeaders,
       });
     });
   });

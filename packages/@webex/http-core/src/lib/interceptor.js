@@ -4,6 +4,26 @@
 
 import {get} from 'lodash';
 
+const VOICEMAIL_SECRET = /contentURI|kmsURI|X-Amz-/i;
+
+/**
+ * Signed voicemail URLs and KMS URIs must not be written to logs.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function containsVoicemailSecret(value) {
+  if (value == null) {
+    return false;
+  }
+  try {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+
+    return VOICEMAIL_SECRET.test(text);
+  } catch (error) {
+    return false;
+  }
+}
+
 /**
  * @class
  */
@@ -43,7 +63,11 @@ export default class Interceptor {
     // prepend a header for the interceptor
     logger.info('/***** Interceptor ****************************************************\\');
 
-    logger.info(`${this.constructor.name} - ${JSON.stringify(options, null, 2)}`);
+    logger.info(
+      `${this.constructor.name} - ${
+        containsVoicemailSecret(options) ? '[REDACTED]' : JSON.stringify(options, null, 2)
+      }`
+    );
   }
 
   /**

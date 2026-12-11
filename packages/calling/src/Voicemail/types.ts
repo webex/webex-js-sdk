@@ -39,7 +39,7 @@ export type MessageInfo = {
   callingPartyInfo: CallingPartyInfo;
   time: ResponseNumber$;
   messageId: ResponseString$;
-  read: ResponseString$ | object;
+  read?: ResponseString$ | object;
 };
 
 export type FilteredVoicemail = {

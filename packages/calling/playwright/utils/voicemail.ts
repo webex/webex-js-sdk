@@ -371,13 +371,34 @@ export const deleteVoicemail = async (page: Page, messageId: string): Promise<vo
     return;
   }
 
-  await ensureVoicemailInitialized(page).catch(() => {});
+  await ensureVoicemailInitialized(page);
 
-  await page
-    .evaluate(async (id) => {
-      await (window as any).voicemail.deleteVoicemail(id);
-    }, messageId)
-    .catch(() => {});
+  const response = await page.evaluate(async (id) => {
+    const result = await (window as any).voicemail.deleteVoicemail(id);
+
+    return {statusCode: result?.statusCode, message: result?.message};
+  }, messageId);
+
+  expect(response.message).toBe('SUCCESS');
+  expect([200, 204]).toContain(response.statusCode);
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate(async () => {
+          // The third argument turns off the sample demo, which would download
+          // and mark the first remaining message.
+          await (window as any).createVoiceMail(undefined, undefined, false);
+        });
+
+        return findVoicemailRowIndexByMessageId(page, messageId);
+      },
+      {
+        timeout: VOICEMAIL_EVENTUAL_CONSISTENCY_TIMEOUT,
+        intervals: VOICEMAIL_POLL_INTERVALS,
+        message: `Expected voicemail row ${messageId} to disappear after delete`,
+      }
+    )
+    .toBe(-1);
 };
 
 export const attachVoicemailSummary = async (

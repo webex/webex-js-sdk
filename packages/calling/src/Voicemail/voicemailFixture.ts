@@ -558,3 +558,67 @@ export const mockVoicemailTranscriptResponse = {
     $redirectCount: 0,
   },
 };
+
+export const CXAPI_VOICEMAIL_BASE = 'https://cxapi.example.com/api/v1';
+export const WXC_MESSAGE_ID = '98099432-9d81-4224-bd04-00def73cd262';
+
+const CXAPI_CREATED = [
+  '2018-12-28T10:08:30.000Z',
+  '2020-01-01T00:00:00.000Z',
+  '2021-01-01T00:00:00.000Z',
+  '2022-01-01T00:00:00.000Z',
+  '2023-01-01T00:00:00.000Z',
+];
+const CXAPI_IDS = ['wxc-vm-1', 'wxc-vm-2', 'wxc-vm-3', 'wxc-vm-4', 'wxc-vm-5'];
+
+const cxapiMessage = (index: number, read?: boolean) => ({
+  id: CXAPI_IDS[index],
+  created: CXAPI_CREATED[index],
+  duration: index + 1,
+  ...(read ? {read: true} : {}),
+  callingParty: {
+    name,
+    number: address,
+    personId: userid,
+  },
+});
+
+const expectedCxapiMessage = (index: number, read?: boolean) => {
+  const message: {
+    duration: {$: string};
+    callingPartyInfo: {name: {$: string}; address: {$: string}; userId: {$: string}};
+    time: {$: number};
+    messageId: {$: string};
+    read?: object;
+  } = {
+    duration: {$: String((index + 1) * 1000)},
+    callingPartyInfo: {
+      name: {$: name},
+      address: {$: address},
+      userId: {$: userid},
+    },
+    time: {$: Date.parse(CXAPI_CREATED[index])},
+    messageId: {$: CXAPI_IDS[index]},
+  };
+
+  if (read) {
+    message.read = {};
+  }
+
+  return message;
+};
+
+export const getCxapiVoicemailListWXC = {
+  statusCode: 200,
+  body: {
+    items: [2, 3, 0, 1, 4].map((index) => cxapiMessage(index, index === 4)),
+  },
+};
+
+export const cxapiAscMessages = [0, 1, 2, 3, 4].map((index) =>
+  expectedCxapiMessage(index, index === 4)
+);
+
+export const cxapiDescMessages = [4, 3, 2, 1, 0].map((index) =>
+  expectedCxapiMessage(index, index === 4)
+);
