@@ -125,6 +125,39 @@ KARMA_HTTPS=true yarn workspace @webex/plugin-meetings test:browser --karma-brow
 The browser-test command checks this setting before bundling or creating users and prints
 these setup instructions if it is missing or disabled. Unit tests do not require HTTPS.
 
+### Meeting mute-control tests
+
+```sh
+KARMA_HTTPS=true yarn workspace @webex/plugin-meetings test:browser --targets mute-controls.js
+```
+
+These cases create two disposable scheduled meetings: one uses request-to-unmute, and one
+uses moderated unmute. Each fixture re-reads the saved schedule before joining. The test users
+need the normal meeting-site provisioning below.
+Only this suite requests `meeting:schedules_read` and `meeting:schedules_write` after the
+users receive their meeting-site licenses. The OAuth client must allow both scopes. They are not added
+to shared `WEBEX_SCOPE` defaults. A failed or downscoped post-provisioning login fails setup
+with the missing scopes, while preserving the original token for user cleanup. The host's selected site must support
+`audioConnectionOptions.allowHostToUnmuteParticipants` in both states.
+If scheduling returns HTTP 400 with `'allowHostToUnmuteParticipants' can not be 'true'`,
+the host/site scheduling settings do not permit moderated unmute. Enable that option for
+the test host/site; adding OAuth scopes does not change this policy.
+
+Setup fails if the service ignores the requested mode, the join resolves to a CALL, host
+capabilities are missing, or post-meeting data consent is unresolved. If the site puts the
+attendee in the lobby, the host admits them before media setup. The fixture waits for the
+attendee device to join. It does not silently skip a mode or use a different setting.
+Each scheduled meeting is deleted during teardown,
+also after setup/assertion failures. Teardown leaves the attendee first, uses the SDK host
+to end any meeting still in progress, then deletes the schedule. If deletion reports
+“Meeting is in progress”, it retries for up to 30 seconds while the scheduling service
+catches up with Locus. Other API errors are reported directly. The existing test-user helper removes
+the temporary users.
+
+The CALL cases in `journey.js` test local mute/unmute. They do not expect a host-style remote
+unmute in a CALL. The positive `meeting:self:unmutedByOthers` check is retained in the
+moderated MEETING case, with a check that the microphone actually unmutes.
+
 ### Meeting-site test users
 
 For CIG users, enable meeting-site provisioning by providing either

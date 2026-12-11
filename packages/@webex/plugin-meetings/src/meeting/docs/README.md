@@ -340,6 +340,43 @@ objects, the WebRTC connection, its `ConnectionStateHandler`, the stats analyzer
 multistream, the slot and request managers. The LLM data channel is created on join when
 `enableAutomaticLLM` is on and recreated when the Locus or data-channel URL changes.
 
+### Audio unmute controls
+
+Locus applies meeting policy and chooses whether a host action requests an unmute or
+instructs the client to unmute. The SDK does not infer that permission from `CALL` versus
+`MEETING`, or from a cleared remote-mute flag.
+
+- A remote audio mute closes the microphone. Clearing that flag alone leaves local mute in place,
+  including the existing breakout-return safeguard.
+- `LOCAL_UNMUTE_REQUESTED` emits `meeting:self:requestedToUnmute` without opening the microphone.
+  In an ordinary meeting, the participant then chooses to unmute their own microphone.
+- `LOCAL_UNMUTE_REQUIRED` runs the existing local-unmute handler and emits
+  `meeting:self:unmutedByOthers`. System mute can still keep the stream muted; notification and
+  actual stream state must be checked independently.
+
+The CALL journey checks participant-controlled mute/unmute. Host controls are tested in
+`test/integration/spec/mute-controls.js` using disposable scheduled meetings with moderated
+unmute explicitly disabled and enabled. Setup checks the scheduling response, SDK meeting
+mode, MEETING type, host/attendee roles, mute capability, and unresolved data-consent prompts.
+Role checks use `locusInfo.parsedLocus.self.roles`; `locusInfo.self` is the raw service DTO.
+Locus can omit `ATTENDEE`, so the fixture verifies a joined participant without moderator
+or cohost roles instead of requiring that optional role.
+When site policy sends the attendee to the lobby, the host admits them before media setup.
+The automated participants deliberately join the known mode with fake microphone permission;
+these tests do not establish how a consuming application's consent UI should behave.
+
+Verification: `test/unit/spec/meeting/muteState.js` covers flag clears in CALLs and MEETINGs,
+explicit unmute instructions, system mute, and the existing breakout regressions.
+`test/unit/spec/meeting/index.js` checks the public events together with a real `MuteState`.
+`test/unit/spec/locus-info/selfUtils.js` covers request-to-unmute timestamps and explicit-unmute instruction transitions.
+The browser tests subscribe before host actions, check stream state as well as events, and
+keep ordinary-meeting microphones muted until the participant explicitly unmutes. Roster
+updates can precede local mute-request completion, so aggregate mute-state assertions use a
+bounded state wait. Stream assertions and event assertions remain enabled.
+Before the host unmutes in moderated mode, the fixture waits for Locus to report
+receive-only audio and for the attendee's local mute synchronization to finish. Locus
+requires that media state before it sends the explicit unmute instruction.
+
 ## Data flow and sequence coverage
 
 Sequence coverage: the call style is in-process async method calls from the application; outbound

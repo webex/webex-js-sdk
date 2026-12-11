@@ -8,6 +8,56 @@ import {_IDLE_, _WAIT_, _OBSERVE_, _NONE_} from '@webex/plugin-meetings/src/cons
 
 describe('plugin-meetings', () => {
   describe('selfUtils', () => {
+    describe('localAudioUnmuteRequiredByServer', () => {
+      [
+        {name: 'no instruction', previous: false, remoteMuted: false, required: false, expected: false},
+        {
+          name: 'a new instruction',
+          previous: false,
+          remoteMuted: false,
+          required: true,
+          expected: true,
+        },
+        {
+          name: 'a repeated instruction',
+          previous: true,
+          remoteMuted: false,
+          required: true,
+          expected: false,
+        },
+        {
+          name: 'remote mute still applied',
+          previous: false,
+          remoteMuted: true,
+          required: true,
+          expected: false,
+        },
+        {
+          name: 'an absent instruction',
+          previous: false,
+          remoteMuted: false,
+          required: undefined,
+          expected: false,
+        },
+      ].forEach(({name, previous, remoteMuted, required, expected}) => {
+        it(`recognizes ${name}`, () => {
+          const result = SelfUtils.localAudioUnmuteRequiredByServer(
+            {localAudioUnmuteRequired: previous},
+            {remoteMuted, localAudioUnmuteRequired: required}
+          );
+
+          assert.equal(Boolean(result), expected);
+        });
+      });
+
+      it('rejects a missing self update', () => {
+        assert.throws(
+          () => SelfUtils.localAudioUnmuteRequiredByServer({}, undefined),
+          /New self must be defined/
+        );
+      });
+    });
+
     describe('layoutChanged', () => {
       it('should return true if the layout has changed', () => {
         const parsedSelf = SelfUtils.parse(self);
