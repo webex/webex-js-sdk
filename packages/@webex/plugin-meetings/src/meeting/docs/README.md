@@ -340,24 +340,35 @@ objects, the WebRTC connection, its `ConnectionStateHandler`, the stats analyzer
 multistream, the slot and request managers. The LLM data channel is created on join when
 `enableAutomaticLLM` is on and recreated when the Locus or data-channel URL changes.
 
-### Audio remote mute in Locus calls
+### Audio unmute controls
 
-For a Locus `CALL`, `MuteState` applies remote audio mute to the stream while preserving the
-participant's local mute intent. A remote mute must not be echoed back as a local mute or
-immediately undone by a client-to-server sync. When another participant clears remote mute,
-the stream is unmuted only if the participant is not independently locally/system muted.
-Locus `CALL`s do not require `LOCAL_UNMUTE_REQUIRED` for the clear; the Meeting emits
-`meeting:self:unmutedByOthers` once it is actually unmuted.
+Locus applies meeting policy and chooses whether a host action requests an unmute or
+instructs the client to unmute. The SDK does not infer that permission from `CALL` versus
+`MEETING`, or from a cleared remote-mute flag.
 
-Group meetings retain the breakout-return safeguard: a remote-mute clear alone does not
-unmute the local stream, and the server-driven local-unmute path remains
-`LOCAL_UNMUTE_REQUIRED`. This distinction restores the Locus `CALL` behavior without allowing
-a stale breakout update to override local mute.
+- A remote audio mute closes the microphone. Clearing that flag alone leaves local mute in place,
+  including the existing breakout-return safeguard.
+- `LOCAL_UNMUTE_REQUESTED` emits `meeting:self:requestedToUnmute` without opening the microphone.
+  In an ordinary meeting, the participant then chooses to unmute their own microphone.
+- `LOCAL_UNMUTE_REQUIRED` runs the existing local-unmute handler and emits
+  `meeting:self:unmutedByOthers`. System mute can still keep the stream muted; notification and
+  actual stream state must be checked independently.
 
-Verification: `test/unit/spec/meeting/muteState.js` covers call remote mute/unmute, independent
-self/system mute, local-mute updates during remote mute, and the existing breakout regressions.
-`test/integration/spec/journey.js` requires the public unmuted-by-others event after Alice
-unmutes Bob and separately checks that Alice cannot unmute Bob after he mutes himself.
+The CALL journey checks participant-controlled mute/unmute. Host controls are tested in
+`test/integration/spec/mute-controls.js` using disposable scheduled meetings with moderated
+unmute explicitly disabled and enabled. Setup checks the scheduling response, SDK meeting
+mode, MEETING type, host/attendee roles, mute capability, and unresolved data-consent prompts.
+The automated participants deliberately join the known mode with fake microphone permission;
+these tests do not establish how a consuming application's consent UI should behave.
+
+Verification: `test/unit/spec/meeting/muteState.js` covers flag clears in CALLs and MEETINGs,
+explicit unmute instructions, system mute, and the existing breakout regressions.
+`test/unit/spec/meeting/index.js` checks the public events together with a real `MuteState`.
+`test/unit/spec/locus-info/selfUtils.js` covers request-to-unmute timestamps and explicit-unmute instruction transitions.
+The browser tests subscribe before host actions, check stream state as well as events, and
+keep ordinary-meeting microphones muted until the participant explicitly unmutes. Roster
+updates can precede local mute-request completion, so aggregate mute-state assertions use a
+bounded state wait. Stream assertions and event assertions remain enabled.
 
 ## Data flow and sequence coverage
 

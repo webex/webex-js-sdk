@@ -31,7 +31,6 @@ describe('plugin-meetings', () => {
 
   beforeEach(async () => {
     meeting = {
-      type: _MEETING_,
       mediaProperties: {
         audioStream: createFakeLocalStream('fake audio stream', false, false),
         videoStream: createFakeLocalStream('fake video stream', false, false),
@@ -189,65 +188,66 @@ describe('plugin-meetings', () => {
       assert.isTrue(audio.isMuted());
     });
 
-    [
-      {
-        name: 'an initially unmuted participant',
-        userMuted: false,
-        systemMuted: false,
-        expectedMuted: false,
-      },
-      {name: 'a self-muted participant', userMuted: true, systemMuted: false, expectedMuted: true},
-      {
-        name: 'a system-muted participant',
-        userMuted: false,
-        systemMuted: true,
-        expectedMuted: true,
-      },
-      {
-        name: 'a participant reporting a local mute update during remote mute',
-        userMuted: false,
-        systemMuted: false,
-        muteDuring: true,
-        expectedMuted: true,
-      },
-    ].forEach(({name, userMuted, systemMuted, muteDuring, expectedMuted}) => {
-      it(`preserves local mute intent when a Locus CALL remotely mutes and unmutes ${name}`, async () => {
-        meeting.type = _CALL_;
-        const stream = meeting.mediaProperties.audioStream;
-        stream.userMuted = userMuted;
-        stream.systemMuted = systemMuted;
-        // Match the real stream: server mute changes its user-muted property and
-        // notifies the meeting, which must not treat it as a local user action.
-        stream.setServerMuted.callsFake((muted) => {
-          stream.userMuted = muted;
-          audio.handleLocalStreamMuteStateChange(meeting);
+    describe('supported audio unmute flows', () => {
+      [_CALL_, _MEETING_].forEach((meetingType) => {
+        [
+          {name: 'initially unmuted', userMuted: false, systemMuted: false},
+          {name: 'self-muted', userMuted: true, systemMuted: false},
+          {name: 'system-muted', userMuted: false, systemMuted: true},
+        ].forEach(({name, userMuted, systemMuted}) => {
+          it(`keeps ${name} audio muted after remote mute clears in a ${meetingType}`, async () => {
+            meeting.type = meetingType;
+            const stream = meeting.mediaProperties.audioStream;
+            stream.userMuted = userMuted;
+            stream.systemMuted = systemMuted;
+            stream.setServerMuted.callsFake((muted) => {
+              stream.userMuted = muted;
+              audio.handleLocalStreamMuteStateChange(meeting);
+            });
+            audio.handleLocalStreamChange(meeting);
+            await testUtils.flushPromises();
+
+            audio.handleServerRemoteMuteUpdate(meeting, true, true);
+            await testUtils.flushPromises();
+            assert.isTrue(stream.muted);
+            stream.setServerMuted.resetHistory();
+
+            // Clearing a server flag is not an instruction to open the microphone.
+            audio.handleServerRemoteMuteUpdate(meeting, false, true);
+            await testUtils.flushPromises();
+
+            assert.notCalled(stream.setServerMuted);
+            assert.isFalse(audio.isRemotelyMuted());
+            assert.isTrue(audio.isMuted());
+            assert.isTrue(stream.muted);
+          });
         });
-        audio.handleLocalStreamChange(meeting);
-        await testUtils.flushPromises();
-        MeetingUtil.remoteUpdateAudioVideo.resetHistory();
+      });
 
-        audio.handleServerRemoteMuteUpdate(meeting, true, true);
-        await testUtils.flushPromises();
-
-        assert.isTrue(audio.isRemotelyMuted());
-        assert.isTrue(stream.muted);
-        assert.equal(audio.state.client.localMute, userMuted || systemMuted);
-        assert.notCalled(MeetingUtil.remoteUpdateAudioVideo);
-        assert.notCalled(meeting.members.muteMember);
-
-        if (muteDuring) {
+      [false, true].forEach((systemMuted) => {
+        it(`handles an explicit local-unmute instruction with systemMuted=${systemMuted}`, async () => {
+          meeting.type = _MEETING_;
+          const stream = meeting.mediaProperties.audioStream;
           stream.userMuted = true;
-          audio.handleLocalStreamMuteStateChange(meeting);
+          stream.systemMuted = systemMuted;
+          stream.setServerMuted.callsFake((muted) => {
+            stream.userMuted = muted;
+            audio.handleLocalStreamMuteStateChange(meeting);
+          });
+          audio.handleLocalStreamChange(meeting);
           await testUtils.flushPromises();
-        }
+          audio.handleServerRemoteMuteUpdate(meeting, true, true);
+          await testUtils.flushPromises();
+          stream.setServerMuted.resetHistory();
 
-        audio.handleServerRemoteMuteUpdate(meeting, false, true);
-        await testUtils.flushPromises();
+          audio.handleServerLocalUnmuteRequired(meeting, true);
+          await testUtils.flushPromises();
 
-        assert.isFalse(audio.isRemotelyMuted());
-        assert.equal(audio.state.client.localMute, expectedMuted);
-        assert.equal(audio.isMuted(), expectedMuted);
-        assert.equal(stream.muted, expectedMuted);
+          assert.calledOnceWithExactly(stream.setServerMuted, false, 'localUnmuteRequired');
+          assert.isFalse(audio.isRemotelyMuted());
+          assert.equal(stream.muted, systemMuted);
+          assert.equal(audio.isMuted(), systemMuted);
+        });
       });
     });
 

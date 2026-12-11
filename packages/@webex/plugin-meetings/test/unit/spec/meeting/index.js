@@ -18,6 +18,9 @@ import ReconnectionNotStartedError from '@webex/plugin-meetings/src/common/error
 import {Defer} from '@webex/common';
 import {
   FLOOR_ACTION,
+  AUDIO,
+  _CALL_,
+  _MEETING_,
   SHARE_STATUS,
   MEETING_INFO_FAILURE_REASON,
   PASSWORD_STATUS,
@@ -53,6 +56,7 @@ import {CapabilityState, WebCapabilities} from '@webex/web-capabilities';
 import EventsScope from '@webex/plugin-meetings/src/common/events/events-scope';
 import Meetings, {CONSTANTS} from '@webex/plugin-meetings';
 import Meeting from '@webex/plugin-meetings/src/meeting';
+import {createMuteState} from '@webex/plugin-meetings/src/meeting/muteState';
 import {E2eeState} from '@webex/plugin-meetings/src/e2ee/types';
 import Members from '@webex/plugin-meetings/src/members';
 import * as MembersImport from '@webex/plugin-meetings/src/members';
@@ -18893,6 +18897,92 @@ describe('plugin-meetings', () => {
 
         it('emits the expected event when not muted', async () => {
           await testEmit(false);
+        });
+      });
+
+      describe('audio unmute event contract', () => {
+        let microphone;
+        const notifications = (event) =>
+          TriggerProxy.trigger.getCalls().filter((call) => call.args[2] === event);
+
+        beforeEach(async () => {
+          microphone = {
+            userMuted: true,
+            systemMuted: false,
+            get muted() {
+              return this.userMuted || this.systemMuted;
+            },
+            setServerMuted: sinon.stub().callsFake((muted) => {
+              microphone.userMuted = muted;
+              meeting.audio.handleLocalStreamMuteStateChange(meeting);
+            }),
+            setUnmuteAllowed: sinon.stub(),
+          };
+          meeting.mediaProperties.audioStream = microphone;
+          meeting.remoteMuted = false;
+          meeting.unmuteAllowed = true;
+          sinon.stub(MeetingUtil, 'remoteUpdateAudioVideo').resolves({body: {locus: {}}});
+          sinon.stub(MeetingUtil, 'updateLocusFromApiResponse');
+          meeting.audio = createMuteState(AUDIO, meeting, true);
+          await testUtils.flushPromises();
+        });
+
+        [_CALL_, _MEETING_].forEach((type) => {
+          it(`does not emit unmutedByOthers on a remote-mute clear in a ${type}`, async () => {
+            meeting.type = type;
+            microphone.userMuted = false;
+            meeting.audio.handleLocalStreamMuteStateChange(meeting);
+            await testUtils.flushPromises();
+            meeting.locusInfo.emitScoped({}, LOCUSINFO.EVENTS.SELF_REMOTE_MUTE_STATUS_UPDATED, {
+              muted: true,
+              unmuteAllowed: true,
+            });
+            await testUtils.flushPromises();
+            assert.isTrue(microphone.muted);
+
+            meeting.locusInfo.emitScoped({}, LOCUSINFO.EVENTS.SELF_REMOTE_MUTE_STATUS_UPDATED, {
+              muted: false,
+              unmuteAllowed: true,
+            });
+            await testUtils.flushPromises();
+
+            assert.isTrue(microphone.muted);
+            assert.isTrue(meeting.audio.isMuted());
+            assert.lengthOf(notifications(EVENT_TRIGGERS.MEETING_SELF_MUTED_BY_OTHERS), 1);
+            assert.isEmpty(notifications(EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS));
+          });
+        });
+
+        it('emits a request without opening the microphone in an ordinary meeting', async () => {
+          meeting.type = _MEETING_;
+          meeting.meetingInfo = {moderatedUnmuteMode: false};
+          microphone.setServerMuted.resetHistory();
+
+          meeting.locusInfo.emitScoped({}, LOCUSINFO.EVENTS.LOCAL_UNMUTE_REQUESTED, {});
+          await testUtils.flushPromises();
+
+          assert.isTrue(microphone.muted);
+          assert.isTrue(meeting.audio.isMuted());
+          assert.notCalled(microphone.setServerMuted);
+          assert.lengthOf(notifications(EVENT_TRIGGERS.MEETING_SELF_REQUESTED_TO_UNMUTE), 1);
+          assert.isEmpty(notifications(EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS));
+        });
+
+        it('opens the microphone and emits unmutedByOthers for an explicit moderated-unmute instruction', async () => {
+          meeting.type = _MEETING_;
+          meeting.meetingInfo = {moderatedUnmuteMode: true};
+
+          meeting.locusInfo.emitScoped({}, LOCUSINFO.EVENTS.LOCAL_UNMUTE_REQUIRED, {
+            muted: false,
+            unmuteAllowed: true,
+          });
+          await testUtils.flushPromises();
+
+          assert.isFalse(microphone.muted);
+          assert.isFalse(meeting.audio.isMuted());
+          assert.calledOnceWithExactly(microphone.setServerMuted, false, 'localUnmuteRequired');
+          assert.lengthOf(notifications(EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS), 1);
+          assert.isEmpty(notifications(EVENT_TRIGGERS.MEETING_SELF_REQUESTED_TO_UNMUTE));
         });
       });
 

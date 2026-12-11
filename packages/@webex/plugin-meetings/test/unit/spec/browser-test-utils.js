@@ -219,3 +219,80 @@ describe('meeting browser event helper', () => {
     assertClean();
   });
 });
+
+
+describe('meeting browser state helpers', () => {
+  let clock;
+  beforeEach(() => {
+    clock = sinon.useFakeTimers();
+  });
+  afterEach(() => {
+    clock.restore();
+  });
+
+  it('resolves an already satisfied condition without leaving timers', async () => {
+    await testUtils.waitForCondition(() => true);
+    assert.equal(clock.countTimers(), 0);
+  });
+
+  it('waits for local state after an earlier roster update', async () => {
+    let localMuted = true;
+    const complete = sinon.spy();
+    const wait = testUtils.waitForCondition(() => !localMuted, 1000).then(complete);
+    await clock.tickAsync(100);
+    assert.notCalled(complete);
+
+    localMuted = false;
+    await clock.tickAsync(50);
+    await wait;
+
+    assert.calledOnce(complete);
+    assert.equal(clock.countTimers(), 0);
+  });
+
+  it('fails at the deadline and removes the polling timer', async () => {
+    const rejected = assert.isRejected(
+      testUtils.waitForCondition(() => false, 100, 'microphone state did not settle'),
+      'microphone state did not settle'
+    );
+    await clock.tickAsync(100);
+    await rejected;
+    assert.equal(clock.countTimers(), 0);
+  });
+
+  it('propagates a predicate failure and removes timers', async () => {
+    const error = new Error('synthetic predicate failure');
+    let checks = 0;
+    const rejected = assert.isRejected(
+      testUtils.waitForCondition(() => {
+        if (++checks === 2) throw error;
+        return false;
+      }),
+      error
+    );
+    await clock.tickAsync(50);
+    await rejected;
+    assert.equal(clock.countTimers(), 0);
+  });
+
+  it('waits for all cleanup operations when one fails', async () => {
+    const error = new Error('synthetic cleanup failure');
+    let finish;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const completed = sinon.spy();
+    const wait = testUtils.settlePromises([Promise.reject(error), pending]).then(completed);
+    await clock.tickAsync(0);
+    assert.notCalled(completed);
+
+    finish('cleaned');
+    await wait;
+
+    assert.deepEqual(completed.firstCall.args[0], [
+      {status: 'rejected', reason: error},
+      {status: 'fulfilled', value: 'cleaned'},
+    ]);
+    assert.equal(clock.countTimers(), 0);
+  });
+});
