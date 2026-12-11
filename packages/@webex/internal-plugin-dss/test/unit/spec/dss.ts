@@ -1222,6 +1222,56 @@ describe('plugin-dss', () => {
     });
 
     describe('#_request', () => {
+      it.each(['rejection', 'synchronous error'])(
+        'rejects and cleans up when the HTTP request fails with a %s',
+        async (failure) => {
+          const error = new Error('DSS request failed');
+          webex.request = sinon.stub();
+          if (failure === 'rejection') webex.request.rejects(error);
+          else webex.request.throws(error);
+          const stopListening = sinon.spy(webex.internal.dss, 'stopListening');
+
+          const promise = webex.internal.dss._request({
+            resource: '/lookup/orgid/userOrgId/identities',
+            dataPath: 'lookupResult.entities',
+          });
+
+          await expect(promise).to.be.rejectedWith(error);
+          assert.calledOnceWithExactly(
+            stopListening,
+            webex.internal.dss,
+            webex.internal.dss._getResultEventName('randomid')
+          );
+          expect(clock.countTimers()).to.equal(0);
+        }
+      );
+
+      it('ignores an HTTP failure after the Mercury result has completed', async () => {
+        let rejectRequest;
+        webex.request = sinon.stub().returns(
+          new Promise((_, reject) => {
+            rejectRequest = reject;
+          })
+        );
+        const stopListening = sinon.spy(webex.internal.dss, 'stopListening');
+        const promise = webex.internal.dss._request({
+          resource: '/lookup/orgid/userOrgId/identities',
+          dataPath: 'lookupResult.entities',
+        });
+
+        webex.internal.dss.trigger(webex.internal.dss._getResultEventName('randomid'), {
+          sequence: 0,
+          finished: true,
+          lookupResult: {entities: ['result']},
+        });
+        expect(await promise).to.deep.equal({resultArray: ['result']});
+        rejectRequest(new Error('Late HTTP failure'));
+        await Promise.resolve();
+
+        assert.calledOnce(stopListening);
+        expect(clock.countTimers()).to.equal(0);
+      });
+
       it('handles a request correctly', async () => {
         webex.request = sinon.stub();
         uuid.v4();

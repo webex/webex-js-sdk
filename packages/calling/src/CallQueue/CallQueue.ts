@@ -19,19 +19,17 @@ import {
   CALL_QUEUE_MERCURY_EVENT_KEYS,
   LINE_OWNER_ID_PATTERN,
   METHODS,
-  MAX_QUEUE_CATALOG_PAGES,
-  QUEUES_CATALOG_PATH,
   QUEUES_PATH,
   SECONDARY_LINES_PATH,
   SUPPORTED_STATES,
   SYNC_PATH,
   UNSUPPORTED_BACKEND_MESSAGE,
+  UUID_PATTERN,
   WDM_DEVICE_ID_PATTERN,
 } from './constants';
 import actorIdentity, {
   applyCallQueueEvent,
   applyQueueNames,
-  parseCallQueueCatalog,
   parseCallQueueSettings,
   hasMalformedQueueRecords,
   publicApiId,
@@ -51,6 +49,40 @@ import {
   LoggerInterface,
   UpdateCallQueueSettingsRequest,
 } from './types';
+
+// DSS is shared by SDK clients. Reuse an in-flight registration to avoid adding its
+// Mercury listeners multiple times when queue settings are requested concurrently.
+const dssRegistrations = new WeakMap<NonNullable<WebexSDK['internal']['dss']>, Promise<void>>();
+const DSS_REGISTRATION_TIMEOUT_MS = 6000;
+const DSS_LOOKUP_TIMEOUT_MS = 10000;
+
+function registerDss(dss: NonNullable<WebexSDK['internal']['dss']>): Promise<void> {
+  if (dss.registered) return Promise.resolve();
+  const pending = dssRegistrations.get(dss);
+  if (pending) return pending;
+  const registration = Promise.resolve()
+    .then(() => dss.register())
+    .then(() => undefined)
+    .finally(() => dssRegistrations.delete(dss));
+  dssRegistrations.set(dss, registration);
+
+  return registration;
+}
+
+async function waitForDssRegistration(
+  dss: NonNullable<WebexSDK['internal']['dss']>
+): Promise<boolean> {
+  if (dss.registered) return true;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<boolean>((resolve) => {
+    timeout = setTimeout(() => resolve(false), DSS_REGISTRATION_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([registerDss(dss).then(() => true), timedOut]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
+}
 
 /**
  * Webex Calling cloud client for call-queue agent status.
@@ -115,7 +147,7 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
   /**
    * Reads the signed-in agent's ACD state and queue join list.
    * Pass `lineOwnerId` to read a secondary line.
-   * Queue display names are filled from the queue catalog when settings omit them.
+   * Queue display names are resolved through DSS when settings omit them.
    *
    * @param lineOwnerId - Optional secondary line owner ID; omit for the primary line.
    * @returns The current call queue settings or an error response.
@@ -614,81 +646,59 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
   }
 
   private async fillQueueNames(status: CallQueueAgentStatus): Promise<CallQueueAgentStatus> {
-    const missingIds = status.queues
-      .filter((queue) => !queue.name && !this.queueNames.has(queueIdKey(queue.id)))
-      .map((queue) => queueIdKey(queue.id));
-    if (missingIds.length > 0) {
-      await this.loadQueueCatalog(missingIds);
+    const dss = this.webex.internal.dss;
+    const missingIds = [
+      ...new Set(
+        status.queues
+          .filter((queue) => !queue.name)
+          .map((queue) => queueIdKey(queue.id))
+          .filter((id) => UUID_PATTERN.test(id) && !this.queueNames.has(id))
+      ),
+    ];
+    if (!dss || missingIds.length === 0) return applyQueueNames(status, this.queueNames);
+    const loggerContext = {file: CALL_QUEUE_FILE, method: METHODS.GET_CALL_QUEUE_NAMES};
+    const epoch = this.lifecycleEpoch;
+    try {
+      const registered = await waitForDssRegistration(dss);
+      if (!registered) {
+        log.warn('Timed out waiting for DSS registration for call queue names', loggerContext);
+
+        return applyQueueNames(status, this.queueNames);
+      }
+      if (epoch !== this.lifecycleEpoch) return status;
+      let timedOut = false;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timedOutLookup = new Promise<void>((resolve) => {
+        timeout = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, DSS_LOOKUP_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([
+          Promise.all(
+            missingIds.map(async (id) => {
+              try {
+                const identity = await dss.lookup({id, shouldBatch: true});
+                if (!timedOut && epoch === this.lifecycleEpoch && identity?.displayName?.trim()) {
+                  this.queueNames.set(id, identity.displayName);
+                }
+              } catch {
+                log.error('Failed to resolve a call queue name through DSS', loggerContext);
+              }
+            })
+          ),
+          timedOutLookup,
+        ]);
+        if (timedOut) log.warn('Timed out waiting for DSS call queue names', loggerContext);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      log.error('Failed to register DSS for call queue names', loggerContext);
     }
 
     return applyQueueNames(status, this.queueNames);
-  }
-
-  private async loadQueueCatalog(neededIds: string[]): Promise<void> {
-    const loggerContext = {file: CALL_QUEUE_FILE, method: METHODS.GET_CALL_QUEUE_NAMES};
-    const epoch = this.lifecycleEpoch;
-    const loadPage = async (uri: string, remainingPages: number): Promise<void> => {
-      if (
-        epoch !== this.lifecycleEpoch ||
-        remainingPages === 0 ||
-        neededIds.every((id) => this.queueNames.has(id))
-      ) {
-        return;
-      }
-
-      const response = <WebexRequestPayload>await this.webex.request({
-        uri,
-        method: HTTP_METHODS.GET,
-      });
-      if (epoch !== this.lifecycleEpoch) return;
-      const catalog = parseCallQueueCatalog(response.body);
-      catalog.entries.forEach((entry) => {
-        if (entry.name) {
-          this.queueNames.set(queueIdKey(entry.id), entry.name);
-        }
-      });
-      const link = response.headers?.link || response.headers?.Link;
-      const headerNext = link
-        ?.split(',')
-        .map((entry) => /<([^>]+)>\s*;\s*rel=["']?next["']?/i.exec(entry)?.[1])
-        .find(Boolean);
-      const next = this.catalogNextUrl(headerNext || catalog.next);
-      if (next) {
-        await loadPage(next, remainingPages - 1);
-      }
-    };
-
-    try {
-      await loadPage(this.joinUrl(QUEUES_CATALOG_PATH), MAX_QUEUE_CATALOG_PAGES);
-    } catch (err: unknown) {
-      const statusCode =
-        err && typeof err === 'object' && 'statusCode' in err
-          ? (err as {statusCode?: number}).statusCode
-          : undefined;
-      log.error(
-        `Failed to load call queue names: status=${statusCode ?? 'unknown'}`,
-        loggerContext
-      );
-    }
-  }
-
-  private catalogNextUrl(next: string | undefined): string | undefined {
-    if (!next || next.includes('..') || next.includes('\\') || next.includes('@')) {
-      return undefined;
-    }
-    try {
-      const catalog = new URL(this.joinUrl(QUEUES_CATALOG_PATH));
-      const candidate = new URL(
-        next.startsWith(QUEUES_CATALOG_PATH) ? this.joinUrl(next) : next,
-        catalog
-      );
-
-      return candidate.origin === catalog.origin && candidate.pathname === catalog.pathname
-        ? candidate.toString()
-        : undefined;
-    } catch {
-      return undefined;
-    }
   }
 
   private wdmDeviceId(): string | undefined {

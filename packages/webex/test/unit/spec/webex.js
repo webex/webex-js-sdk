@@ -113,6 +113,7 @@ describe('Calling call queue client', () => {
   let logger;
   let options;
   let queue;
+  let dssLoaded;
 
   beforeAll(() => {
     jest.isolateModules(() => {
@@ -125,6 +126,11 @@ describe('Calling call queue client', () => {
       }));
       jest.doMock('@webex/internal-plugin-device', () => ({}));
       jest.doMock('@webex/internal-plugin-mercury', () => ({}));
+      jest.doMock('@webex/internal-plugin-dss', () => {
+        dssLoaded = true;
+
+        return {};
+      });
       jest.doMock('@webex/internal-plugin-encryption', () => ({}));
       jest.doMock('@webex/plugin-logger', () => ({}));
       jest.doMock('@webex/internal-plugin-support', () => ({}));
@@ -134,11 +140,16 @@ describe('Calling call queue client', () => {
     });
   });
 
+  it('loads the DSS plugin for the standalone Calling entry point', () => {
+    assert.isTrue(dssLoaded);
+  });
+
   afterAll(() => {
     [
       '@webex/calling',
       '@webex/internal-plugin-device',
       '@webex/internal-plugin-mercury',
+      '@webex/internal-plugin-dss',
       '@webex/internal-plugin-encryption',
       '@webex/plugin-logger',
       '@webex/internal-plugin-support',
