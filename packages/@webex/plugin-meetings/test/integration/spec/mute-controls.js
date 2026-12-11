@@ -70,15 +70,20 @@ skipInNode(describe)('plugin-meetings', () => {
           }
           scheduled = response.body;
           assert.exists(scheduled.id, 'Scheduling must return an ID so the meeting can be deleted');
+          const {body: details} = await host.webex.request({
+            method: 'GET',
+            service: 'hydra',
+            resource: `meetings/${encodeURIComponent(scheduled.id)}`,
+          });
           assert.strictEqual(
-            scheduled.audioConnectionOptions?.allowHostToUnmuteParticipants,
+            details.audioConnectionOptions?.allowHostToUnmuteParticipants,
             moderatedUnmuteMode,
             'The test site must support the requested host-unmute setting; it must not be ignored'
           );
-          assert.isString(scheduled.webLink, 'Scheduling must return a join link');
+          assert.isString(details.webLink, 'Scheduling must return a join link');
 
-          hostMeeting = await host.webex.meetings.create(scheduled.webLink);
-          attendeeMeeting = await attendee.webex.meetings.create(scheduled.webLink);
+          hostMeeting = await host.webex.meetings.create(details.webLink);
+          attendeeMeeting = await attendee.webex.meetings.create(details.webLink);
           // These disposable test participants explicitly join the known meeting mode.
           // The fake-device browser launcher supplies their microphone permission.
           await hostMeeting.join();

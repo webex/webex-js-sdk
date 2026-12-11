@@ -132,7 +132,8 @@ KARMA_HTTPS=true yarn workspace @webex/plugin-meetings test:browser --targets mu
 ```
 
 These cases create two disposable scheduled meetings: one uses request-to-unmute, and one
-uses moderated unmute. The test users need the normal meeting-site provisioning below.
+uses moderated unmute. Each fixture re-reads the saved schedule before joining. The test users
+need the normal meeting-site provisioning below.
 Only this suite requests `meeting:schedules_read` and `meeting:schedules_write` after the
 users receive their meeting-site licenses. The OAuth client must allow both scopes. They are not added
 to shared `WEBEX_SCOPE` defaults. A failed or downscoped post-provisioning login fails setup
