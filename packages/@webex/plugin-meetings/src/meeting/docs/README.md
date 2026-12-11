@@ -539,9 +539,10 @@ sequenceDiagram
   end
 ```
 
-The main meeting channel enables failover. It keeps the same channel object and restores active
-transcription subscriptions and LLM-backed datasets through the existing `online` handler when a
-replacement socket authorizes. While the meeting is joined, repeated updates with the same Locus
+The main meeting channel enables failover and keeps the same channel object when a replacement
+socket authorizes. Meetings syncs LLM-backed datasets on `online`. Voicea listens on its bound
+channel to renew the transcription subscription or restore active captions on a changed binding.
+While the meeting is joined, repeated updates with the same Locus
 and Data Channel URLs retain a channel whose registration retries have stopped, even after Mercury
 finishes its connection attempt. Its refresh handler fetches the main meeting's token even while the
 webinar practice channel is active. The practice channel uses its existing registration and

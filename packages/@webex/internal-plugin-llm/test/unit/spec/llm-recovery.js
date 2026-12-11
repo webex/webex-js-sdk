@@ -196,6 +196,92 @@ describe('LLM recovery with inherited Mercury', () => {
     assertSocketAssignment(nextSocketUrl);
   });
 
+  [
+    {description: 'error and close events', emitsError: true},
+    {description: 'close events alone', emitsError: false},
+  ].forEach(({description, emitsError}) => {
+    it(`requests one reassignment after three native setup failures with ${description}`, async () => {
+      socketOpen.restore();
+      Socket.prototype.close.restore();
+
+      const nativeSockets = [];
+
+      // Keep the real Socket handlers and replace only its native transport.
+      class NativeSocket {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 0;
+          this.send = sinon.stub();
+          nativeSockets.push(this);
+        }
+
+        authorize() {
+          this.readyState = 1;
+          this.onopen();
+          this.onmessage({
+            data: JSON.stringify({
+              id: 'authorization-status',
+              data: {eventType: 'mercury.buffer_state'},
+            }),
+          });
+        }
+
+        close(code, reason) {
+          this.readyState = 3;
+          this.onclose({code, reason});
+        }
+      }
+
+      sinon.stub(Socket, 'getWebSocketConstructor').returns(NativeSocket);
+
+      const connection = connectLLM();
+
+      await clock.tickAsync(0);
+      nativeSockets[0].authorize();
+      await connection;
+      request.onSecondCall().resolves(assignmentResponse());
+
+      const outcome = sinon.spy(channel, '_onConnectionAttemptOutcome');
+
+      nativeSockets[0].close(shutdownClose.code, shutdownClose.reason);
+      await clock.tickAsync(settleBackoffMs);
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        const retry = nativeSockets[attempt];
+
+        assert.equal(new URL(retry.url).pathname, new URL(llmSocketUrl).pathname);
+        if (emitsError) {
+          retry.onerror(new Error('WebSocket setup error'));
+          await clock.tickAsync(0);
+          assert.callCount(outcome, attempt - 1);
+        }
+        assert.calledOnce(request);
+        retry.close(1006, '');
+        await clock.tickAsync(settleBackoffMs);
+
+        assert.callCount(outcome, attempt);
+        assert.include(outcome.lastCall.args[0], {status: 'failed', phase: 'setup', code: 1006});
+        assert.callCount(request, attempt === 3 ? 2 : 1);
+      }
+
+      assert.lengthOf(nativeSockets, 5);
+      assert.include(request.secondCall.args[0], {
+        method: 'POST',
+        url: datachannelUrl,
+        isLlmReassignment: true,
+      });
+      const replacement = nativeSockets[4];
+
+      assert.equal(new URL(replacement.url).pathname, new URL(nextSocketUrl).pathname);
+      replacement.authorize();
+      await clock.tickAsync(0);
+
+      assert.isTrue(channel.isConnected());
+      assert.equal(channel.getBinding(), updatedBinding);
+      assert.calledTwice(request);
+    });
+  });
+
   [llmSocketUrl, nextSocketUrl].forEach((selectedUrl) => {
     it(`requests a fresh ${
       selectedUrl === llmSocketUrl ? 'same' : 'different'

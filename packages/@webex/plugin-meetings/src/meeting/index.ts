@@ -6536,28 +6536,6 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Restores LLM subchannel subscriptions after reconnect when captions are active.
-   * @returns {void}
-   */
-  private restoreLLMSubscriptionsIfNeeded(): void {
-    try {
-      const keepTranscriptionSubscribed = this.voiceaChannel?.getKeepTranscriptionSubscribed();
-
-      if (!keepTranscriptionSubscribed) {
-        return;
-      }
-
-      this.voiceaChannel?.updateSubchannelSubscriptions({subscribe: ['transcription']});
-    } catch (error) {
-      const msg = error?.message || String(error);
-
-      LoggerProxy.logger.warn(
-        `Meeting:index#restoreLLMSubscriptionsIfNeeded --> failed to restore subscriptions after LLM online: ${msg}`
-      );
-    }
-  }
-
-  /**
    * This is a callback for the LLM event that is triggered when it comes online
    * This method in turn will trigger an event to the developers that the LLM is connected
    * @private
@@ -6565,7 +6543,6 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {null}
    */
   private handleLLMOnline = (): void => {
-    this.restoreLLMSubscriptionsIfNeeded();
     this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
     Trigger.trigger(

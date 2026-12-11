@@ -3655,17 +3655,6 @@ describe('plugin-meetings', () => {
       });
 
       describe('#handleLLMOnline', () => {
-        let mockVoiceaChannel;
-
-        beforeEach(() => {
-          webex.internal.llm.off = sinon.stub();
-          mockVoiceaChannel = {
-            getKeepTranscriptionSubscribed: sinon.stub().returns(false),
-            updateSubchannelSubscriptions: sinon.stub(),
-          };
-          meeting.voiceaChannel = mockVoiceaChannel;
-        });
-
         it('emits transcription connected events', () => {
           meeting.handleLLMOnline();
           assert.calledWith(
@@ -3677,24 +3666,6 @@ describe('plugin-meetings', () => {
             },
             EVENT_TRIGGERS.MEETING_TRANSCRIPTION_CONNECTED
           );
-        });
-
-        it('restores transcription subscription when caption intent is enabled', () => {
-          mockVoiceaChannel.getKeepTranscriptionSubscribed.returns(true);
-
-          meeting.handleLLMOnline();
-
-          assert.calledOnceWithExactly(mockVoiceaChannel.updateSubchannelSubscriptions, {
-            subscribe: ['transcription'],
-          });
-        });
-
-        it('does not restore transcription subscription when caption intent is disabled', () => {
-          mockVoiceaChannel.getKeepTranscriptionSubscribed.returns(false);
-
-          meeting.handleLLMOnline();
-
-          assert.notCalled(mockVoiceaChannel.updateSubchannelSubscriptions);
         });
 
         it('calls syncAllHashTreeDatasets on locusInfo', () => {

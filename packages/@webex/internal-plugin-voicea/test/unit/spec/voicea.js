@@ -30,7 +30,6 @@ function createMockLLMChannel(options = {}) {
     isDataChannelTokenEnabled: sinon.stub().resolves(true),
     on: sinon.stub(),
     off: sinon.stub(),
-    once: sinon.stub(),
     socket: mockWebSocket,
   };
 }
@@ -210,14 +209,12 @@ describe('plugin-voicea', () => {
         const channelWithoutLLM = new VoiceaChannel(undefined, requestStub);
         channelWithoutLLM.areCaptionsEnabled = true;
         channelWithoutLLM.keepTranscriptionSubscribed = true;
-        channelWithoutLLM.hasSubscribedToEvents = true;
 
         // Should not throw
         channelWithoutLLM.deregisterEvents();
 
         assert.equal(channelWithoutLLM.areCaptionsEnabled, false);
         assert.equal(channelWithoutLLM.keepTranscriptionSubscribed, false);
-        assert.equal(channelWithoutLLM.hasSubscribedToEvents, false);
       });
 
       it('deregisters voicea channel and resets state', () => {
@@ -1022,6 +1019,144 @@ describe('plugin-voicea', () => {
       });
     });
 
+    describe('LLM recovery', () => {
+      let replacementSocket;
+
+      beforeEach(async () => {
+        await voiceaChannel.turnOnCaptions();
+        await flushPromises();
+        requestStub.resetHistory();
+
+        replacementSocket = new MockWebSocket();
+        mockLLMChannel.getSocket.returns(replacementSocket);
+      });
+
+      function notifyOnline() {
+        mockLLMChannel.on.withArgs('online').lastCall.args[1]();
+      }
+
+      it('restores captions once using a changed binding on the existing channel', async () => {
+        mockLLMChannel.getBinding.returns('replacement-binding');
+
+        notifyOnline();
+        notifyOnline();
+        await flushPromises();
+
+        assert.calledOnceWithExactly(requestStub, {
+          method: 'PUT',
+          url: `${locusUrl}/controls/`,
+          body: {transcribe: {caption: true}, languageCode: 'en'},
+        });
+        assert.calledTwice(replacementSocket.send);
+        assert.include(replacementSocket.send.firstCall.args[0].data, {relayType: 'client.annc'});
+        assert.deepEqual(replacementSocket.send.firstCall.args[0].recipients, [
+          {route: 'replacement-binding'},
+        ]);
+        assert.include(replacementSocket.send.secondCall.args[0], {
+          type: 'subchannelSubscriptionRequest',
+        });
+        assert.deepEqual(replacementSocket.send.secondCall.args[0].data.subscribe, [
+          'transcription',
+        ]);
+      });
+
+      it('re-subscribes without re-announcing or enabling captions again on the same binding', async () => {
+        notifyOnline();
+        await flushPromises();
+
+        assert.notCalled(requestStub);
+        assert.calledOnce(replacementSocket.send);
+        assert.include(replacementSocket.send.firstCall.args[0], {
+          type: 'subchannelSubscriptionRequest',
+        });
+      });
+
+      it('ignores caption restoration that finishes after teardown', async () => {
+        let resolveCaptionRequest;
+        const captionRequest = new Promise((resolve) => {
+          resolveCaptionRequest = resolve;
+        });
+
+        requestStub.returns(captionRequest);
+        mockLLMChannel.getBinding.returns('replacement-binding');
+        notifyOnline();
+        assert.calledOnce(requestStub);
+
+        voiceaChannel.deregisterEvents();
+        resolveCaptionRequest();
+        await flushPromises();
+
+        assert.notCalled(replacementSocket.send);
+        assert.equal(voiceaChannel.getCaptionStatus(), 'idle');
+      });
+
+      it('does not restore captions when subscription intent is disabled', async () => {
+        await voiceaChannel.updateSubchannelSubscriptionsAndSyncCaptionState({}, false);
+        replacementSocket.send.resetHistory();
+        mockLLMChannel.getBinding.returns('replacement-binding');
+
+        notifyOnline();
+        await flushPromises();
+
+        assert.notCalled(requestStub);
+        assert.notCalled(replacementSocket.send);
+      });
+
+      it('preserves an in-flight caption enable when the binding changes twice', async () => {
+        voiceaChannel.deregisterEvents();
+        await voiceaChannel.switchLLMChannel(mockLLMChannel);
+
+        let resolveOldRequests;
+        const oldRequests = new Promise((resolve) => {
+          resolveOldRequests = resolve;
+        });
+        requestStub.onFirstCall().returns(oldRequests);
+        requestStub.onSecondCall().returns(oldRequests);
+        const initialEnable = voiceaChannel.turnOnCaptions('es');
+
+        mockLLMChannel.getBinding.returns('replacement-binding');
+        notifyOnline();
+        mockLLMChannel.getBinding.returns('binding');
+        notifyOnline();
+        await flushPromises();
+
+        assert.calledThrice(requestStub);
+        assert.alwaysCalledWithExactly(requestStub, {
+          method: 'PUT',
+          url: `${locusUrl}/controls/`,
+          body: {transcribe: {caption: true}, languageCode: 'es'},
+        });
+        assert.calledTwice(replacementSocket.send);
+        assert.deepEqual(replacementSocket.send.firstCall.args[0].recipients, [{route: 'binding'}]);
+
+        resolveOldRequests();
+        await initialEnable;
+        await flushPromises();
+
+        assert.calledTwice(replacementSocket.send);
+        assert.equal(voiceaChannel.getCaptionStatus(), 'enabled');
+      });
+
+      it('can restore captions at the next authorization after a restore request fails', async () => {
+        requestStub.onFirstCall().rejects(new Error('Caption control unavailable'));
+        mockLLMChannel.getBinding.returns('replacement-binding');
+        notifyOnline();
+        await flushPromises();
+
+        assert.calledOnce(requestStub);
+        assert.notCalled(replacementSocket.send);
+
+        notifyOnline();
+        await flushPromises();
+
+        assert.calledTwice(requestStub);
+        assert.calledTwice(replacementSocket.send);
+        assert.deepEqual(replacementSocket.send.firstCall.args[0].recipients, [
+          {route: 'replacement-binding'},
+        ]);
+      });
+    });
+
     describe('#switchLLMChannel', () => {
       it('switches to a new LLM channel and preserves caption state', async () => {
         // First enable captions
@@ -1126,14 +1261,42 @@ describe('plugin-voicea', () => {
         assert.equal(voiceaChannel.getAnnounceStatus(), 'idle');
       });
 
+      it('preserves the first caption enable when switching channels before it settles', async () => {
+        let resolveOldRequest;
+        const oldRequest = new Promise((resolve) => {
+          resolveOldRequest = resolve;
+        });
+        requestStub.onFirstCall().returns(oldRequest);
+
+        const practiceChannel = createMockLLMChannel({locusUrl: 'practiceLocusUrl'});
+        practiceChannel.getBinding.returns('practice-binding');
+        const initialEnable = voiceaChannel.turnOnCaptions('es');
+
+        await voiceaChannel.switchLLMChannel(practiceChannel);
+        resolveOldRequest();
+        await initialEnable;
+        await flushPromises();
+
+        assert.calledTwice(requestStub);
+        assert.calledWithExactly(requestStub.secondCall, {
+          method: 'PUT',
+          url: 'practiceLocusUrl/controls/',
+          body: {transcribe: {caption: true}, languageCode: 'es'},
+        });
+        assert.notCalled(mockLLMChannel.socket.send);
+        assert.calledTwice(practiceChannel.socket.send);
+        assert.deepEqual(practiceChannel.socket.send.firstCall.args[0].recipients, [
+          {route: 'practice-binding'},
+        ]);
+      });
+
       it('handles case when not previously subscribed to events', async () => {
-        // Create a new channel that hasn't subscribed to events
-        const freshVoiceaChannel = new VoiceaChannel(mockLLMChannel, requestStub);
-        freshVoiceaChannel.hasSubscribedToEvents = false;
+        voiceaChannel.deregisterEvents();
+        mockLLMChannel.off.resetHistory();
 
         const newMockLLMChannel = createMockLLMChannel({locusUrl: 'newLocusUrl'});
 
-        await freshVoiceaChannel.switchLLMChannel(newMockLLMChannel);
+        await voiceaChannel.switchLLMChannel(newMockLLMChannel);
 
         // Should NOT have tried to unsubscribe from old channel (wasn't subscribed)
         assert.neverCalledWith(mockLLMChannel.off, 'event:relay.event', sinon.match.func);
@@ -1173,8 +1336,7 @@ describe('plugin-voicea', () => {
         // Should have subscribed to new channel events
         assert.calledWith(newMockLLMChannel.on, 'event:relay.event', sinon.match.func);
 
-        // Should have registered a 'once' listener for 'online' event
-        assert.calledWith(newMockLLMChannel.once, 'online', sinon.match.func);
+        assert.calledWith(newMockLLMChannel.on, 'online', sinon.match.func);
 
         // Should NOT have sent any messages yet (waiting for connection)
         assert.notCalled(newMockLLMChannel.socket.send);
@@ -1194,7 +1356,7 @@ describe('plugin-voicea', () => {
         await voiceaChannel.switchLLMChannel(newMockLLMChannel);
 
         // Get the 'online' listener that was registered
-        const onlineListener = newMockLLMChannel.once.getCall(0).args[1];
+        const onlineListener = newMockLLMChannel.on.withArgs('online').firstCall.args[1];
 
         // Simulate channel coming online
         newMockLLMChannel.isConnected.returns(true);
@@ -1207,7 +1369,7 @@ describe('plugin-voicea', () => {
         assert.calledTwice(newMockLLMChannel.socket.send);
       });
 
-      it('removes pending online listener when deregisterEvents is called', async () => {
+      it('removes the online listener when deregisterEvents is called', async () => {
         // Enable captions
         voiceaChannel.keepTranscriptionSubscribed = true;
 
@@ -1220,7 +1382,7 @@ describe('plugin-voicea', () => {
         await voiceaChannel.switchLLMChannel(newMockLLMChannel);
 
         // Get the 'online' listener that was registered
-        const onlineListener = newMockLLMChannel.once.getCall(0).args[1];
+        const onlineListener = newMockLLMChannel.on.withArgs('online').firstCall.args[1];
 
         // Now deregister events
         voiceaChannel.deregisterEvents();
@@ -1229,7 +1391,7 @@ describe('plugin-voicea', () => {
         assert.calledWith(newMockLLMChannel.off, 'online', onlineListener);
       });
 
-      it('removes old pending online listener when switching channels again', async () => {
+      it('removes the old online listener when switching channels again', async () => {
         // Enable captions
         voiceaChannel.keepTranscriptionSubscribed = true;
 
@@ -1239,7 +1401,7 @@ describe('plugin-voicea', () => {
         await voiceaChannel.switchLLMChannel(firstNewChannel);
 
         // Get the 'online' listener registered on first channel
-        const firstOnlineListener = firstNewChannel.once.getCall(0).args[1];
+        const firstOnlineListener = firstNewChannel.on.withArgs('online').firstCall.args[1];
 
         // Now switch to another channel (also not connected)
         const secondNewChannel = createMockLLMChannel({isConnected: false, locusUrl: 'secondUrl'});
@@ -1250,7 +1412,13 @@ describe('plugin-voicea', () => {
         assert.calledWith(firstNewChannel.off, 'online', firstOnlineListener);
 
         // Should have registered a new 'online' listener on second channel
-        assert.calledWith(secondNewChannel.once, 'online', sinon.match.func);
+        assert.calledWith(secondNewChannel.on, 'online', sinon.match.func);
+
+        firstNewChannel.isConnected.returns(true);
+        firstOnlineListener();
+        await flushPromises();
+        assert.notCalled(requestStub);
+        assert.notCalled(firstNewChannel.socket.send);
       });
 
       it('does not duplicate caption HTTP requests on concurrent same-channel switches', async () => {
