@@ -53,7 +53,7 @@ const SFRAME_CONTEXT_IDS = new Map<SFrameMediaType, number>([
   [MediaType.AudioSlides, 3],
 ]);
 
-const MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE = 4096;
+export const MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE = 4096;
 
 /**
  * Creates an empty key ID set for each supported media type.

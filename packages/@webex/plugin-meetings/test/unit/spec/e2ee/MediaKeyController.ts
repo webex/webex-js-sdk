@@ -1,0 +1,896 @@
+/*
+ * Copyright (c) 2015-2026 Cisco Systems, Inc. See LICENSE file.
+ */
+import 'jsdom-global/register';
+/* eslint-disable no-bitwise */
+import {assert} from '@webex/test-helper-chai';
+import {MediaType} from '@webex/internal-media-core';
+import sinon from 'sinon';
+import MediaKeyController, {
+  MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE,
+} from '@webex/plugin-meetings/src/e2ee/MediaKeyController';
+import type {E2eeKey, SframeParams} from '@webex/plugin-meetings/src/e2ee/types';
+import testUtils from '../../../utils/testUtils';
+
+describe('plugin-meetings', () => {
+  describe('MediaKeyController', () => {
+    const EPOCH_BITS = 4;
+    const EPOCH_MODULUS = 2 ** EPOCH_BITS;
+    const SENDER_BITS = 16;
+    const KEY_INDEX_BITS = 8;
+    const RADIX = 2;
+    const BYTE_MASK = 0xff;
+    const CIPHER_SUITE_ID = 0;
+    const AUDIO_MAIN_CONTEXT_ID = 0;
+    const VIDEO_MAIN_CONTEXT_ID = 1;
+    const VIDEO_SLIDES_CONTEXT_ID = 2;
+    const AUDIO_SLIDES_CONTEXT_ID = 3;
+    const JOIN_EPOCH = 1;
+    const NEXT_EPOCH = 2;
+    const LATER_EPOCH = 3;
+    const JOIN_EPOCH_AFTER_WRAP = JOIN_EPOCH + EPOCH_MODULUS;
+    const EPOCH_BEFORE_PURGE = 4;
+    const PURGE_BOUNDARY_EPOCH = 5;
+    const PURGE_WATERMARK_EPOCH = 6;
+    const LOWER_PURGE_REQUEST_EPOCH = 5;
+    const HIGH_PURGE_WATERMARK_EPOCH = 10;
+    const DEFAULT_SENDER_ID = 1;
+    const SECOND_SENDER_ID = 2;
+    const THIRD_SENDER_ID = 3;
+    const ENCRYPTION_SENDER_ID = 7;
+    const NUMBER_KEY_SENDER_ID = 12;
+    const PRESERVED_SENDER_ID = 42;
+    const UNMATCHED_SENDER_ID = 11;
+    const AUDIO_SENDER_ID = 8;
+    const VIDEO_SENDER_ID = 9;
+    const OTHER_MEDIA_SENDER_ID = 20;
+    const OTHER_EPOCH_SENDER_ID = 21;
+    const CLEAR_QUEUE_SENDER_ID = 4;
+    const IMMEDIATE_UNKNOWN_SENDER_ID = 13;
+    const INVALID_NEGATIVE_KEY_ID = -1;
+    const INVALID_FRACTIONAL_KEY_ID = 1.5;
+    const INVALID_UNSAFE_KEY_ID = Number.MAX_SAFE_INTEGER + 1;
+    const PENDING_OVERFLOW_SENDER_ID = MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE + 1;
+    const OVERFLOW_SENDER_ID = MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE + 1;
+    const POST_PURGE_KEY_EPOCH = 7;
+    const EXPECTED_RETAINED_KEY_ID_COUNT = 2;
+    const EXPECTED_SINGLE_KEY_ID_COUNT = 1;
+    const MEDIA_TYPES = [
+      MediaType.AudioMain,
+      MediaType.VideoMain,
+      MediaType.VideoSlides,
+      MediaType.AudioSlides,
+    ];
+    const CONTEXT_IDS = new Map([
+      [MediaType.AudioMain, AUDIO_MAIN_CONTEXT_ID],
+      [MediaType.VideoMain, VIDEO_MAIN_CONTEXT_ID],
+      [MediaType.VideoSlides, VIDEO_SLIDES_CONTEXT_ID],
+      [MediaType.AudioSlides, AUDIO_SLIDES_CONTEXT_ID],
+    ]);
+    const SFRAME_PARAMS: SframeParams = {cipherSuite: CIPHER_SUITE_ID, epochBits: EPOCH_BITS};
+
+    let controller: MediaKeyController;
+    let importKeyStub: sinon.SinonStub;
+    let cryptoDescriptor: PropertyDescriptor | undefined;
+
+    const makeKey = (
+      epoch: number,
+      index = DEFAULT_SENDER_ID,
+      indexBits = KEY_INDEX_BITS
+    ): E2eeKey => ({
+      epoch,
+      baseKey: new Uint8Array([epoch & BYTE_MASK, index & BYTE_MASK]),
+      index,
+      indexBits,
+      canEncrypt: true,
+    });
+
+    const makeConnection = () => {
+      const listeners: Record<string, (mediaType: MediaType, keyId: number | bigint) => void> = {};
+      const connection: any = {
+        on: sinon.spy((event, listener) => {
+          listeners[event] = listener;
+        }),
+        off: sinon.spy((event) => {
+          delete listeners[event];
+        }),
+        setEncryptionKey: sinon.stub().resolves(),
+        addDecryptionKey: sinon.stub().resolves(),
+        removeDecryptionKey: sinon.stub().resolves(),
+      };
+
+      return {
+        connection,
+        emitUnknownKeyId: (mediaType: MediaType, keyId: number | bigint) =>
+          listeners['sframe-unknown-key-id']?.(mediaType, keyId),
+      };
+    };
+
+    const encodeKeyId = (
+      mediaType: MediaType,
+      senderId: number,
+      epoch: number,
+      epochBits = EPOCH_BITS,
+      senderBits = SENDER_BITS
+    ): bigint => {
+      const contextId = CONTEXT_IDS.get(mediaType);
+
+      if (contextId === undefined) {
+        throw new Error(`No SFrame context ID for media type ${mediaType}`);
+      }
+
+      const epochModulus = BigInt(RADIX ** epochBits);
+
+      return (
+        (BigInt(contextId) << BigInt(epochBits + senderBits)) +
+        (BigInt(senderId) << BigInt(epochBits)) +
+        (BigInt(epoch) % epochModulus)
+      );
+    };
+
+    const settle = async (): Promise<void> => {
+      await testUtils.flushPromises();
+      await (controller as any).operations;
+    };
+
+    const join = async (key = makeKey(JOIN_EPOCH)): Promise<void> => {
+      controller.handleJoinSuccess(SFRAME_PARAMS, key);
+      await settle();
+    };
+
+    const keyIdsAdded = (connection: any): bigint[] =>
+      connection.addDecryptionKey.getCalls().map((call) => BigInt(call.args[2]));
+
+    const assertEncryptionKeysSet = (
+      connection: any,
+      epoch: number,
+      senderId: number,
+      senderBits = KEY_INDEX_BITS
+    ): void => {
+      const calls = connection.setEncryptionKey.getCalls();
+
+      assert.lengthOf(calls, MEDIA_TYPES.length);
+      MEDIA_TYPES.forEach((mediaType) => {
+        assert.calledWithExactly(
+          connection.setEncryptionKey,
+          mediaType,
+          sinon.match({id: epoch & BYTE_MASK}),
+          encodeKeyId(mediaType, senderId, epoch, EPOCH_BITS, senderBits)
+        );
+      });
+    };
+
+    const assertDecryptionKeyAdded = (
+      connection: any,
+      mediaType: MediaType,
+      keyEpoch: number,
+      senderId: number,
+      encodedEpoch: number
+    ): void => {
+      assert.calledWithExactly(
+        connection.addDecryptionKey,
+        mediaType,
+        sinon.match({id: keyEpoch & BYTE_MASK}),
+        encodeKeyId(mediaType, senderId, encodedEpoch)
+      );
+    };
+
+    beforeEach(() => {
+      controller = new MediaKeyController();
+      cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+      importKeyStub = sinon.stub().callsFake(
+        async (_format, keyMaterial) =>
+          ({
+            id: keyMaterial[0],
+          } as CryptoKey)
+      );
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: {subtle: {importKey: importKeyStub}},
+      });
+    });
+
+    afterEach(() => {
+      sinon.restore();
+
+      if (cryptoDescriptor) {
+        Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
+      } else {
+        delete (globalThis as any).crypto;
+      }
+    });
+
+    it('registers the unknown-key listener when a connection is attached', () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+
+      assert.calledOnceWithExactly(connection.on, 'sframe-unknown-key-id', sinon.match.func);
+    });
+
+    it('does not register the listener again for the same connection', () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      controller.setConnection(connection);
+
+      assert.calledOnceWithExactly(connection.on, 'sframe-unknown-key-id', sinon.match.func);
+      assert.notCalled(connection.off);
+    });
+
+    it('removes the listener from the previous connection when replacing it', () => {
+      const first = makeConnection();
+      const second = makeConnection();
+
+      controller.setConnection(first.connection);
+      controller.setConnection(second.connection);
+
+      assert.calledOnceWithExactly(
+        first.connection.off,
+        'sframe-unknown-key-id',
+        second.connection.on.firstCall.args[1]
+      );
+      assert.calledOnceWithExactly(
+        second.connection.on,
+        'sframe-unknown-key-id',
+        first.connection.off.firstCall.args[1]
+      );
+      assert.strictEqual(
+        first.connection.off.firstCall.args[1],
+        second.connection.on.firstCall.args[1]
+      );
+    });
+
+    it('removes the listener when detaching the connection', () => {
+      const {connection, emitUnknownKeyId} = makeConnection();
+
+      controller.setConnection(connection);
+      controller.setConnection(undefined);
+      emitUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, JOIN_EPOCH)
+      );
+
+      assert.calledOnceWithExactly(
+        connection.off,
+        'sframe-unknown-key-id',
+        connection.on.firstCall.args[1]
+      );
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('restores retained decryption keys and the active encryption key on attachment', async () => {
+      const id = encodeKeyId(MediaType.AudioMain, PRESERVED_SENDER_ID, JOIN_EPOCH);
+
+      controller.handleUnknownKeyId(MediaType.AudioMain, id);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await settle();
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        PRESERVED_SENDER_ID,
+        JOIN_EPOCH
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        NEXT_EPOCH,
+        PRESERVED_SENDER_ID,
+        NEXT_EPOCH
+      );
+      assert.lengthOf(keyIdsAdded(connection), EXPECTED_RETAINED_KEY_ID_COUNT);
+      assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('queues new MLS keys received before join success', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+      assert.notCalled(connection.setEncryptionKey);
+
+      await join(makeKey(JOIN_EPOCH));
+
+      assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('uses the join epoch as active when no active epoch exists', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(LATER_EPOCH));
+
+      assertEncryptionKeysSet(connection, LATER_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('does not activate a join key below the purge watermark', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      controller.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
+      await join(makeKey(EPOCH_BEFORE_PURGE));
+
+      assert.notCalled(connection.setEncryptionKey);
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('forms one encryption key ID per supported media type', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(LATER_EPOCH, ENCRYPTION_SENDER_ID, KEY_INDEX_BITS));
+
+      assertEncryptionKeysSet(connection, LATER_EPOCH, ENCRYPTION_SENDER_ID, KEY_INDEX_BITS);
+    });
+
+    it('stores a key without applying it when detached, then applies it after attachment', async () => {
+      await join(makeKey(JOIN_EPOCH));
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await settle();
+
+      assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('ignores a key whose epoch has already been purged', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      controller.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
+      await join(makeKey(EPOCH_BEFORE_PURGE));
+
+      assert.notCalled(connection.addDecryptionKey);
+      assert.notCalled(connection.setEncryptionKey);
+    });
+
+    it('ignores a key if WebCrypto import fails', async () => {
+      const {connection} = makeConnection();
+
+      importKeyStub.rejects(new Error('import failed'));
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+
+      assert.notCalled(connection.addDecryptionKey);
+      assert.notCalled(connection.setEncryptionKey);
+    });
+
+    it('retains an unknown key ID received before join success', async () => {
+      const {connection, emitUnknownKeyId} = makeConnection();
+
+      controller.setConnection(connection);
+      const receivedId = encodeKeyId(
+        MediaType.AudioMain,
+        PRESERVED_SENDER_ID,
+        POST_PURGE_KEY_EPOCH
+      );
+      emitUnknownKeyId(MediaType.AudioMain, receivedId);
+      await join(makeKey(NEXT_EPOCH));
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        NEXT_EPOCH,
+        PRESERVED_SENDER_ID,
+        NEXT_EPOCH
+      );
+    });
+
+    it('accepts valid number and bigint IDs and deduplicates equivalent pending IDs', async () => {
+      const {connection} = makeConnection();
+      const numericId = Number(encodeKeyId(MediaType.AudioMain, NUMBER_KEY_SENDER_ID, JOIN_EPOCH));
+
+      controller.handleUnknownKeyId(MediaType.AudioMain, numericId);
+      controller.handleUnknownKeyId(MediaType.AudioMain, BigInt(numericId));
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+
+      assert.lengthOf(keyIdsAdded(connection), EXPECTED_SINGLE_KEY_ID_COUNT);
+      assert.include(keyIdsAdded(connection), BigInt(numericId));
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        NUMBER_KEY_SENDER_ID,
+        JOIN_EPOCH
+      );
+    });
+
+    it('ignores negative, fractional, and unsafe number key IDs', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.addDecryptionKey.resetHistory();
+      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_NEGATIVE_KEY_ID);
+      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_FRACTIONAL_KEY_ID);
+      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_UNSAFE_KEY_ID);
+      await settle();
+
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('preserves sender and context bits while replacing epoch bits for a later MLS key', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      const originalId = encodeKeyId(MediaType.VideoSlides, PRESERVED_SENDER_ID, JOIN_EPOCH);
+      controller.handleUnknownKeyId(MediaType.VideoSlides, originalId);
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.VideoSlides,
+        NEXT_EPOCH,
+        PRESERVED_SENDER_ID,
+        NEXT_EPOCH
+      );
+    });
+
+    it('adds an unknown ID immediately when its encoded epoch matches a retained key', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(LATER_EPOCH));
+      connection.addDecryptionKey.resetHistory();
+      const unknownId = encodeKeyId(MediaType.AudioMain, IMMEDIATE_UNKNOWN_SENDER_ID, LATER_EPOCH);
+      controller.handleUnknownKeyId(MediaType.AudioMain, unknownId);
+      await settle();
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        LATER_EPOCH,
+        IMMEDIATE_UNKNOWN_SENDER_ID,
+        LATER_EPOCH
+      );
+    });
+
+    it('does not add an unmatched unknown ID immediately but uses its base for a future key', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.addDecryptionKey.resetHistory();
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, UNMATCHED_SENDER_ID, NEXT_EPOCH)
+      );
+      await settle();
+      assert.notCalled(connection.addDecryptionKey);
+
+      controller.handleNewKey(makeKey(LATER_EPOCH));
+      await settle();
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        LATER_EPOCH,
+        UNMATCHED_SENDER_ID,
+        LATER_EPOCH
+      );
+    });
+
+    it('uses the newest retained epoch when encoded epoch bits collide', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handleNewKey(makeKey(JOIN_EPOCH_AFTER_WRAP));
+      await settle();
+      connection.addDecryptionKey.resetHistory();
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
+      );
+      await settle();
+
+      assert.calledOnceWithExactly(
+        connection.addDecryptionKey,
+        MediaType.AudioMain,
+        sinon.match({id: JOIN_EPOCH_AFTER_WRAP & BYTE_MASK}),
+        encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
+      );
+    });
+
+    it('keeps unknown IDs isolated by media type', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.addDecryptionKey.resetHistory();
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, AUDIO_SENDER_ID, JOIN_EPOCH)
+      );
+      controller.handleUnknownKeyId(
+        MediaType.VideoMain,
+        encodeKeyId(MediaType.VideoMain, VIDEO_SENDER_ID, JOIN_EPOCH)
+      );
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        NEXT_EPOCH,
+        AUDIO_SENDER_ID,
+        NEXT_EPOCH
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.VideoMain,
+        NEXT_EPOCH,
+        VIDEO_SENDER_ID,
+        NEXT_EPOCH
+      );
+      assert.isFalse(
+        connection.addDecryptionKey
+          .getCalls()
+          .some(
+            (call) =>
+              call.args[0] === MediaType.AudioMain &&
+              BigInt(call.args[2]) === encodeKeyId(MediaType.VideoMain, VIDEO_SENDER_ID, NEXT_EPOCH)
+          )
+      );
+    });
+
+    it('evicts only the oldest decryption ID when the per-media epoch set reaches its limit', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      const firstId = encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH);
+
+      for (
+        let senderId = DEFAULT_SENDER_ID;
+        senderId <= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE;
+        senderId += 1
+      ) {
+        controller.handleUnknownKeyId(
+          MediaType.AudioMain,
+          encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
+        );
+      }
+
+      const overflowId = encodeKeyId(MediaType.AudioMain, OVERFLOW_SENDER_ID, JOIN_EPOCH);
+      controller.handleUnknownKeyId(MediaType.AudioMain, overflowId);
+      await settle();
+
+      assert.calledOnceWithExactly(connection.removeDecryptionKey, firstId);
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        OVERFLOW_SENDER_ID,
+        JOIN_EPOCH
+      );
+      assert.include(
+        keyIdsAdded(connection),
+        encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, JOIN_EPOCH)
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        SECOND_SENDER_ID,
+        JOIN_EPOCH
+      );
+    });
+
+    it('keeps IDs in other media types and epochs when one set reaches capacity', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+      const otherMediaId = encodeKeyId(MediaType.VideoMain, OTHER_MEDIA_SENDER_ID, NEXT_EPOCH);
+      const otherEpochId = encodeKeyId(MediaType.AudioMain, OTHER_EPOCH_SENDER_ID, NEXT_EPOCH);
+      controller.handleUnknownKeyId(MediaType.VideoMain, otherMediaId);
+      controller.handleUnknownKeyId(MediaType.AudioMain, otherEpochId);
+
+      for (
+        let senderId = DEFAULT_SENDER_ID;
+        senderId <= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE;
+        senderId += 1
+      ) {
+        controller.handleUnknownKeyId(
+          MediaType.AudioMain,
+          encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
+        );
+      }
+
+      const overflowId = encodeKeyId(MediaType.AudioMain, OVERFLOW_SENDER_ID, JOIN_EPOCH);
+      controller.handleUnknownKeyId(MediaType.AudioMain, overflowId);
+      await settle();
+
+      assert.isFalse(
+        connection.removeDecryptionKey
+          .getCalls()
+          .some((call) => BigInt(call.args[0]) === otherMediaId)
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.VideoMain,
+        NEXT_EPOCH,
+        OTHER_MEDIA_SENDER_ID,
+        NEXT_EPOCH
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        NEXT_EPOCH,
+        OTHER_EPOCH_SENDER_ID,
+        NEXT_EPOCH
+      );
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        OVERFLOW_SENDER_ID,
+        JOIN_EPOCH
+      );
+      assert.isFalse(
+        connection.removeDecryptionKey
+          .getCalls()
+          .some((call) => BigInt(call.args[0]) === otherEpochId)
+      );
+    });
+
+    it('replays retained decryption IDs after reconnecting', async () => {
+      const first = makeConnection();
+
+      await join(makeKey(JOIN_EPOCH));
+      const id = encodeKeyId(MediaType.AudioMain, ENCRYPTION_SENDER_ID, JOIN_EPOCH);
+      controller.handleUnknownKeyId(MediaType.AudioMain, id);
+      controller.setConnection(first.connection);
+      await settle();
+      controller.setConnection(undefined);
+      const second = makeConnection();
+      controller.setConnection(second.connection);
+      await settle();
+
+      assertDecryptionKeyAdded(
+        second.connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        ENCRYPTION_SENDER_ID,
+        JOIN_EPOCH
+      );
+    });
+
+    it('clears pending unknown IDs after the per-media pending limit is exceeded', async () => {
+      const {connection} = makeConnection();
+
+      for (
+        let senderId = DEFAULT_SENDER_ID;
+        senderId <= PENDING_OVERFLOW_SENDER_ID;
+        senderId += 1
+      ) {
+        controller.handleUnknownKeyId(
+          MediaType.AudioMain,
+          encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
+        );
+      }
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('clears observed key-ID bases after their per-media limit is exceeded', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.addDecryptionKey.resetHistory();
+
+      for (
+        let senderId = DEFAULT_SENDER_ID;
+        senderId <= PENDING_OVERFLOW_SENDER_ID;
+        senderId += 1
+      ) {
+        controller.handleUnknownKeyId(
+          MediaType.AudioMain,
+          encodeKeyId(MediaType.AudioMain, senderId, NEXT_EPOCH)
+        );
+      }
+
+      controller.handleNewKey(makeKey(LATER_EPOCH));
+      await settle();
+
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('sets encryption keys when an already stored epoch becomes active', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+      connection.setEncryptionKey.resetHistory();
+      controller.handleUseKey(NEXT_EPOCH);
+      await settle();
+
+      assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('remembers an active epoch until its key is stored', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.setEncryptionKey.resetHistory();
+      controller.handleUseKey(NEXT_EPOCH);
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+
+      assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
+    });
+
+    it('ignores use-key events older than the purge watermark', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(PURGE_BOUNDARY_EPOCH));
+      connection.setEncryptionKey.resetHistory();
+      controller.handlePurgeBefore(PURGE_WATERMARK_EPOCH);
+      controller.handleUseKey(PURGE_BOUNDARY_EPOCH);
+      await settle();
+
+      assert.notCalled(connection.setEncryptionKey);
+    });
+
+    it('purges keys strictly below the requested epoch', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
+      );
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, NEXT_EPOCH)
+      );
+      await settle();
+      connection.removeDecryptionKey.resetHistory();
+      controller.handlePurgeBefore(NEXT_EPOCH);
+      await settle();
+
+      assert.calledOnceWithExactly(
+        connection.removeDecryptionKey,
+        encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
+      );
+      assert.isFalse(
+        connection.removeDecryptionKey
+          .getCalls()
+          .some(
+            (call) =>
+              BigInt(call.args[0]) ===
+              encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, NEXT_EPOCH)
+          )
+      );
+    });
+
+    it('keeps the purge watermark monotonic', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      controller.handlePurgeBefore(HIGH_PURGE_WATERMARK_EPOCH);
+      controller.handlePurgeBefore(LOWER_PURGE_REQUEST_EPOCH);
+      controller.handleNewKey(makeKey(POST_PURGE_KEY_EPOCH));
+      await settle();
+
+      assert.notCalled(connection.addDecryptionKey);
+    });
+
+    it('clears the active epoch when it is purged', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.setEncryptionKey.resetHistory();
+      controller.handlePurgeBefore(NEXT_EPOCH);
+      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      await settle();
+
+      assert.notCalled(connection.setEncryptionKey);
+    });
+
+    it('removes tracked IDs and clears session state while preserving the connection', async () => {
+      const {connection} = makeConnection();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      const oldId = encodeKeyId(MediaType.AudioMain, THIRD_SENDER_ID, JOIN_EPOCH);
+      controller.handleUnknownKeyId(MediaType.AudioMain, oldId);
+      await settle();
+      connection.addDecryptionKey.resetHistory();
+      connection.removeDecryptionKey.resetHistory();
+      controller.clear();
+      await settle();
+      await join(makeKey(NEXT_EPOCH));
+
+      assert.calledOnceWithExactly(connection.removeDecryptionKey, oldId);
+      assert.notInclude(keyIdsAdded(connection), oldId);
+      assert.calledOnceWithExactly(connection.on, 'sframe-unknown-key-id', sinon.match.func);
+    });
+
+    it('skips queued old-session calls after clear and runs clear removals and new-session calls', async () => {
+      const {connection} = makeConnection();
+      const deferred = (() => {
+        let resolve!: () => void;
+        const promise = new Promise<void>((res) => {
+          resolve = res;
+        });
+
+        return {promise, resolve};
+      })();
+
+      controller.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      connection.addDecryptionKey.onFirstCall().returns(deferred.promise);
+      connection.setEncryptionKey.resetHistory();
+      connection.removeDecryptionKey.resetHistory();
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, CLEAR_QUEUE_SENDER_ID, JOIN_EPOCH)
+      );
+      await testUtils.flushPromises();
+      const oldCryptoKey = connection.addDecryptionKey.firstCall.args[1];
+      controller.handleUseKey(JOIN_EPOCH);
+      await testUtils.flushPromises();
+      controller.clear();
+      controller.handleJoinSuccess(SFRAME_PARAMS, makeKey(NEXT_EPOCH));
+      await testUtils.flushPromises();
+      deferred.resolve();
+      await settle();
+
+      assert.isFalse(
+        connection.setEncryptionKey.getCalls().some((call) => call.args[1] === oldCryptoKey)
+      );
+      assert.calledOnceWithExactly(
+        connection.removeDecryptionKey,
+        encodeKeyId(MediaType.AudioMain, CLEAR_QUEUE_SENDER_ID, JOIN_EPOCH)
+      );
+    });
+
+    it('continues queued operations after a connection operation rejects', async () => {
+      const {connection} = makeConnection();
+
+      connection.addDecryptionKey.onFirstCall().rejects(new Error('add failed'));
+      controller.setConnection(connection);
+      controller.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, JOIN_EPOCH)
+      );
+      await join(makeKey(JOIN_EPOCH));
+
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH,
+        SECOND_SENDER_ID,
+        JOIN_EPOCH
+      );
+      assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
+    });
+  });
+});

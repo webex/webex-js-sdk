@@ -47,7 +47,23 @@ describe('plugin-meetings', () => {
     const CREDENTIALS = [{privateKey: new Uint8Array([1]), certChain: [new Uint8Array([2])]}];
     const TRUST_ANCHORS = {webexCaRoots: 'ca', domainNameRoots: '', userIdentityRoots: ''};
 
-    const emitSession = (event, payload?) => sessionHandlers[event]?.(payload);
+    const emitSession = (event, payload?) => {
+      if (event === 'joinSuccess') {
+        payload = {
+          sframe: {cipherSuite: 1, epochBits: 4},
+          key: {
+            epoch: 0,
+            baseKey: new Uint8Array([1]),
+            index: 0,
+            indexBits: 8,
+            canEncrypt: false,
+          },
+          ...payload,
+        };
+      }
+
+      sessionHandlers[event]?.forEach((handler) => handler(payload));
+    };
 
     const makeRosterEntry = ({deviceUrl, deviceType = 'WEB'}) => ({
       deviceUrl,
@@ -96,10 +112,15 @@ describe('plugin-meetings', () => {
       cleanUpStub = sinon.stub(MLS.prototype, 'cleanUp');
       rosterStub = sinon.stub(MLS.prototype, 'getRoster').returns([]);
       onStub = sinon.stub(MLS.prototype, 'on').callsFake((event, handler) => {
-        sessionHandlers[event] = handler;
+        sessionHandlers[event] = sessionHandlers[event] || [];
+        sessionHandlers[event].push(handler);
       });
-      offStub = sinon.stub(MLS.prototype, 'off').callsFake((event) => {
-        delete sessionHandlers[event];
+      offStub = sinon.stub(MLS.prototype, 'off').callsFake((event, handler) => {
+        sessionHandlers[event] = sessionHandlers[event]?.filter((listener) => listener !== handler);
+
+        if (sessionHandlers[event]?.length === 0) {
+          delete sessionHandlers[event];
+        }
       });
       signalingStartStub = sinon.stub(E2eeSignaling.prototype, 'start');
       signalingStopStub = sinon.stub(E2eeSignaling.prototype, 'stop');
