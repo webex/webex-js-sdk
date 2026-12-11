@@ -29,6 +29,8 @@ export {default as Task} from './services/task/Task';
 export {default as AddressBook} from './services/AddressBook';
 export {default as ApiAIAssistant} from './services/ApiAiAssistant';
 export {AI_SUMMARY_ERROR_CODES} from './constants';
+export {REGION_RECOVERY_EVENTS, REGION_RECOVERY_ERROR_CODES} from './constants';
+export type {RegionRecoveryState} from './types';
 export {default as UserPreference} from './services/UserPreference';
 
 /** Agent Wellness Break notification and action wire values. */
@@ -209,6 +211,12 @@ export type {
   BuddyDetails,
   /** Buddy agents success response */
   BuddyAgentsSuccess,
+  /** V2: channel type for granular agent state */
+  ChannelType,
+  /** V2: state of one channel */
+  AgentChannelTypeStates,
+  /** V2: state of every channel, keyed by channel type */
+  ChannelStates,
 } from './services/agent/types';
 
 /** Config related types */

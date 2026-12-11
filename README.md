@@ -13,6 +13,7 @@ This project is designed as a mono-repository for all publicly-provided JavaScri
     - [Modular Modules](#modular-modules)
   - [Usage](#usage)
     - [Module Consumption](#module-consumption)
+    - [Continue Using Services V1](#continue-using-services-v1)
     - [Browser Consumption](#browser-consumption)
     - [Updating the Modules](#updating-the-modules)
     - [Running and Viewing Samples](#running-and-viewing-samples)
@@ -85,6 +86,14 @@ This section will define the general usage examples for this project.
 For general consumption documentation, please visit our [Cisco Webex for Developers portal](https://developer.webex.com/), as this will typically what is necessary to begin development using the various packages within the Webex JS SDK. Additionally, some of the modules within this project contain independent documentation available within each of their respective folder scopes. Please review these independent documentation articles as needed.
 
 It is recommended to visit our [Getting Started with NodeJS](https://developer.webex.com/docs/sdks/node) guide for the most up-to-date documentation on consuming the Webex JS SDK via Module.
+
+### Continue Using Services V1
+
+Services V2 is now the default service-discovery plugin. Applications that need
+Services V1 can still register it explicitly before creating SDK instances. See
+[Continue using Services V1](./packages/@webex/webex-core/README.md#continue-using-services-v1)
+for the complete registration example, including the required interceptors and
+instructions for `webex` and `webex-node` users.
 
 ### Browser Consumption
 

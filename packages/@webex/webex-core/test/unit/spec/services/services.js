@@ -1106,6 +1106,17 @@ describe('webex-core', () => {
         assert.calledOnceWithExactly(webex.internal.newMetrics.callDiagnosticLatencies.measureLatency, sinon.match.func, 'internal.get.u2c.time');
       });
 
+      it('busts the HTTP cache on a forced refresh without sending timestamp', async () => {
+        sinon.stub(services, 'request').resolves({});
+
+        await services._fetchNewServiceHostmap({from: 'limited', forceRefresh: true});
+
+        const {qs} = services.request.firstCall.args[0];
+
+        assert.notProperty(qs, 'timestamp');
+        assert.isNumber(qs._);
+      });
+
       it('checks service request rejects', async () => {
         const error = new Error('some error');
 
@@ -1652,6 +1663,116 @@ describe('webex-core', () => {
       });
       it('returns true if the host is in the host catalog', () => {
         assert.isTrue(services.isValidHost('mercury-connection-partition0-r.wbx2.com'));
+      });
+
+      it('recognises a logical host even when its entries contain only alternate hosts', () => {
+        services._hostCatalog = {
+          'logical.example.com': [{host: 'alternate.example.com', priority: 1}],
+        };
+
+        assert.isTrue(services.isValidHost('logical.example.com'));
+        assert.isTrue(services.isValidHost('alternate.example.com'));
+      });
+
+      it('does not scan catalog entries again for repeated checks', () => {
+        const readHost = sinon.spy(() => 'alternate.example.com');
+        const entry = {priority: 1};
+
+        Object.defineProperty(entry, 'host', {get: readHost, enumerable: true});
+        services._updateHostCatalog({'logical.example.com': [entry]});
+
+        assert.isTrue(services.isValidHost('alternate.example.com'));
+        assert.called(readHost);
+        readHost.resetHistory();
+
+        assert.isTrue(services.isValidHost('logical.example.com'));
+        assert.isTrue(services.isValidHost('alternate.example.com'));
+        assert.isFalse(services.isValidHost('unknown.example.com'));
+        assert.isFalse(services.isValidHost('unknown.example.com'));
+        assert.notCalled(readHost);
+      });
+
+      it('refreshes recognised hosts when a catalog entry is replaced', () => {
+        services._updateHostCatalog({
+          'logical.example.com': [{host: 'old.example.com', priority: 1}],
+        });
+        assert.isTrue(services.isValidHost('old.example.com'));
+        assert.isFalse(services.isValidHost('new.example.com'));
+
+        services._updateHostCatalog({
+          'logical.example.com': [{host: 'new.example.com', priority: 1}],
+        });
+
+        assert.isFalse(services.isValidHost('old.example.com'));
+        assert.isTrue(services.isValidHost('new.example.com'));
+        assert.isTrue(services.isValidHost('logical.example.com'));
+        assert.isTrue(services.isValidHost('mercury-connection-partition0-r.wbx2.com'));
+      });
+
+      it('drops the index when the host catalog is cleared', () => {
+        assert.isTrue(services.isValidHost('mercury-connection-partition0-r.wbx2.com'));
+        services._hostCatalog = {};
+
+        assert.isFalse(services.isValidHost('mercury-connection-partition0-r.wbx2.com'));
+      });
+
+      it('keeps recognised hosts separate between SDK instances', () => {
+        const otherServices = new MockWebex({children: {services: Services}}).internal.services;
+
+        services._updateHostCatalog({
+          'logical.example.com': [{host: 'alternate.example.com', priority: 1}],
+        });
+        otherServices._updateHostCatalog({
+          'other.example.com': [{host: 'other-alternate.example.com', priority: 1}],
+        });
+
+        assert.isTrue(services.isValidHost('alternate.example.com'));
+        assert.isFalse(otherServices.isValidHost('alternate.example.com'));
+        assert.isTrue(otherServices.isValidHost('other-alternate.example.com'));
+        assert.isFalse(services.isValidHost('other-alternate.example.com'));
+      });
+
+      it.each([1, 255, 0, -1])(
+        'accepts an alternate host declared with priority %s',
+        (priority) => {
+          // Live INT U2C hostmaps declare the migrated host under the legacy key.
+          services._hostCatalog = {
+            'llm1-connection-intb.ciscospark.com': [
+              {
+                host: 'llm1-connection-intb.ciscospark.com',
+                priority: 1,
+                id: 'urn:TEAM:us-east-1_int13:llm1Connection',
+                ttl: -1,
+              },
+              {
+                host: 'int-first-mercury.svc.webex.com',
+                priority,
+                id: 'urn:TEAM:us-east-1_int13:llm1Connection',
+                ttl: -1,
+              },
+            ],
+          };
+
+          assert.isTrue(services.isValidHost('int-first-mercury.svc.webex.com'));
+          assert.isTrue(services.isValidHost('llm1-connection-intb.ciscospark.com'));
+          assert.isFalse(services.isValidHost('int-first-mercury.svc.webex.com.example'));
+          assert.isFalse(services.isValidHost('fake-int-first-mercury.svc.webex.com'));
+          assert.isFalse(services.isValidHost('wss://int-first-mercury.svc.webex.com'));
+        }
+      );
+
+      it.each([null, undefined, {}])('returns false without host catalog entries: %p', (hostCatalog) => {
+        services._hostCatalog = hostCatalog;
+
+        assert.isFalse(services.isValidHost('int-first-mercury.svc.webex.com'));
+      });
+
+      it.each([
+        {toString: () => 'mercury-connection-partition0-r.wbx2.com'},
+        'constructor',
+        '__proto__',
+      ])('rejects values that do not identify a declared host: %p', (host) => {
+        assert.isFalse(services.isValidHost(host));
       });
 
       it('returns false if the host is not in the host catalog or has an empty entry list', () => {
