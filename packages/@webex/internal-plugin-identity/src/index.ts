@@ -15,4 +15,9 @@ export type {
   IdentityCredentials,
   IdentityProvider,
   IdentityTrustAnchors,
+  IssueCertificateRequest,
+  IssueCertificateResult,
+  UserIdentity,
+  UserIdentityCertificateProvider,
+  UserIdentityRoots,
 } from './types';
