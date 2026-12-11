@@ -139,6 +139,58 @@ describe('WebCallingService', () => {
     jest.useRealTimers();
   });
 
+  describe('ensureWebCallingLine', () => {
+    it.each([
+      LINE_EVENTS.REGISTERED,
+      LINE_EVENTS.CONNECTING,
+      LINE_EVENTS.RECONNECTING,
+      LINE_EVENTS.RECONNECTED,
+    ])('keeps the existing %s line during regional recovery', async (event) => {
+      setBrowserVoiceRequired();
+      registerLineImmediately();
+      await webRTCCalling.registerWebCallingLine();
+      getHandler(line, event)(line);
+
+      webRTCCalling.ensureWebCallingLine();
+
+      expect(createClient).toHaveBeenCalledTimes(1);
+      expect(line.deregister).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [LINE_EVENTS.ERROR, 'error'],
+      [LINE_EVENTS.UNREGISTERED, 'unregistered'],
+    ])('re-registers an existing %s line during regional recovery', async (event, status) => {
+      setBrowserVoiceRequired();
+      registerLineImmediately();
+      await webRTCCalling.registerWebCallingLine();
+      getHandler(line, event)({status: 'inactive', message: 'Registration failed'});
+      expect(webRTCCalling.getVoiceConnectionState().lineStatus).toBe(status);
+      const register = jest.spyOn(webRTCCalling, 'registerWebCallingLine');
+
+      webRTCCalling.ensureWebCallingLine();
+
+      expect(register).toHaveBeenCalledTimes(1);
+      await register.mock.results[0].value;
+      expect(line.deregister).toHaveBeenCalledTimes(1);
+      expect(createClient).toHaveBeenCalledTimes(2);
+      expect(webRTCCalling.getVoiceConnectionState().status).toBe(VOICE_CONNECTION_STATUS.READY);
+    });
+
+    it('starts a missing browser line without waiting for registration', () => {
+      const register = jest
+        .spyOn(webRTCCalling, 'registerWebCallingLine')
+        .mockReturnValue(new Promise<void>(() => {}));
+
+      webRTCCalling.ensureWebCallingLine();
+      expect(register).not.toHaveBeenCalled();
+
+      setBrowserVoiceRequired();
+      expect(webRTCCalling.ensureWebCallingLine()).toBeUndefined();
+      expect(register).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('registerWebCallingLine', () => {
     it('should not require browser voice until local registration is enabled', () => {
       webRTCCalling.setLoginOption('BROWSER');
@@ -440,8 +492,14 @@ describe('WebCallingService', () => {
       expect(currentState.status).toBe(VOICE_CONNECTION_STATUS.READY);
     });
 
-    it('should register WebCallingLine with custom rtms url', async () => {
-      webex.internal.services.get.mockReturnValue('sip://rtw.prod-us2.rtmsprod.net');
+    it.each([
+      'rtw.prod-us2.rtmsprod.net',
+      'rtw.intg-us1.rtmslab.net',
+      'rtw.qa-us1.rtmslab.net',
+      'rtw.load-us1.rtmslab.net',
+      'rtw.load-us2.rtmslab.net',
+    ])('should register WebCallingLine with catalog RTMS host %s', async (rtmsDomain) => {
+      webex.internal.services.get.mockReturnValue(`sip://${rtmsDomain}`);
 
       line = callingClient.getLines().line1 as ILine;
       const deviceInfo = {
@@ -462,7 +520,7 @@ describe('WebCallingService', () => {
         },
         serviceData: {
           indicator: 'contactcenter',
-          domain: 'rtw.prod-us2.rtmsprod.net',
+          domain: rtmsDomain,
         },
       });
       expect(lineOnSpy).toHaveBeenCalledWith(LINE_EVENTS.REGISTERED, expect.any(Function));
@@ -507,8 +565,12 @@ describe('WebCallingService', () => {
       );
     });
 
-    it('should fall back to default domain for a non-allow-listed catalog RTMS host', async () => {
-      webex.internal.services.get.mockReturnValue('wss://evil.attacker.com');
+    it.each([
+      'evil.attacker.com',
+      'rtw.load-us1.rtmslab.net.attacker.com',
+      'evilrtmslab.net',
+    ])('should fall back to default domain for untrusted RTMS host %s', async (hostname) => {
+      webex.internal.services.get.mockReturnValue(`wss://${hostname}`);
 
       line = callingClient.getLines().line1 as ILine;
       const deviceInfo = {
@@ -535,7 +597,7 @@ describe('WebCallingService', () => {
       expect(lineOnSpy).toHaveBeenCalledWith(LINE_EVENTS.REGISTERED, expect.any(Function));
       expect(line.register).toHaveBeenCalled();
       expect(LoggerProxy.error).toHaveBeenCalledWith(
-        'Non-allow-listed RTMS host from u2c catalogue: evil.attacker.com so falling back to default domain',
+        `Non-allow-listed RTMS host from u2c catalogue: ${hostname} so falling back to default domain`,
         {module: WEB_CALLING_SERVICE_FILE, method: 'getRTMSDomain'}
       );
     });

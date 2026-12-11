@@ -6,6 +6,7 @@ import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import MLS from '@webex/plugin-meetings/src/e2ee/mls';
 import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
+import {LLM_CONNECT_TIMEOUT_MS} from '@webex/plugin-meetings/src/e2ee/constants';
 import testUtils from '../../../utils/testUtils';
 
 describe('plugin-meetings', () => {
@@ -40,7 +41,7 @@ describe('plugin-meetings', () => {
       deviceType: 'WEB',
       correlationId: 'corr-1',
       displayName: 'Alice',
-      serviceUrl: 'https://mes.webex.com/group-1',
+      serviceUrl: 'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents',
     };
 
     const buildFakeE2ee = () => {
@@ -108,7 +109,7 @@ describe('plugin-meetings', () => {
           'WEB',
           'corr-1',
           'Alice',
-          'https://mes.webex.com/group-1'
+          'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents'
         );
         assert.notCalled(fakeE2ee.setJoinTimeout);
         assert.notCalled(fakeE2ee.setCoalesceWindow);
@@ -128,29 +129,34 @@ describe('plugin-meetings', () => {
           'WEB',
           'corr-1',
           'Alice',
-          'https://mes.webex.com/group-1'
+          'https://mes.webex.com/group-1#v4&prejoinFeatures=regularMercuryEvents'
         );
       });
 
-      it('applies credentials, trust anchors, device type and custom timeouts', () => {
-        const privateKey = new Uint8Array([9]);
-        const certChain = [new Uint8Array([1]), new Uint8Array([2])];
+      it('applies every credential in order, trust anchors, device type and custom timeouts', () => {
+        const customCredential = {
+          privateKey: new Uint8Array([9]),
+          certChain: [new Uint8Array([1]), new Uint8Array([2])],
+        };
+        const webexCredential = {
+          privateKey: new Uint8Array([8]),
+          certChain: [new Uint8Array([3]), new Uint8Array([4])],
+        };
 
         session.initialize({
           ...config,
           deviceType: 'MAC',
-          credentials: {privateKey, certChain},
+          credentials: [customCredential, webexCredential],
           trustAnchors: {webexCaRoots: 'ca-roots'},
           joinTimeout: 5000,
           coalesceWindow: 100,
         });
 
         assert.calledWith(fakeE2ee.initialize, 'user-1', 'https://wdm.webex.com/device-1', 'MAC');
-
-        const [passedKey, passedChain] = fakeE2ee.addX509Credential.firstCall.args;
-
-        assert.equal(passedKey, privateKey);
-        assert.instanceOf(passedChain[0], Uint8Array);
+        assert.deepEqual(fakeE2ee.addX509Credential.args, [
+          [customCredential.privateKey, customCredential.certChain],
+          [webexCredential.privateKey, webexCredential.certChain],
+        ]);
         assert.calledOnceWithExactly(
           fakeE2ee.setTrustAnchors,
           'ca-roots',
@@ -775,10 +781,10 @@ describe('plugin-meetings', () => {
         const event = new Uint8Array([1, 2, 3]);
 
         session.join();
-        session.leave();
         session.handleEvent(event, 'llm');
         session.setLlmConnectedBeforeJoin(true);
         session.llmConnected();
+        session.leave();
 
         assert.calledOnce(fakeE2ee.join);
         assert.calledOnce(fakeE2ee.leave);
@@ -800,6 +806,172 @@ describe('plugin-meetings', () => {
         assert.deepEqual(session.getRoster(), [
           {deviceUrl: 'd1', displayName: 'Bob', deviceType: 'WEB', validationResult: 1},
         ]);
+      });
+    });
+
+    describe('joining before the LLM is connected', () => {
+      const urlWithoutFeature = 'https://mes.webex.com/group-1#v4';
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+      });
+
+      afterEach(() => {
+        session.cleanUp();
+        clock.restore();
+      });
+
+      const initializeWithUrl = (serviceUrl) => session.initialize({...config, serviceUrl});
+
+      [
+        {serviceUrl: 'https://mes.webex.com/group-1', defers: true},
+        {serviceUrl: 'not a url#v4&prejoinFeatures=regularMercuryEvents', defers: true},
+        {serviceUrl: urlWithoutFeature, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&prejoinFeatures=otherFeature`, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&regularMercuryEvents`, defers: true},
+        {serviceUrl: `${urlWithoutFeature}&prejoinFeatures=regularMercuryEvents`, defers: false},
+        {
+          serviceUrl: `${urlWithoutFeature}&a=b&prejoinFeatures=otherFeature:regularMercuryEvents`,
+          defers: false,
+        },
+      ].forEach(({serviceUrl, defers}) => {
+        it(`${defers ? 'defers' : 'starts'} the engine join for ${serviceUrl}`, async () => {
+          await initializeWithUrl(serviceUrl);
+
+          session.join();
+
+          assert.callCount(fakeE2ee.join, defers ? 0 : 1);
+        });
+      });
+
+      it('starts a deferred join once the LLM connects, marking it connected before join', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.join();
+        assert.notCalled(fakeE2ee.join);
+
+        session.llmConnected();
+
+        assert.calledOnceWithExactly(fakeE2ee.setLlmConnectedBeforeJoin, true);
+        assert.calledOnce(fakeE2ee.join);
+        assert.callOrder(fakeE2ee.setLlmConnectedBeforeJoin, fakeE2ee.join);
+        assert.notCalled(fakeE2ee.llmConnected);
+
+        session.llmConnected();
+
+        assert.calledOnce(fakeE2ee.join);
+        assert.calledOnce(fakeE2ee.llmConnected);
+      });
+
+      it('joins immediately when the LLM was already connected before join', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.setLlmConnectedBeforeJoin(true);
+        session.join();
+
+        assert.calledOnce(fakeE2ee.join);
+      });
+
+      it('cancels a deferred join on leave without touching the engine', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.join();
+        session.leave();
+        session.llmConnected();
+
+        assert.notCalled(fakeE2ee.join);
+        assert.notCalled(fakeE2ee.leave);
+        assert.notCalled(fakeE2ee.setLlmConnectedBeforeJoin);
+      });
+
+      it('forgets the LLM connection on leave so a rejoin is deferred again', async () => {
+        await initializeWithUrl(urlWithoutFeature);
+
+        session.setLlmConnectedBeforeJoin(true);
+        session.join();
+        session.leave();
+        session.join();
+
+        assert.calledOnce(fakeE2ee.join);
+        assert.calledOnce(fakeE2ee.leave);
+
+        session.leave();
+        session.join();
+
+        assert.calledOnce(fakeE2ee.join);
+      });
+
+      describe('LLM connect timeout', () => {
+        let joinFailure;
+
+        beforeEach(async () => {
+          joinFailure = sinon.stub();
+          stubLogger();
+          await initializeWithUrl(urlWithoutFeature);
+          session.on('joinFailure', joinFailure);
+        });
+
+        it('emits joinFailure when the LLM does not connect in time', () => {
+          session.join();
+
+          clock.tick(LLM_CONNECT_TIMEOUT_MS - 1);
+          assert.notCalled(joinFailure);
+
+          clock.tick(1);
+          assert.calledOnceWithExactly(joinFailure, {
+            reason: 'llmConnectTimeout',
+            message: `LLM did not connect within ${LLM_CONNECT_TIMEOUT_MS}ms`,
+          });
+
+          session.llmConnected();
+          assert.notCalled(fakeE2ee.join);
+        });
+
+        it('does not time out once the LLM connected', () => {
+          session.join();
+          session.llmConnected();
+          clock.tick(LLM_CONNECT_TIMEOUT_MS);
+
+          assert.notCalled(joinFailure);
+        });
+
+        it('does not time out after leave', () => {
+          session.join();
+          session.leave();
+          clock.tick(LLM_CONNECT_TIMEOUT_MS);
+
+          assert.notCalled(joinFailure);
+        });
+
+        it('does not time out after cleanUp', () => {
+          session.join();
+          session.cleanUp();
+          clock.tick(LLM_CONNECT_TIMEOUT_MS);
+
+          assert.notCalled(joinFailure);
+        });
+      });
+
+      it('emits joinFailure instead of throwing when the deferred join fails', async () => {
+        const errorLog = stubLogger().error;
+        const joinFailure = sinon.stub();
+
+        await initializeWithUrl(urlWithoutFeature);
+        session.on('joinFailure', joinFailure);
+        fakeE2ee.join.throws(new Error('engine join failed'));
+
+        session.join();
+        session.llmConnected();
+
+        assert.calledOnceWithExactly(joinFailure, {
+          reason: 'startFailed',
+          message: 'engine join failed',
+        });
+        assert.calledOnceWithExactly(
+          errorLog,
+          'e2ee: MLS --> llmConnected: deferred MLS join failed: Error: engine join failed'
+        );
       });
     });
 
