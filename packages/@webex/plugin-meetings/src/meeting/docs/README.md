@@ -373,6 +373,9 @@ The browser tests subscribe before host actions, check stream state as well as e
 keep ordinary-meeting microphones muted until the participant explicitly unmutes. Roster
 updates can precede local mute-request completion, so aggregate mute-state assertions use a
 bounded state wait. Stream assertions and event assertions remain enabled.
+Before the host unmutes in moderated mode, the fixture waits for Locus to report
+receive-only audio and for the attendee's local mute synchronization to finish. Locus
+requires that media state before it sends the explicit unmute instruction.
 
 ## Data flow and sequence coverage
 

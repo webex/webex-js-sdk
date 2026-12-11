@@ -183,6 +183,18 @@ skipInNode(describe)('plugin-meetings', () => {
             assert.isTrue(microphone.muted);
             assert.isTrue(attendeeMeeting.audio.isMuted());
 
+            if (moderatedUnmuteMode) {
+              // The muted-by-others event precedes local mute acknowledgement.
+              // Locus requires receive-only media before instructing a moderated unmute.
+              await testUtils.waitForCondition(
+                () =>
+                  attendeeMeeting.locusInfo.self.status.audioStatus === 'RECVONLY' &&
+                  !attendeeMeeting.audio.state.syncToServerInProgress,
+                10000,
+                'The attendee mute was not acknowledged before moderated unmute'
+              );
+            }
+
             const expectedEvent = moderatedUnmuteMode
               ? EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS
               : EVENT_TRIGGERS.MEETING_SELF_REQUESTED_TO_UNMUTE;
