@@ -32,6 +32,56 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 [documentation index](../../../../docs/index.md) · [agent instructions](../../../../AGENTS.md) ·
 [specification registry](../../../../docs/specs/README.md)
 
+## SE-502 S2: coordinated refresh (7 December 2026)
+
+`services.refreshCatalog({reason})` explicitly refreshes an authenticated user's preauth
+and postauth catalogs. It returns one shared promise to concurrent callers; the first
+caller's reason identifies that cycle. This is the primitive for later S3 invalidation
+and S5 outage recovery. It does not itself install those triggers or retry failed cycles.
+
+- Existing single-group collections settle before a full refresh starts. A new
+  `updateServices()` call waits behind a pending full refresh. Normal initialization
+  and single-group collection retain their existing behavior.
+- Fetch limited/preauth first, then postauth, with the dedicated cache-buster and no
+  timestamp query. Stage both responses without changing live routing, readiness,
+  raw service lists, active IDs, credentials configuration or localStorage.
+- Preserve active cluster mappings for retained signin entries, including when service
+  names differ from cluster IDs. Refreshed preauth assignments supersede retained
+  mappings; postauth assignments have the final precedence.
+- Before committing routing or cache, validate every effective active assignment
+  against the combined staged catalog by both service name and cluster ID. Each
+  selected entry must have a usable positive-priority host. Disabled hosts alongside
+  usable hosts remain valid; groups may intentionally remove services and assignments.
+  Invalid snapshots retain current routing, failed-host state and persisted cache.
+- Reject HTTP 204, absent/invalid snapshots, invalid timestamps, malformed service
+  data, and either request failure. The old catalog, timestamp and cache stay usable.
+  A valid explicit empty service list removes that group's services.
+- On success replace both groups, `_services` and `_activeServices`, clear failed-host
+  marks, and preserve discovery, explicit overrides, signin routing and allowed domains.
+  The `ServiceCatalog` object keeps its identity so existing readiness waiters can finish.
+  Persist preauth and postauth in one cache write; invalidate stale persisted data if
+  writing the new snapshot fails. Persistence failure does not undo valid in-memory routing.
+- Emit `services:catalog-refreshed` on the ServicesV2 instance after commit. Its result
+  is `{reason, previousActiveServices, activeServices, previousTimestamp, timestamp}`.
+  Assignment maps in the event are copies. Readiness and refresh observers see committed
+  routing; an observer exception does not report a successful commit as failed.
+- Reject late responses if credentials, active assignments, the catalog instance or the cache generation
+  changes. `clearCatalogCache()` also cancels this owner's pending refresh timer and
+  permits a new refresh without an old finalizer clearing its flight.
+
+`resilience.ts` owns injectable scheduling for future recovery owners: random source,
+clock, timer functions and an observer. Initial invalidation can use a zero base delay;
+outage retries use 60s, 120s, then a 240s base, plus 0–60s jitter, keeping every selected
+wait within 300s and retaining jitter at the cap. Scheduling records reason, attempt,
+base delay, chosen jitter, total delay, schedule time and due time. The ServicesV2-owned
+scheduler logs that record and emits `services:catalog-refresh-scheduled`; S11 can use
+it for metrics/evidence. Invalidation and main-Mercury outage owners must use separate
+scheduler instances; only the actual refresh request flight is shared. No catalog
+refresh is scheduled automatically by S2.
+
+Verification: `catalog-refresh.js` and `catalog-refresh-timing.js` exercise real service
+and catalog models with mocked HTTP/storage and injected timers in Node and Chrome.
+
 ## Metadata
 
 | Field             | Value                                                                        |

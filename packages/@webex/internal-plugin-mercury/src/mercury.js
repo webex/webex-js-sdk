@@ -16,6 +16,7 @@ import {
   createRecoveryBackoff,
   retryAfterDelay,
   retryRegistration,
+  isRetryableRegistrationError,
   waitForRecovery,
 } from './recovery';
 import {
@@ -307,7 +308,24 @@ const Mercury = WebexPlugin.extend({
     const maxRetries =
       (!this.hasEverConnected && this.config.initialConnectionMaxRetries) || this.config.maxRetries;
     const retry = (operation) =>
-      retryRegistration(operation, {signal, config: this.config, maxRetries});
+      retryRegistration(
+        async () => {
+          try {
+            return await operation();
+          } catch (error) {
+            if (!signal.aborted && isRetryableRegistrationError(error)) {
+              // Only the primary wrapper owns the outage timer; independent channels ignore this.
+              try {
+                this._emit('registration-unavailable');
+              } catch {
+                this.logger.warn(`${this.namespace}: registration availability observer failed`);
+              }
+            }
+            throw error;
+          }
+        },
+        {signal, config: this.config, maxRetries}
+      );
     const connectPromise = Promise.resolve()
       .then(async () => {
         if (isReconnect) {

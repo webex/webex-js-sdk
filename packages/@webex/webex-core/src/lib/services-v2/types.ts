@@ -30,6 +30,8 @@ export type Service = {
 };
 export type QueryOptions = {
   email?: string;
+  emailhash?: string;
+  mode?: string;
   orgId?: string;
   userId?: string;
   timestamp?: number;
@@ -67,8 +69,10 @@ export interface IServiceCatalog {
     signin: {ready: boolean; collecting: boolean};
   };
   isReady: boolean;
+  timestamp: string;
   allowedDomains: string[];
   clean(): void;
+  replaceSnapshot(snapshot: IServiceCatalog): void;
   findClusterId(url: string): string | undefined;
   findServiceFromClusterId(params: {
     clusterId: ClusterId;
@@ -86,6 +90,19 @@ export interface IServiceCatalog {
   markFailedServiceUrl(url: string): string | undefined;
   setAllowedDomains(allowedDomains: string[]): void;
   addAllowedDomains(newAllowedDomains: string[]): void;
-  updateServiceGroups(serviceGroup: ServiceGroup, serviceDetails: Array<IServiceDetail>): void;
+  updateServiceGroups(
+    serviceGroup: ServiceGroup,
+    serviceDetails: Array<IServiceDetail>,
+    timestamp?: string
+  ): void;
   waitForCatalog(serviceGroup: ServiceGroup, timeout?: number): Promise<void>;
 }
+
+/** Committed refresh evidence; maps are independent snapshots for assignment-change consumers. */
+export type CatalogRefreshResult = {
+  reason: string;
+  previousActiveServices: ActiveServices;
+  activeServices: ActiveServices;
+  previousTimestamp: string;
+  timestamp: string;
+};

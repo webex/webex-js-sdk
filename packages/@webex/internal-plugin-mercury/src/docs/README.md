@@ -137,6 +137,31 @@ The usual device registration still runs before Mercury starts socket attempts.
 
 Hook regression coverage is in `test/unit/spec/recovery-hooks.js`.
 
+## SE-502 S5: main registration outage detection
+
+`MercuryPlugin` owns one catalog-recovery cycle for the primary registration. Independent
+`Mercury` instances (including LLM and Board subclasses) have no outage timer. A failed
+setup attempt, established transient close, or retryable WDM failure starts the cycle
+while connection ownership is retained and the main connection is unavailable. S8 reports
+retryable registration failures through `registration-unavailable`, before waiting for
+another WDM attempt; no socket needs to exist. Protected setup codes 4400/4403/1007 and
+non-retryable WDM responses do not start a cycle.
+
+The first catalog refresh occurs after 60 seconds plus a random 0–60 seconds. Following
+refresh completion (success or failure), progressive backoff plus jitter selects a wait
+of at most 300 seconds. Timing uses the shared Core scheduler and emits
+`services:catalog-refresh-scheduled` on the Mercury plugin with the selected values.
+Concurrent owners share ServicesV2's in-flight refresh, while their timers stay separate.
+No outage callback calls `connect()` or changes the connection URL. S6 must adopt a new
+WDM assignment; S10 will add positive offline pause.
+
+Connect retry exhaustion and a new application/proxy `connect()` retain the original
+outage deadline. Only online recovery, disconnect or logout cancels it; late refresh
+completion and old connect rejections cannot re-arm canceled cycles. A failed speculative
+replacement while the old socket is healthy does not start catalog recovery.
+HTTP request duration is additional to selected waits; existing transport timeout policy
+is unchanged. Live-service RR-018 validation remains separate.
+
 ## Metadata
 
 | Field             | Value |
