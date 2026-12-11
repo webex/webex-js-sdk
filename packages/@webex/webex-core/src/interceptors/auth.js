@@ -195,7 +195,8 @@ export default class AuthInterceptor extends Interceptor {
       return Promise.resolve(false);
     }
 
-    if (reason.statusCode === 401) {
+    // Terminal replay errors have no response options and must pass through unchanged.
+    if (reason.statusCode === 401 && reason.options) {
       return Promise.resolve(true);
     }
 
