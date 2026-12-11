@@ -525,7 +525,7 @@ const Services = WebexPlugin.extend({
     assertCurrent();
     if (
       !isPlainObject(postauth.activeServices) ||
-      !Object.values(postauth.activeServices).every(isString)
+      (preauth.activeServices !== undefined && !isPlainObject(preauth.activeServices))
     ) {
       throw new Error('U2C did not return active service assignments');
     }
@@ -547,7 +547,23 @@ const Services = WebexPlugin.extend({
     staged.updateServiceGroups('preauth', preauth.services, preauth.timestamp);
     staged.updateServiceGroups('postauth', postauth.services, postauth.timestamp);
     staged.isReady = true;
-    const activeServices = {...preauth.activeServices, ...postauth.activeServices};
+    const retainedSigninAssignments = Object.fromEntries(
+      staged.serviceGroups.signin
+        .filter((detail) => activeAtStart[detail.serviceName] === detail.id)
+        .map((detail) => [detail.serviceName, detail.id])
+    );
+    const activeServices = {
+      ...retainedSigninAssignments,
+      ...preauth.activeServices,
+      ...postauth.activeServices,
+    };
+    if (
+      Object.entries(activeServices).some(
+        ([name, id]) => !isString(id) || !id.trim() || !staged.get(id, undefined, name)
+      )
+    ) {
+      throw new Error('U2C returned unusable active service assignments');
+    }
     const result: CatalogRefreshResult = {
       reason,
       previousActiveServices: {...this._activeServices},
