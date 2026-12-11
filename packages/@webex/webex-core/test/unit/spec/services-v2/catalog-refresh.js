@@ -111,6 +111,8 @@ describe('ServicesV2 coordinated catalog refresh', () => {
   afterEach(() => sinon.restore());
 
   it('shares one refresh promise and fetches limited then postauth once', async () => {
+    const changed = sinon.spy();
+    services.on('services:active-services-changed', changed);
     const first = services.refreshCatalog({reason: 'outage'});
     const second = services.refreshCatalog({reason: 'invalidation'});
 
@@ -133,6 +135,11 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     assert.deepEqual(result.activeServices, {identity: 'identity', wdm: 'wdm-new'});
     assert.equal(result.previousTimestamp, '101');
     assert.equal(result.timestamp, '201');
+    assert.calledOnceWithExactly(changed, {
+      reason: 'outage',
+      previousActiveServices: result.previousActiveServices,
+      activeServices: result.activeServices,
+    });
   });
 
   it('keeps the full old snapshot readable until both requests finish', async () => {

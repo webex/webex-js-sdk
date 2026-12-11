@@ -1063,7 +1063,7 @@ describe('webex-core', () => {
         formattedHM = services._formatReceivedHostmap(serviceHostmap);
         catalog.updateServiceGroups('postauth', formattedHM.services, formattedHM.timestamp);
 
-        services.initServiceCatalogs = sinon.stub().returns(Promise.resolve());
+        services.refreshCatalog = sinon.stub().returns(Promise.resolve());
         services.webex.credentials = {
           getOrgId: sinon.stub().returns('')
         };
@@ -1078,7 +1078,7 @@ describe('webex-core', () => {
           conversation: 'urn:TEAM:me-central-1_d:conversation',
         });
 
-        assert.notCalled(services.initServiceCatalogs);
+        assert.notCalled(services.refreshCatalog);
 
         assert.calledWith(services._updateActiveServices, {
           conversation: 'urn:TEAM:me-central-1_d:conversation',
@@ -1109,10 +1109,10 @@ describe('webex-core', () => {
           await services.switchActiveClusterIds({board: clusterId});
 
           if (refresh) {
-            assert.calledOnceWithExactly(services.initServiceCatalogs, true);
+            assert.calledOnceWithExactly(services.refreshCatalog, {reason: 'cluster-status'});
             assert.deepEqual(services._activeServices, previous);
           } else {
-            assert.notCalled(services.initServiceCatalogs);
+            assert.notCalled(services.refreshCatalog);
             assert.equal(services._activeServices.board, clusterId);
           }
         });
@@ -1127,7 +1127,7 @@ describe('webex-core', () => {
           conversation: 'urn:TEAM:me-central-1_asdf:conversation',
         });
 
-        assert.calledOnce(services.initServiceCatalogs);
+        assert.calledOnce(services.refreshCatalog);
       });
     });
 
@@ -1435,143 +1435,6 @@ describe('webex-core', () => {
         services.updateCredentialsConfig();
 
         assert.equal(webex.config.credentials.authorizeUrl, authUrl);
-      });
-    });
-
-    describe('#invalidateCache', () => {
-      beforeEach( () => {
-        services.initServiceCatalogs = sinon.stub().returns(Promise.resolve());
-        services.webex.credentials = {
-          getOrgId: sinon.stub().returns('')
-        };
-        catalog.status = {};
-      })
-      it('should log the timestamp parameter', async () => {
-        const timestamp = '1234567890';
-        services.logger.info = sinon.stub();
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567880'});
-
-        await services.invalidateCache(timestamp);
-
-        assert.calledWith(services.logger.info, 'services: invalidate cache, timestamp:', timestamp);
-      });
-
-      it('should call initServiceCatalogs when invalidate timestamp is newer than catalog timestamp', async () => {
-        const newTimestamp = '1234567890';
-        const oldTimestamp = '1234567880';
-        services.logger.info = sinon.stub();
-        services._getCatalog = sinon.stub().returns({timestamp: oldTimestamp});
-
-        await services.invalidateCache(newTimestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-        assert.calledWith(services.logger.info, 'services: invalidateCache, refresh services');
-      });
-
-      it('should not call initServiceCatalogs when invalidate timestamp is older than catalog timestamp', async () => {
-        const oldTimestamp = '1234567880';
-        const newTimestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({timestamp: newTimestamp});
-        await services.invalidateCache(oldTimestamp);
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should not call initServiceCatalogs when invalidate timestamp equals catalog timestamp', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({timestamp: timestamp});
-
-        await services.invalidateCache(timestamp);
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should handle numeric timestamp strings correctly', async () => {
-        const newTimestamp = '1700000000';
-        const oldTimestamp = '1600000000';
-        services._getCatalog = sinon.stub().returns({timestamp: oldTimestamp});
-
-        await services.invalidateCache(newTimestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-      });
-
-      it('should handle undefined catalog gracefully', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns(undefined);
-
-        await services.invalidateCache(timestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-      });
-
-      it('should handle catalog without timestamp gracefully', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({});
-
-        await services.invalidateCache(timestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-      });
-
-      it('should handle null catalog timestamp gracefully', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({timestamp: null});
-
-        await services.invalidateCache(timestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-      });
-
-      it('should handle undefined timestamp parameter gracefully', async () => {
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567890'});
-
-        await services.invalidateCache(undefined);
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should handle null timestamp parameter gracefully', async () => {
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567890'});
-
-        await services.invalidateCache(null);
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should handle empty string timestamp parameter gracefully', async () => {
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567890'});
-
-        await services.invalidateCache('');
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should handle non-numeric timestamp strings gracefully', async () => {
-        const invalidTimestamp = 'not-a-number';
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567890'});
-
-        await services.invalidateCache(invalidTimestamp);
-
-        assert.notCalled(services.initServiceCatalogs);
-      });
-
-      it('should handle non-numeric catalog timestamp gracefully', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({timestamp: 'not-a-number'});
-
-        await services.invalidateCache(timestamp);
-
-        assert.calledOnce(services.initServiceCatalogs);
-      });
-
-      it('should return a resolved Promise', async () => {
-        const timestamp = '1234567890';
-        services._getCatalog = sinon.stub().returns({timestamp: '1234567880'});
-
-        const result = await services.invalidateCache(timestamp);
-
-        assert.isUndefined(result);
       });
     });
 

@@ -8,6 +8,8 @@ import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
 import {
   CATALOG_REFRESHED_EVENT,
+  ACTIVE_SERVICES_CHANGED_EVENT,
+  catalogRefreshBackoff,
   CATALOG_REFRESH_SCHEDULED_EVENT,
   createCatalogRefreshScheduler,
 } from './resilience';
@@ -608,6 +610,7 @@ const Services = WebexPlugin.extend({
       }
     });
     this._emitCatalogRefreshEvent(CATALOG_REFRESHED_EVENT, result);
+    this._emitActiveServicesChanged(result.previousActiveServices, reason);
 
     return result;
   },
@@ -772,6 +775,9 @@ const Services = WebexPlugin.extend({
    * @returns {Promsie<void>}
    * */
   switchActiveClusterIds(newActiveClusters: ActiveServices): Promise<void> {
+    if (!isPlainObject(newActiveClusters) || !Object.values(newActiveClusters).every(isString)) {
+      return Promise.reject(new Error('Invalid active cluster assignments'));
+    }
     this.logger.info('services: switching active cluster ids');
 
     const catalog = this._getCatalog();
@@ -785,30 +791,87 @@ const Services = WebexPlugin.extend({
       );
 
       // fetch the catalog
-      return this.initServiceCatalogs(true);
+      return this.refreshCatalog({reason: 'cluster-status'}).then(() => undefined);
     }
-    // update the active services
+    // Publish the same assignment signal as a committed full refresh.
+    const previous = {...this._activeServices};
     this._updateActiveServices(newActiveClusters);
+    this._emitActiveServicesChanged(previous, 'cluster-status');
     this.logger.info('services: active cluster ids updated successfully');
 
     return Promise.resolve();
   },
 
   /**
-   * Invalidate cache via mercury notification. If the timestamp is newer than current,
-   * refetch catalog services.
-   *
-   * @param {string} timestamp - The timestamp of invalidation notification.
-   * @returns {Promsie<void>}
-   * */
-  invalidateCache(timestamp: string): Promise<void> {
-    this.logger.info('services: invalidate cache, timestamp:', timestamp);
-    const lastTime = toNumber(this._getCatalog()?.timestamp) || 0;
-    const invalidateTime = toNumber(timestamp) || 0;
-    if (invalidateTime > lastTime) {
-      this.logger.info('services: invalidateCache, refresh services');
-      this.initServiceCatalogs(true);
+   * Publish assignment changes from either a catalog refresh or an active-cluster signal.
+   * @param {ActiveServices} previousActiveServices Previous assignment map.
+   * @param {string} reason Source of the update.
+   * @returns {void}
+   */
+  _emitActiveServicesChanged(previousActiveServices: ActiveServices, reason: string): void {
+    if (!isEqual(previousActiveServices, this._activeServices)) {
+      this._emitCatalogRefreshEvent(ACTIVE_SERVICES_CHANGED_EVENT, {
+        reason,
+        previousActiveServices,
+        activeServices: {...this._activeServices},
+      });
     }
+  },
+
+  /**
+   * Acknowledge an invalidation immediately; one owned cycle schedules refresh and retries.
+   * @param {string} timestamp Epoch-second invalidation timestamp.
+   * @returns {Promise<void>} Notification accepted or ignored.
+   */
+  invalidateCache(timestamp: string): Promise<void> {
+    const validTimestamp =
+      isString(timestamp) &&
+      /^\d+$/.test(timestamp) &&
+      Number.isSafeInteger(Number(timestamp)) &&
+      Number(timestamp) > 0;
+    const lastTime = toNumber(this._getCatalog()?.timestamp) || 0;
+    if (!validTimestamp || Number(timestamp) <= lastTime || !this.webex.credentials.canAuthorize) {
+      this.logger.info('services: catalog invalidation ignored', {reason: 'invalid-or-current'});
+
+      return Promise.resolve();
+    }
+    if (this._catalogInvalidationCycle) {
+      this.logger.info('services: catalog invalidation ignored', {reason: 'cycle-pending'});
+
+      return Promise.resolve();
+    }
+    const cycle = {attempt: 0, generation: this._catalogRefreshGeneration};
+    this._catalogInvalidationCycle = cycle;
+    const run = async () => {
+      if (this._catalogInvalidationCycle !== cycle) return;
+      if (
+        !this.webex.credentials.canAuthorize ||
+        cycle.generation !== this._catalogRefreshGeneration
+      ) {
+        this._catalogInvalidationCycle = undefined;
+
+        return;
+      }
+      try {
+        await this.refreshCatalog({reason: 'invalidation'});
+        if (this._catalogInvalidationCycle === cycle) this._catalogInvalidationCycle = undefined;
+      } catch {
+        if (this._catalogInvalidationCycle !== cycle) return;
+        if (!this.webex.credentials.canAuthorize) {
+          this._catalogInvalidationCycle = undefined;
+
+          return;
+        }
+        this.logger.warn('services: invalidation refresh failed; scheduling retry');
+        cycle.attempt += 1;
+        this._catalogRefreshScheduler.schedule(run, {
+          reason: 'invalidation',
+          attempt: cycle.attempt,
+          baseDelay: catalogRefreshBackoff(cycle.attempt - 1),
+        });
+      }
+    };
+    this._catalogRefreshScheduler.schedule(run, {reason: 'invalidation'});
 
     return Promise.resolve();
   },
@@ -1518,6 +1581,7 @@ const Services = WebexPlugin.extend({
    * @returns {Promise<void>}
    */
   clearCatalogCache(): Promise<void> {
+    this._catalogInvalidationCycle = undefined;
     this._catalogRefreshGeneration += 1;
     this._catalogRefreshPromise = undefined;
     this._catalogRefreshScheduler.cancel();
