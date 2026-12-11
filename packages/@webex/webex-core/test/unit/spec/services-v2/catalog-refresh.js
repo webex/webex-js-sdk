@@ -185,8 +185,8 @@ describe('ServicesV2 coordinated catalog refresh', () => {
 
   it('preserves discovery, overrides, signin and allowed-domain configuration', async () => {
     await services.updateCatalog('signin', {
-      services: [service('signin-only', 'signin-only', 'signin.example.com')],
-      activeServices: {},
+      services: [service('signin-only', 'signin-cluster', 'signin.example.com')],
+      activeServices: {'signin-only': 'signin-cluster'},
       timestamp: '101',
     });
     const domains = [...catalog.getAllowedDomains()];
@@ -194,6 +194,8 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     assert.equal(services.get('u2c', 'discovery'), 'https://u2c.example.com/u2c/api/v1');
     assert.equal(services.get('custom'), 'https://override.example.com/custom');
     assert.equal(services.get('signin-only', 'signin'), 'https://signin.example.com/api/v1');
+    assert.equal(services.get('signin-only'), 'https://signin.example.com/api/v1');
+    assert.equal(services._activeServices['signin-only'], 'signin-cluster');
     assert.deepEqual(catalog.getAllowedDomains(), domains);
   });
 
@@ -458,5 +460,148 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     await pending;
     assert.equal(services.get('wdm'), 'https://wdm-other.example.com/api/v1');
     assert.notCalled(storage.setItem);
+  });
+  ['preauth', 'postauth'].forEach((group) => {
+    it(`lets a refreshed ${group} assignment supersede a retained signin mapping`, async () => {
+      await services.updateCatalog('signin', {
+        services: [service('idbroker', 'signin-cluster', 'signin.example.com')],
+        activeServices: {idbroker: 'signin-cluster'},
+        timestamp: '101',
+      });
+      const snapshot = group === 'preauth' ? preauth() : postauth();
+      snapshot.services.push(service('idbroker', 'new-signin-cluster', 'signin-new.example.com'));
+      snapshot.activeServices.idbroker = 'new-signin-cluster';
+      request.onCall(group === 'preauth' ? 0 : 1).resolves({statusCode: 200, body: snapshot});
+
+      await services.refreshCatalog();
+
+      assert.equal(services.get('idbroker'), 'https://signin-new.example.com/api/v1');
+      assert.equal(services._activeServices.idbroker, 'new-signin-cluster');
+    });
+  });
+
+  [
+    {
+      name: 'a null preauth assignment',
+      change: (limited) => {
+        limited.activeServices.identity = null;
+      },
+    },
+    {
+      name: 'a numeric preauth assignment',
+      change: (limited) => {
+        limited.activeServices.identity = 42;
+      },
+    },
+    {
+      name: 'an empty selected cluster ID',
+      change: (limited, full) => {
+        full.activeServices.wdm = '';
+      },
+    },
+    {
+      name: 'a selected service with only disabled hosts',
+      change: (limited, full) => {
+        full.services[0].serviceUrls[0].priority = 0;
+      },
+    },
+    {
+      name: 'a selected service without hosts',
+      change: (limited, full) => {
+        full.services[0].serviceUrls = [];
+      },
+    },
+    {
+      name: 'a selected cluster absent from the combined catalog',
+      change: (limited, full) => {
+        full.activeServices.wdm = 'missing-cluster';
+      },
+    },
+    {
+      name: 'a cluster belonging to a different service',
+      change: (limited, full) => {
+        full.activeServices.wdm = 'identity';
+      },
+    },
+  ].forEach(({name, change}) => {
+    it(`rejects ${name} without changing routing or cache`, async () => {
+      services.markFailedUrl('https://wdm-old.example.com/api/v1');
+      const previousRoute = services.get('wdm');
+      const previousActive = {...services._activeServices};
+      const previousGroups = catalog.serviceGroups;
+      const previousCache = [...cache];
+      const refreshed = sinon.spy();
+      services.on(EVENT, refreshed);
+      const limited = preauth();
+      const full = postauth();
+      change(limited, full);
+      request.onFirstCall().resolves({statusCode: 200, body: limited});
+      request.onSecondCall().resolves({statusCode: 200, body: full});
+
+      await assert.isRejected(services.refreshCatalog());
+
+      assert.equal(services.get('identity'), 'https://identity-old.example.com/api/v1');
+      assert.equal(services.get('wdm'), previousRoute);
+      assert.deepEqual(services._activeServices, previousActive);
+      assert.strictEqual(catalog.serviceGroups, previousGroups);
+      assert.equal(catalog.timestamp, '101');
+      assert.deepEqual([...cache], previousCache);
+      assert.notCalled(storage.setItem);
+      assert.notCalled(refreshed);
+    });
+  });
+
+  it('validates the effective assignment after postauth supersedes preauth', async () => {
+    const limited = preauth();
+    limited.activeServices.identity = null;
+    const full = postauth();
+    full.services.push(service('identity', 'identity-postauth', 'identity-postauth.example.com'));
+    full.activeServices.identity = 'identity-postauth';
+    request.onFirstCall().resolves({statusCode: 200, body: limited});
+    request.onSecondCall().resolves({statusCode: 200, body: full});
+
+    await services.refreshCatalog();
+
+    assert.equal(services.get('identity'), 'https://identity-postauth.example.com/api/v1');
+  });
+
+  it('resolves assignments against both staged groups', async () => {
+    const limited = preauth();
+    limited.activeServices.wdm = 'wdm-new';
+    const full = postauth();
+    full.activeServices = {};
+    request.onFirstCall().resolves({statusCode: 200, body: limited});
+    request.onSecondCall().resolves({statusCode: 200, body: full});
+
+    await services.refreshCatalog();
+
+    assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+  });
+
+  it('keeps a usable host alongside disabled hosts', async () => {
+    const full = postauth();
+    full.services[0].serviceUrls.push({
+      baseUrl: 'https://disabled.example.com/api/v1',
+      priority: 0,
+    });
+    request.onSecondCall().resolves({statusCode: 200, body: full});
+
+    await services.refreshCatalog();
+
+    assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+  });
+
+  it('preserves postauth route precedence over a disabled preauth entry', async () => {
+    const limited = preauth();
+    limited.services.push({
+      ...service('wdm', 'wdm-new', 'disabled.example.com'),
+      serviceUrls: [{baseUrl: 'https://disabled.example.com/api/v1', priority: 0}],
+    });
+    limited.activeServices.wdm = 'wdm-new';
+    request.onFirstCall().resolves({statusCode: 200, body: limited});
+
+    await services.refreshCatalog();
+
+    assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
   });
 });

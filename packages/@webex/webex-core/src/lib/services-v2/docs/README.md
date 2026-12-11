@@ -63,6 +63,14 @@ and S5 outage recovery. It does not itself install those triggers or retry faile
 - Fetch limited/preauth first, then postauth, with the dedicated cache-buster and no
   timestamp query. Stage both responses without changing live routing, readiness,
   raw service lists, active IDs, credentials configuration or localStorage.
+- Preserve active cluster mappings for retained signin entries, including when service
+  names differ from cluster IDs. Refreshed preauth assignments supersede retained
+  mappings; postauth assignments have the final precedence.
+- Before committing routing or cache, validate every effective active assignment
+  against the combined staged catalog by both service name and cluster ID. Each
+  selected entry must have a usable positive-priority host. Disabled hosts alongside
+  usable hosts remain valid; groups may intentionally remove services and assignments.
+  Invalid snapshots retain current routing, failed-host state and persisted cache.
 - Reject HTTP 204, absent/invalid snapshots, invalid timestamps, malformed service
   data, and either request failure. The old catalog, timestamp and cache stay usable.
   A valid explicit empty service list removes that group's services.
