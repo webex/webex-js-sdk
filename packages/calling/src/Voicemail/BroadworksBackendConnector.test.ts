@@ -274,57 +274,6 @@ describe('Voicemail Broadworks Backend Connector Test case', () => {
       );
     });
 
-    it.each([
-      'http://xsp.example.com/com.broadsoft.xsi-actions/v2.0',
-      'ftp://xsp.example.com/v2.0',
-      'not-a-url',
-    ])('verify init rejects a non-https xsi endpoint: %s', async (endpoint) => {
-      const voiceMailPayload = JSON.parse(JSON.stringify(mockBWRKSData));
-
-      voiceMailPayload.body.devices[0].settings.broadworksXsiActionsUrl = endpoint;
-      broadworksBackendConnector['xsiVoiceMessageURI'] = '';
-
-      const payload = Buffer.from(JSON.stringify({sub: 'user@example.com'})).toString('base64');
-
-      webex.request.mockResolvedValueOnce({body: {token: {bearer: `header.${payload}.sig`}}});
-      webex.request.mockResolvedValueOnce(voiceMailPayload);
-
-      const response = await broadworksBackendConnector.init();
-
-      expect(response).toStrictEqual({
-        statusCode: 400,
-        data: {error: '400 Bad request'},
-        message: FAILURE_MESSAGE,
-      });
-      expect(errorSpy).toHaveBeenCalledWith(expect.any(String), {
-        file: 'BroadworksBackendConnector',
-        method: 'setXsiVoiceMessageURI',
-      });
-      expect(broadworksBackendConnector['xsiVoiceMessageURI']).toBeFalsy();
-    });
-
-    it('verify userId from token is url-encoded in xsi voice message uri', async () => {
-      const sub = 'user/../x@example.com';
-      const payload = Buffer.from(JSON.stringify({sub})).toString('base64');
-      const tokenResponse = {body: {token: {bearer: `header.${payload}.sig`}}};
-
-      webex.request.mockResolvedValueOnce(tokenResponse);
-      webex.request.mockResolvedValueOnce(mockBWRKSData);
-      global.fetch = jest.fn(() =>
-        Promise.resolve({status: UNPROCESSABLE_CONTENT_CODE, ok: false})
-      ) as jest.Mock;
-
-      await broadworksBackendConnector.init();
-      await broadworksBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
-
-      const endpoint = mockBWRKSData.body.devices[0].settings.broadworksXsiActionsUrl;
-
-      expect(global.fetch).toHaveBeenCalledWith(
-        `${endpoint}/user/user%2F..%2Fx%40example.com/VoiceMessagingMessages?format=json`,
-        expect.anything()
-      );
-    });
-
     it('verify failure case for voicemail list fetch', async () => {
       const response = await broadworksBackendConnector.getVoicemailList(0, 20, SORT.DESC, true);
 

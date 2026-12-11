@@ -8,6 +8,7 @@ import {
   BINARY,
   SUCCESS_MESSAGE,
   SUCCESS_STATUS_CODE,
+  OBJECT,
   TOKEN,
   USER,
   XML_TYPE,
@@ -53,25 +54,7 @@ import {
   RADIX_RAND,
   PREFIX,
   METHODS,
-  HTTPS_PROTOCOL,
 } from './constants';
-
-/**
- * Checks that the XSI endpoint is a valid https URL.
- *
- * @param endpoint - XSI endpoint to validate.
- * @returns True only for a parsable URL with the https protocol.
- */
-function isHttpsXsiEndpoint(endpoint: unknown): boolean {
-  if (typeof endpoint !== 'string') {
-    return false;
-  }
-  try {
-    return new URL(endpoint).protocol === HTTPS_PROTOCOL;
-  } catch (e) {
-    return false;
-  }
-}
 
 /**
  *
@@ -223,17 +206,8 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`XsiEndpoint is ${this.xsiEndpoint}`, loggerContext);
 
     /* istanbul ignore else */
-    if (userIdResponse && typeof userIdResponse === 'string') {
-      if (!isHttpsXsiEndpoint(this.xsiEndpoint)) {
-        log.error('XSI endpoint is not a valid https URL', loggerContext);
-        await uploadLogs();
-
-        return serviceErrorCodeHandler(
-          {statusCode: ERROR_CODE.BAD_REQUEST} as WebexRequestPayload,
-          loggerContext
-        );
-      }
-      this.xsiVoiceMessageURI = `${this.xsiEndpoint}/${BW_XSI_ENDPOINT_VERSION}/${USER}/${encodeURIComponent(userIdResponse)}/${VOICE_MESSAGING_MESSAGES}`;
+    if (userIdResponse && typeof userIdResponse !== OBJECT) {
+      this.xsiVoiceMessageURI = `${this.xsiEndpoint}/${BW_XSI_ENDPOINT_VERSION}/${USER}/${userIdResponse}/${VOICE_MESSAGING_MESSAGES}`;
       userIdResponse = {
         statusCode: SUCCESS_STATUS_CODE,
         data: {},
