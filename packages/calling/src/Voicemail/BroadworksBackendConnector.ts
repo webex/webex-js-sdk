@@ -55,7 +55,6 @@ import {
   PREFIX,
   METHODS,
 } from './constants';
-
 /**
  *
  */
