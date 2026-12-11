@@ -3426,6 +3426,8 @@ export default class Meeting extends StatelessWebexPlugin {
    * @memberof Meeting
    */
   private setUpLocusMediaSharesListener() {
+    let localShareCleanup: Promise<void> | undefined;
+
     // Will get triggered on local and remote share
     this.locusInfo.on(EVENTS.LOCUS_INFO_UPDATE_MEDIA_SHARES, async (payload) => {
       const {content: contentShare, whiteboard: whiteboardShare} = payload.current;
@@ -3506,12 +3508,45 @@ export default class Meeting extends StatelessWebexPlugin {
         `Meeting:index#setUpLocusMediaSharesListener --> this.shareStatus=${this.shareStatus} newShareStatus=${newShareStatus}`
       );
 
-      if (newShareStatus !== this.shareStatus) {
-        const oldShareStatus = this.shareStatus;
+      const oldShareStatus = this.shareStatus;
+      const shareStatusChanged = newShareStatus !== oldShareStatus;
 
-        // update our state before we send out any notifications
+      if (shareStatusChanged) {
+        // Update our state before notifications or a subsequent Locus update.
         this.shareStatus = newShareStatus;
 
+        if (
+          oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE &&
+          this.mediaProperties.mediaDirection?.sendShare
+        ) {
+          const streams = [
+            this.mediaProperties.shareVideoStream,
+            this.mediaProperties.shareAudioStream,
+          ];
+
+          // Locus has ended our local share, even if no remote grant follows.
+          localShareCleanup = Promise.resolve().then(() => this.unpublishStreams(streams));
+        }
+      }
+
+      // Locus listeners can overlap. A later grant must wait for release cleanup too.
+      const pendingCleanup = localShareCleanup;
+      let cleanupFailure: {error: unknown} | undefined;
+
+      if (pendingCleanup) {
+        try {
+          await pendingCleanup;
+        } catch (error) {
+          // Preserve sharing notifications before propagating the cleanup failure.
+          cleanupFailure = {error};
+        } finally {
+          if (localShareCleanup === pendingCleanup) {
+            localShareCleanup = undefined;
+          }
+        }
+      }
+
+      if (shareStatusChanged) {
         // send out "stop" notifications for the old state
         switch (oldShareStatus) {
           case SHARE_STATUS.REMOTE_SHARE_ACTIVE:
@@ -3578,50 +3613,33 @@ export default class Meeting extends StatelessWebexPlugin {
         // send "start" notifications for the new state
         switch (newShareStatus) {
           case SHARE_STATUS.REMOTE_SHARE_ACTIVE: {
-            const sendStartedSharingRemote = () => {
-              this.remoteShareInstanceId = contentShare.shareInstanceId;
-              this.shareCAEventSentStatus.receiveStart = false;
-              this.shareCAEventSentStatus.receiveStop = false;
+            this.remoteShareInstanceId = contentShare.shareInstanceId;
+            this.shareCAEventSentStatus.receiveStart = false;
+            this.shareCAEventSentStatus.receiveStop = false;
 
-              let finalBeneficiaryId = contentShare.beneficiaryId;
-              // In case of attendee in webinar, the whiteboard is shared by other participants
-              if (this.locusInfo?.info?.isWebinar && this.webinar?.selfIsAttendee) {
-                if (!finalBeneficiaryId && whiteboardShare.beneficiaryId) {
-                  finalBeneficiaryId = whiteboardShare.beneficiaryId;
-                }
+            let finalBeneficiaryId = contentShare.beneficiaryId;
+            // In case of attendee in webinar, the whiteboard is shared by other participants
+            if (this.locusInfo?.info?.isWebinar && this.webinar?.selfIsAttendee) {
+              if (!finalBeneficiaryId && whiteboardShare.beneficiaryId) {
+                finalBeneficiaryId = whiteboardShare.beneficiaryId;
               }
-
-              Trigger.trigger(
-                this,
-                {
-                  file: 'meetings/index',
-                  function: 'remoteShare',
-                },
-                EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
-                {
-                  memberId: finalBeneficiaryId,
-                  url: contentShare.url,
-                  shareInstanceId: this.remoteShareInstanceId,
-                  annotationInfo: contentShare.annotation,
-                  resourceType: contentShare.resourceType,
-                }
-              );
-            };
-
-            try {
-              // if a remote participant is stealing the presentation from us
-              if (
-                this.mediaProperties.mediaDirection?.sendShare &&
-                oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE
-              ) {
-                await this.unpublishStreams([
-                  this.mediaProperties.shareVideoStream,
-                  this.mediaProperties.shareAudioStream,
-                ]);
-              }
-            } finally {
-              sendStartedSharingRemote();
             }
+
+            Trigger.trigger(
+              this,
+              {
+                file: 'meetings/index',
+                function: 'remoteShare',
+              },
+              EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+              {
+                memberId: finalBeneficiaryId,
+                url: contentShare.url,
+                shareInstanceId: this.remoteShareInstanceId,
+                annotationInfo: contentShare.annotation,
+                resourceType: contentShare.resourceType,
+              }
+            );
             break;
           }
 
@@ -3729,6 +3747,10 @@ export default class Meeting extends StatelessWebexPlugin {
           },
         });
         this.members.locusMediaSharesUpdate(payload);
+      }
+
+      if (cleanupFailure) {
+        throw cleanupFailure.error;
       }
     });
   }

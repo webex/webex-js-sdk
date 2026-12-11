@@ -340,6 +340,28 @@ objects, the WebRTC connection, its `ConnectionStateHandler`, the stats analyzer
 multistream, the slot and request managers. The LLM data channel is created on join when
 `enableAutomaticLLM` is on and recreated when the Locus or data-channel URL changes.
 
+### Relinquishing a screen-share floor
+
+When Locus changes `shareStatus` out of `LOCAL_SHARE_ACTIVE`, the former local sharer
+unpublishes its share-video and share-audio streams through `unpublishStreams`, if it is
+still sending a share. Cleanup starts on that transition, including a release to `NO_SHARE`
+with no subsequent remote grant, a direct remote takeover, or replacement by a whiteboard.
+The handler uses the Locus-derived sharing state; `screenShareFloorState` tracks HTTP floor
+requests and is not used to decide whether a local share has ended.
+
+Locus listeners can overlap. A cleanup promise scoped to the listener setup lets later
+updates wait for the same cleanup before sharing notifications are emitted. Stop notifications
+precede start notifications, and cleanup failures still allow the notifications before the
+handler rejects. Updates that require no cleanup retain their synchronous notification path.
+A prepared local stream is left alone when Locus has not identified an active local share,
+even if the HTTP floor-request state is still `GRANTED`.
+
+Verification: the `relinquishing a local content floor` cases in
+`test/unit/spec/meeting/index.js` cover release without grant, split and direct handoffs,
+all HTTP floor states, prepared streams, repeated updates, whiteboard replacement,
+overlapping remote grants, and cleanup failures. `test/integration/spec/journey.js` checks
+real stream-publication and sharing events.
+
 ## Data flow and sequence coverage
 
 Sequence coverage: the call style is in-process async method calls from the application; outbound
