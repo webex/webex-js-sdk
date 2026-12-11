@@ -96,8 +96,13 @@ older close-code examples below.
   the LLM owner uses its established-close hook for Data Channel reassignment.
 - WDM operations made by the Mercury connect/recovery lifecycle retry network errors,
   5xx and 429; other HTTP errors reject. Response `Retry-After` (seconds or HTTP date)
-  is a lower bound on the retry time. Failed browser WebSocket handshakes still expose
+  is a lower bound on the retry time. Waits beyond the platform timer limit use
+  cancellable intervals while retaining the full deadline. Failed browser WebSocket handshakes still expose
   only generic errors; Mercury does not invent a status or Retry-After from `1006`.
+- Post-authorization HA feature checks and WDM refresh retries retain the originating
+  connection's cancellation signal, captured before the success callback can emit
+  `online`. A retired connection cannot start or retry WDM refresh using a replacement's
+  controller, including when an `online` listener immediately replaces the connection.
 - Disconnect cancels retry waits and settles pending token/registration preparation
   without waiting for those providers. Late completion cannot open a socket.
   The retry limits retain their existing socket semantics and apply to WDM retries too.

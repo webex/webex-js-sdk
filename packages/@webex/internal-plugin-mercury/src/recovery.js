@@ -5,6 +5,10 @@
 
 import backoff from 'backoff';
 
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+// Read the current clock rather than the native Date.now captured by legacy Babel.
+const currentTime = () => new Date().getTime();
+
 // Keep the configured delay ceiling after adding jitter.
 class RecoveryBackoff extends backoff.ExponentialStrategy {
   constructor(config) {
@@ -49,10 +53,24 @@ export function abortable(operation, signal) {
 export function waitForRecovery(delay, signal) {
   if (signal.aborted) return Promise.reject(abortError());
   let timer;
+  const deadline = currentTime() + Math.max(0, delay);
 
   return abortable(
     new Promise((resolve) => {
-      timer = setTimeout(resolve, delay);
+      // Keep the full deadline: a single long timeout can overflow, and clamping
+      // the whole wait to the timer limit would still permit an early retry.
+      const schedule = () => {
+        timer = setTimeout(() => {
+          if (signal.aborted) return;
+          if (currentTime() < deadline) {
+            schedule();
+
+            return;
+          }
+          resolve();
+        }, Math.min(Math.max(0, deadline - currentTime()), MAX_TIMER_DELAY_MS));
+      };
+      schedule();
     }),
     signal
   ).finally(() => clearTimeout(timer));

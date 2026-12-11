@@ -612,6 +612,9 @@ const Mercury = WebexPlugin.extend({
     this._connectionAttemptSequence = attemptId;
     const controller = new AbortController();
     const {signal} = controller;
+    // The success callback may emit online and replace the connection owner.
+    // Keep post-authorization work tied to this connection, not a later one.
+    const connectionSignal = this._connectionController?.signal || signal;
     let phase = 'preparation';
     let attemptAborted = false;
     let outcomeReported = false;
@@ -743,7 +746,7 @@ const Mercury = WebexPlugin.extend({
           .then((haMessagingEnabled) => {
             if (haMessagingEnabled) {
               return retryRegistration(() => this.webex.internal.device.refresh(), {
-                signal: this._connectionController?.signal || signal,
+                signal: connectionSignal,
                 config: this.config,
                 maxRetries: this.config.maxRetries,
               });

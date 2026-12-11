@@ -325,6 +325,65 @@ describe('Mercury S8 recovery policy', () => {
     assert.isFalse(mercury.connecting);
   });
 
+  it('ignores a retired connection feature result after a new socket connects', async () => {
+    let finishFeatureCheck;
+    const firstCheck = new Promise((resolve) => {
+      finishFeatureCheck = resolve;
+    });
+    const feature = webex.internal.feature.getFeature.withArgs(
+      'developer',
+      'web-high-availability'
+    );
+    feature.onCall(0).resolves(false);
+    feature.onCall(1).returns(firstCheck);
+    feature.onCall(2).resolves(false);
+    feature.onCall(3).resolves(false);
+    await connect();
+    const originalSignal = mercury._connectionController.signal;
+    sockets[0].close(1006, '');
+    await clock.tickAsync(delay);
+    sockets[1].open();
+    await clock.tickAsync(0);
+    const replacementSignal = mercury._connectionController.signal;
+    assert.isTrue(originalSignal.aborted);
+    assert.isTrue(mercury.connected);
+    assert.notStrictEqual(originalSignal, replacementSignal);
+
+    finishFeatureCheck(true);
+    await clock.tickAsync(0);
+
+    assert.notCalled(webex.internal.device.refresh);
+    assert.strictEqual(mercury._connectionController.signal, replacementSignal);
+    assert.isTrue(mercury.connected);
+  });
+
+  it('captures refresh ownership before an online listener starts a new connection', async () => {
+    const feature = webex.internal.feature.getFeature.withArgs(
+      'developer',
+      'web-high-availability'
+    );
+    feature.onCall(0).resolves(false);
+    feature.onCall(1).resolves(true);
+    feature.onCall(2).resolves(false);
+    feature.onCall(3).resolves(false);
+    let disconnecting;
+    let replacement;
+    mercury.once('online', () => {
+      disconnecting = mercury.disconnect();
+      replacement = mercury.connect(nextUrl);
+    });
+    await connect();
+    await clock.tickAsync(0);
+    assert.lengthOf(sockets, 2);
+    sockets[1].open();
+    await replacement;
+    await disconnecting;
+    await clock.tickAsync(0);
+
+    assert.notCalled(webex.internal.device.refresh);
+    assert.isTrue(mercury.connected);
+  });
+
   it('retries a post-connection WDM refresh using response Retry-After', async () => {
     webex.internal.feature.getFeature.withArgs('developer', 'web-high-availability').resolves(true);
     webex.internal.device.refresh
