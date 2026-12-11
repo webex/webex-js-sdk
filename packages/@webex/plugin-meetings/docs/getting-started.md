@@ -139,11 +139,20 @@ users receive their meeting-site licenses. The OAuth client must allow both scop
 to shared `WEBEX_SCOPE` defaults. A failed or downscoped post-provisioning login fails setup
 with the missing scopes, while preserving the original token for user cleanup. The host's selected site must support
 `audioConnectionOptions.allowHostToUnmuteParticipants` in both states.
+If scheduling returns HTTP 400 with `'allowHostToUnmuteParticipants' can not be 'true'`,
+the host/site scheduling settings do not permit moderated unmute. Enable that option for
+the test host/site; adding OAuth scopes does not change this policy.
 
 Setup fails if the service ignores the requested mode, the join resolves to a CALL, host
-capabilities are missing, or post-meeting data consent is unresolved. It does not silently
-skip a mode or use a different setting. Each scheduled meeting is deleted during teardown,
-also after setup/assertion failures. The existing test-user helper removes the temporary users.
+capabilities are missing, or post-meeting data consent is unresolved. If the site puts the
+attendee in the lobby, the host admits them before media setup. The fixture waits for the
+attendee device to join. It does not silently skip a mode or use a different setting.
+Each scheduled meeting is deleted during teardown,
+also after setup/assertion failures. Teardown leaves the attendee first, uses the SDK host
+to end any meeting still in progress, then deletes the schedule. If deletion reports
+“Meeting is in progress”, it retries for up to 30 seconds while the scheduling service
+catches up with Locus. Other API errors are reported directly. The existing test-user helper removes
+the temporary users.
 
 The CALL cases in `journey.js` test local mute/unmute. They do not expect a host-style remote
 unmute in a CALL. The positive `meeting:self:unmutedByOthers` check is retained in the

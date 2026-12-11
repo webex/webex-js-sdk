@@ -358,6 +358,10 @@ The CALL journey checks participant-controlled mute/unmute. Host controls are te
 `test/integration/spec/mute-controls.js` using disposable scheduled meetings with moderated
 unmute explicitly disabled and enabled. Setup checks the scheduling response, SDK meeting
 mode, MEETING type, host/attendee roles, mute capability, and unresolved data-consent prompts.
+Role checks use `locusInfo.parsedLocus.self.roles`; `locusInfo.self` is the raw service DTO.
+Locus can omit `ATTENDEE`, so the fixture verifies a joined participant without moderator
+or cohost roles instead of requiring that optional role.
+When site policy sends the attendee to the lobby, the host admits them before media setup.
 The automated participants deliberately join the known mode with fake microphone permission;
 these tests do not establish how a consuming application's consent UI should behave.
 

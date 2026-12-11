@@ -5,11 +5,12 @@ import {skipInNode} from '@webex/test-helper-mocha';
 import sinon from 'sinon';
 import {v4 as uuid} from 'uuid';
 import {createCameraStream, createMicrophoneStream} from '@webex/plugin-meetings';
-import {DISPLAY_HINTS, EVENT_TRIGGERS, LOCUSINFO, SELF_ROLES} from '../../../dist/constants';
+import {DISPLAY_HINTS, EVENT_TRIGGERS, LOCUSINFO} from '../../../dist/constants';
 
 import testUtils from '../../utils/testUtils';
 import integrationTestUtils from '../../utils/integrationTestUtils';
 import webexTestUsers from '../../utils/webex-test-users';
+import {assertMuteMeetingRoles, deleteScheduledMuteMeeting} from '../../utils/mute-controls';
 
 require('dotenv').config();
 
@@ -63,9 +64,13 @@ skipInNode(describe)('plugin-meetings', () => {
               },
             });
           } catch (error) {
+            const details = JSON.stringify(error.body?.errors || error.message);
             throw new Error(
-              'Mute-control fixtures require meeting:schedules_read/write on the test OAuth client ' +
-                `and a licensed Meetings host (scheduling status ${error.statusCode || 'unknown'}).`
+              `Mute-control scheduling failed (status ${
+                error.statusCode || 'unknown'
+              }): ${details}. ` +
+                "Check meeting:schedules_read/write and the host site's support for the requested mode. " +
+                `Tracking ID: ${error.body?.trackingId || 'unavailable'}`
             );
           }
           scheduled = response.body;
@@ -88,6 +93,14 @@ skipInNode(describe)('plugin-meetings', () => {
           // The fake-device browser launcher supplies their microphone permission.
           await hostMeeting.join();
           await attendeeMeeting.join();
+          if (attendeeMeeting.isUserUnadmitted) {
+            await hostMeeting.admit([attendeeMeeting.members.selfId]);
+          }
+          await testUtils.waitForCondition(
+            () => attendeeMeeting.joinedWith?.state === 'JOINED',
+            10000,
+            'The attendee device was not admitted to the meeting'
+          );
 
           for (const meeting of [hostMeeting, attendeeMeeting]) {
             assert.equal(
@@ -102,22 +115,7 @@ skipInNode(describe)('plugin-meetings', () => {
               'This non-recording fixture must not require unresolved post-meeting data consent'
             );
           }
-          assert.include(
-            hostMeeting.locusInfo.self.roles,
-            SELF_ROLES.MODERATOR,
-            'The scheduling user must be the host'
-          );
-          assert.include(
-            attendeeMeeting.locusInfo.self.roles,
-            SELF_ROLES.ATTENDEE,
-            'The other user must be an attendee'
-          );
-          assert.notInclude(attendeeMeeting.locusInfo.self.roles, SELF_ROLES.COHOST);
-          assert.include(
-            hostMeeting.userDisplayHints,
-            'MUTE_OTHER',
-            'The host must have mute-other capability'
-          );
+          assertMuteMeetingRoles(hostMeeting, attendeeMeeting);
 
           const mediaResults = await testUtils.settlePromises(
             [
@@ -136,28 +134,32 @@ skipInNode(describe)('plugin-meetings', () => {
         });
 
         after('leave and delete the disposable meeting', async () => {
+          let scheduleDeleted = false;
           const results = await testUtils.settlePromises(
-            [attendeeMeeting, hostMeeting]
-              .filter(Boolean)
+            [attendeeMeeting]
+              .filter((meeting) => meeting?.joinedWith?.state === 'JOINED')
               .map((meeting) => Promise.resolve().then(() => meeting.leave()))
           );
+          if (scheduled?.id) {
+            results.push(
+              ...(await testUtils.settlePromises([
+                deleteScheduledMuteMeeting(host.webex, scheduled.id, hostMeeting).then(() => {
+                  scheduleDeleted = true;
+                }),
+              ]))
+            );
+          }
           results.push(
+            ...(await testUtils.settlePromises(
+              [hostMeeting]
+                .filter((meeting) => !scheduleDeleted && meeting?.joinedWith?.state === 'JOINED')
+                .map((meeting) => Promise.resolve().then(() => meeting.leave()))
+            )),
             ...(await testUtils.settlePromises(
               streams.map((stream) => Promise.resolve().then(() => stream.stop()))
             ))
           );
           streams = [];
-          if (scheduled?.id) {
-            results.push(
-              ...(await testUtils.settlePromises([
-                host.webex.request({
-                  method: 'DELETE',
-                  service: 'hydra',
-                  resource: `meetings/${encodeURIComponent(scheduled.id)}`,
-                }),
-              ]))
-            );
-          }
           const failed = results.find((result) => result.status === 'rejected');
           if (failed) throw failed.reason;
         });
