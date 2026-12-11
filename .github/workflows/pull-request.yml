@@ -3,61 +3,300 @@ run-name: ${{ github.actor }} is running Pull Request CI
 
 on:
   pull_request_target:
-    types: [opened, labeled, reopened]
-  # Called by remove-validated-on-synchronize.yml, which gates on the push being
-  # trusted. synchronize is absent above because its payload still carries the
-  # pre-push label, so trusting it here would run CI with secrets too early.
-  workflow_call:
+    # Every trigger runs the same jobs in this workflow, so the check names are
+    # identical however CI was reached. Reporting them from a called workflow
+    # instead would prefix them with the caller's job name, and required status
+    # checks are AND-ed, so no branch protection setting can accept both the
+    # prefixed and the unprefixed set.
+    #
+    # unlabeled is deliberately absent: the validate job removes the validated
+    # label itself, so reacting to that event would retrigger this workflow.
+    types: [opened, labeled, reopened, synchronize]
   workflow_dispatch:
 
 concurrency:
-  # Under workflow_call the github context belongs to the caller, so
-  # github.workflow here would read "Remove Validated Label On New Push" and put
-  # push-triggered runs in a different group from label-triggered ones. Both
-  # paths test the same PR, so they must share a group for cancel-in-progress to
-  # stop a superseded run. A fixed prefix is the only value both paths agree on.
-  group: pull-request-ci-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  rid: ${{ github.run_id }}-${{ github.run_number }}
-  SKIP_FLAKY_TESTS: ${{ secrets.SKIP_FLAKY_TESTS }}
-  WEBEX_APPID_ORGID: ${{ secrets.WEBEX_APPID_ORGID }}
-  WEBEX_APPID_SECRET: ${{ secrets.WEBEX_APPID_SECRET }}
-  WEBEX_CLIENT_ID: ${{ secrets.WEBEX_CLIENT_ID }}
-  WEBEX_CLIENT_SECRET: ${{ secrets.WEBEX_CLIENT_SECRET }}
-
 jobs:
+  # Decides whether the commit under test is approved to run with secrets, and
+  # records that approval against the commit rather than against the pull
+  # request. A label is shared mutable state: keeping it honest would require a
+  # removal to win a race against every other event on the pull request, and a
+  # run can be cancelled by the concurrency group above or fail its API call. A
+  # record keyed by the sha has no such race, because a push produces a new sha
+  # which by construction carries no approval. Every way this job can fail
+  # therefore leaves the new commit unapproved, which is the safe direction.
+  #
+  # This job checks out nothing and uses no test secrets, so the decision is
+  # settled before any pull request code executes.
   validate:
     name: Validate Pull Request
     runs-on: ubuntu-latest
 
+    # statuses: write reads and records the approval. pull-requests: write only
+    # clears a label that no longer speaks for the head. Every job below this
+    # one checks out untrusted fork code and gets contents: read and nothing
+    # more.
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+
+    env:
+      APPROVAL_CONTEXT: pr-validation/approved-head
+
     steps:
-      - name: Validate Labels
-        run: |
-          HEAD_REPO=${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPO=${{ github.event.pull_request.base.repo.full_name }}
-          FROM_BASE=0; [ "$HEAD_REPO" == "$BASE_REPO" ] && FROM_BASE=1
+      # Reduces the event to one decision so no later step re-derives it:
+      #   run        - the head is approved already, or needs no approval
+      #   mint       - a maintainer just approved this head; record it
+      #   check-team - a push onto a branch whose previous head was approved;
+      #                only the membership lookup below can say whether the
+      #                approval carries across the push
+      #   block      - nothing in this event approves the current head
+      - id: scope
+        name: Classify Pull Request
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const approvalContext = process.env.APPROVAL_CONTEXT;
+            const {owner, repo} = context.repo;
 
-          HAS_VALIDATED_LABEL=${{ contains(github.event.pull_request.labels.*.name, 'validated') }}
-          VALIDATED=0; [ "$HAS_VALIDATED_LABEL" == "true" ] && VALIDATED=1
+            // An unreadable status list is reported as no approval, so a
+            // transient API failure blocks instead of running.
+            const approved = async (sha) => {
+              if (!sha) {
+                return false;
+              }
 
-          echo from base $FROM_BASE
-          echo validated $VALIDATED
+              try {
+                const {data} = await github.rest.repos.getCombinedStatusForRef({owner, repo, ref: sha});
 
-          if [[ $FROM_BASE == 1 || $VALIDATED == 1 ]]
-          then
-            echo 'pull request is validated, running tests'
-            exit 0
-          else
-            echo 'pull request is not validated, exiting'
-            exit 1
-          fi
+                return data.statuses.some(
+                  ({context: name, state}) => name === approvalContext && state === 'success'
+                );
+              } catch (error) {
+                core.warning(`Could not read statuses for ${sha}: ${error.status} ${error.message}`);
+
+                return false;
+              }
+            };
+
+            // Decided in one expression so no early return can leave the output
+            // unset, which the steps below would read as neither decision.
+            const decision = await (async () => {
+              const pullRequest = context.payload.pull_request;
+
+              // workflow_dispatch carries no pull request, so there is no head
+              // to approve and nothing to gate on.
+              if (!pullRequest) {
+                core.info('No pull request in the payload; nothing to validate.');
+
+                return 'run';
+              }
+
+              // Pushing to a branch on the base repository already requires
+              // write access, so it needs no approval. head.repo is null once a
+              // fork is deleted, which is never the base repository.
+              if (pullRequest.head.repo?.full_name === pullRequest.base.repo.full_name) {
+                core.info('Pull request branch is on the base repository.');
+
+                return 'run';
+              }
+
+              // The only question that matters, and the only one a stale label
+              // cannot answer wrongly: has this exact commit been approved?
+              if (await approved(pullRequest.head.sha)) {
+                core.info(`${pullRequest.head.sha} is already approved for CI.`);
+
+                return 'run';
+              }
+
+              // Applying a label requires triage access, so the event itself is
+              // the trusted act. It approves the head named in this payload and
+              // nothing else, which is why the label is never read back later.
+              if (context.payload.action === 'labeled' && context.payload.label?.name === 'validated') {
+                core.info(`${context.payload.sender.login} approved ${pullRequest.head.sha} by label.`);
+
+                return 'mint';
+              }
+
+              // before is the head this push replaced. Requiring it to be
+              // approved lets a trusted push carry an approval forward but
+              // never create one from nothing, so a maintainer pushing a fixup
+              // to an unreviewed fork branch does not thereby approve it.
+              if (context.payload.action === 'synchronize' && (await approved(context.payload.before))) {
+                core.info('Push onto an approved fork branch; checking who pushed.');
+
+                return 'check-team';
+              }
+
+              core.info('Nothing in this event approves the current head.');
+
+              return 'block';
+            })();
+
+            core.setOutput('decision', decision);
+
+      # An approval carries across a push only when the GitHub actor behind it
+      # is an active @webex/web-sdk member. The PR author is deliberately not
+      # consulted: a non-member push is already caught here, so requiring the
+      # author too would add no protection and would force reapproval whenever
+      # a maintainer pushes to a contributor's branch. Commit metadata is
+      # spoofable, the actor is not. GITHUB_TOKEN cannot read team membership,
+      # hence ORG_READ_TOKEN.
+      - id: team
+        name: Check web-sdk Team Membership
+        if: steps.scope.outputs.decision == 'check-team'
+        # An inconclusive lookup must still reach the step below, which reports
+        # the block and clears the label. Failing soft leaves trusted unset, and
+        # unset is not 'true', so no approval is recorded either way.
+        continue-on-error: true
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.ORG_READ_TOKEN }}
+          script: |
+            const org = 'webex';
+            const team_slug = 'web-sdk';
+
+            // A membership 404 only means "not a member" if the token can read
+            // the team at all; without this, lost access would silently report
+            // every user as a non-member.
+            try {
+              await github.rest.teams.getByName({org, team_slug});
+            } catch (error) {
+              // Recorded so the step below reports a lookup that never ran
+              // rather than a confirmed non-member.
+              core.setOutput('membership', 'unreadable');
+
+              core.setFailed(
+                `Cannot read @${org}/${team_slug} (${error.status} ${error.message}); ` +
+                  'a membership 404 would be indistinguishable from missing access.'
+              );
+
+              return;
+            }
+
+            // 'active' for members, 'pending' for invited, 404 for everyone
+            // else including bots. Other failures stay 'unknown' so an outage is
+            // never mistaken for a confirmed non-member.
+            const membershipState = async (username) => {
+              try {
+                const {data} = await github.rest.teams.getMembershipForUserInOrg({
+                  org,
+                  team_slug,
+                  username,
+                });
+
+                return data.state;
+              } catch (error) {
+                if (error.status === 404) {
+                  return 'none';
+                }
+
+                core.warning(`Lookup for ${username} failed: ${error.status} ${error.message}`);
+
+                return 'unknown';
+              }
+            };
+
+            const actor = context.payload.sender.login;
+            const actorState = await membershipState(actor);
+
+            core.info(`Push by ${actor}; @${org}/${team_slug} membership: ${actorState}`);
+
+            // trusted is the verdict. membership is the evidence behind it, read
+            // below only to word the message when a push is turned away.
+            core.setOutput('trusted', actorState === 'active');
+            core.setOutput('membership', actorState);
+
+      # The only step that writes anything. It reads the decision and the
+      # membership verdict as in-memory values from the steps above, so there is
+      # no window between deciding and acting and no API read-back that could
+      # disagree.
+      - name: Apply Validation Decision
+        if: steps.scope.outputs.decision != 'run'
+        env:
+          DECISION: ${{ steps.scope.outputs.decision }}
+          TRUSTED: ${{ steps.team.outputs.trusted }}
+          MEMBERSHIP: ${{ steps.team.outputs.membership }}
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const decision = process.env.DECISION;
+
+            // Unset whenever the lookup above reached no verdict, so every
+            // uncertain case lands on the block below.
+            const trusted = process.env.TRUSTED === 'true';
+
+            const {owner, repo} = context.repo;
+            const pullRequest = context.payload.pull_request;
+
+            if (decision === 'mint' || (decision === 'check-team' && trusted)) {
+              // Recorded for the events that come after this one - a further
+              // label, a reopen, a re-run - which cannot see this payload and
+              // would otherwise have no evidence that the head was approved.
+              // An error here fails the job, leaving the commit unapproved.
+              await github.rest.repos.createCommitStatus({
+                owner,
+                repo,
+                sha: pullRequest.head.sha,
+                context: process.env.APPROVAL_CONTEXT,
+                state: 'success',
+                description: `Approved for CI by ${context.payload.sender.login}`,
+              });
+
+              core.info(`Recorded approval for ${pullRequest.head.sha}.`);
+
+              return;
+            }
+
+            // Housekeeping rather than enforcement, since the label is only the
+            // approval gesture and never the gate. It still has to happen:
+            // applying a label that is already present emits no event, so a
+            // stale label would leave the maintainer unable to reapprove.
+            if (pullRequest.labels.some(({name}) => name === 'validated')) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: pullRequest.number,
+                  name: 'validated',
+                });
+
+                core.info('Removed the validated label, which no longer speaks for the head.');
+              } catch (error) {
+                if (error.status !== 404) {
+                  core.warning(`Failed to remove the validated label: ${error.status} ${error.message}`);
+                }
+              }
+            }
+
+            // A lookup that reached no verdict blocks exactly like a non-member
+            // push, but must not be reported as one: the cause is above, in the
+            // membership step, and has nothing to do with who pushed.
+            const reason = () => {
+              if (decision !== 'check-team') {
+                return 'This commit is not approved for CI.';
+              }
+
+              const actor = context.payload.sender.login;
+              const confirmed = ['active', 'pending', 'none'].includes(process.env.MEMBERSHIP);
+
+              return confirmed
+                ? `Push by ${actor} is not from an active member of @webex/web-sdk.`
+                : `Could not confirm @webex/web-sdk membership for ${actor}; see the step above for the cause.`;
+            };
+
+            core.setFailed(`${reason()} Add the validated label to approve this commit.`);
 
   generate-package-matrix:
     name: Determine Changed Packages
     needs: validate
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     outputs:
       changed: ${{ steps.generate-package-matrix-changed.outputs.changed }}
@@ -110,13 +349,37 @@ jobs:
           echo "changed packages and dependents - ${{ steps.generate-package-matrix-recursive.outputs.recursive }}"
 
 
+  # Test - Browser through Test - Unit all gate the merge, and GitHub counts a
+  # skipped required check as satisfied. Under the default success() condition
+  # they skip whenever validate blocks the pull request, so the test requirement
+  # would be met with no test having run. Each one therefore starts whatever its
+  # prerequisites did, and the first step below fails it when a prerequisite did
+  # not succeed. That step runs before the checkout, so a blocked pull request
+  # still executes none of its own code. generate-package-matrix runs only after
+  # validate succeeds, so its result stands for the whole chain.
+  #
+  # Test - Integration is held to the same rule even though it gates nothing
+  # today: which checks branch protection requires is configured outside this
+  # repository and can change, and a rule that holds for every test job cannot
+  # fall out of step with it.
+  #
+  # !cancelled() rather than always(): the concurrency group above cancels a run
+  # the moment a newer event supersedes it, and that newer run reports these
+  # checks in its place.
   test-browser:
     name: Test - Browser
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -164,12 +427,20 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.changed }}' run test:browser
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-coverage:
     name: Test - Coverage
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -209,13 +480,21 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}' run test:coverage
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-integration:
     name: Test - Integration
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -255,12 +534,20 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.changed }}' run test:integration
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-style:
     name: Test - Style
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -299,12 +586,20 @@ jobs:
       - name: Test - Style
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}' run test:style
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-syntax:
     name: Test - Syntax
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -344,13 +639,21 @@ jobs:
         run: yarn workspaces foreach --verbose --exclude webex-js-sdk --include '${{ needs.generate-package-matrix.outputs.recursive }}'  run test:syntax
 
 
+  # Must report a result rather than skip; see the note above Test - Browser.
   test-unit:
     name: Test - Unit
     needs: generate-package-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    permissions:
+      contents: read
+
     steps:
+      - name: Require Successful Prerequisites
+        run: test "${{ needs.generate-package-matrix.result }}" = success
+
       - name: Checkout Project
         uses: actions/checkout@v6
         with:
@@ -393,6 +696,8 @@ jobs:
     name: Test - E2E
     needs: validate
     if: contains(github.event.pull_request.labels.*.name, 'test_e2e')
+    permissions:
+      contents: read
     uses: ./.github/workflows/e2e.yml
     with:
       ref: ${{ github.event.pull_request.head.sha }}

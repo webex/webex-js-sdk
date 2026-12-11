@@ -1362,20 +1362,40 @@ export class Registration implements IRegistration {
               }
 
               if (abort || event.data.keepAliveRetryCount >= RETRY_COUNT_THRESHOLD) {
-                this.failoverImmediately = this.isCCFlow;
-                this.setStatus(RegistrationStatus.INACTIVE);
-                this.clearKeepaliveTimer();
-                this.clearFailbackTimer();
-                this.lineEmitter(LINE_EVENTS.UNREGISTERED);
-                await uploadLogs();
+                /*
+                 * The terminal state change and its recovery run as one critical section under
+                 * the shared registration mutex. The mutex is non-reentrant, so nothing inside
+                 * may take it again.
+                 */
+                const applied = await this.mutex.runExclusive(async () => {
+                  /* The worker may have been replaced or cleared while waiting for the mutex */
+                  if (!isCurrentWorker()) {
+                    log.info(
+                      'Discarding terminal keepalive failure of a replaced worker',
+                      logContext
+                    );
 
-                if (!abort) {
-                  /* In case of non-final error, re-attempt registration */
-                  await this.mutex.runExclusive(async () => {
+                    return false;
+                  }
+
+                  this.failoverImmediately = this.isCCFlow;
+                  this.setStatus(RegistrationStatus.INACTIVE);
+                  this.clearKeepaliveTimer();
+                  this.clearFailbackTimer();
+                  this.lineEmitter(LINE_EVENTS.UNREGISTERED);
+
+                  if (!abort) {
+                    /* In case of non-final error, re-attempt registration */
                     await this.reconnectOnFailure(RECONNECT_ON_FAILURE_UTIL);
-                  });
-                } else if (error.statusCode === 404) {
-                  this.handle404KeepaliveFailure(KEEPALIVE_UTIL);
+                  } else if (error.statusCode === 404) {
+                    await this.handle404KeepaliveFailure(KEEPALIVE_UTIL);
+                  }
+
+                  return true;
+                });
+
+                if (applied) {
+                  await uploadLogs();
                 }
               } else {
                 this.lineEmitter(LINE_EVENTS.RECONNECTING);
