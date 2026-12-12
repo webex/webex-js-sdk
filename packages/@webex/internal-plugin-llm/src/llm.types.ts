@@ -13,6 +13,8 @@ type RegisterAndConnectTiming = {
   clientLLMWebSocketConnectTime?: number;
 };
 
+type LLMChannelOptions = {enableFailover?: boolean};
+
 /**
  * ILLMChannel — interface for a single LLM WebSocket connection.
  * Created via `webex.internal.llm.createChannel()`.
@@ -30,6 +32,9 @@ interface ILLMChannel {
 
   /** Returns true if a connection is currently in progress. */
   isConnecting: () => boolean;
+
+  /** Returns true if automatic retries for the current registration have stopped. */
+  isRegistrationRetryStopped: () => boolean;
 
   /** Get the underlying WebSocket. */
   getSocket: () => any;
@@ -77,7 +82,7 @@ interface ILLMChannel {
  */
 interface ILLMPlugin {
   /** Create a new LLM channel instance. */
-  createChannel: () => ILLMChannel;
+  createChannel: (options?: LLMChannelOptions) => ILLMChannel;
 
   /** Check if the datachannel token feature flag is enabled globally. */
   isDataChannelTokenEnabled: () => Promise<boolean>;
@@ -93,4 +98,10 @@ interface ILLMPlugin {
 }
 
 // eslint-disable-next-line import/prefer-default-export
-export type {ILLMChannel, ILLMPlugin, DataChannelTokenKey, RegisterAndConnectTiming};
+export type {
+  ILLMChannel,
+  ILLMPlugin,
+  LLMChannelOptions,
+  DataChannelTokenKey,
+  RegisterAndConnectTiming,
+};

@@ -23,6 +23,8 @@ import {
 } from './voicea.types';
 import {millisToMinutesAndSeconds} from './utils';
 
+type CaptionEnable = {languageCode?: string};
+
 /**
  * @description VoiceaChannel — handles voicea/transcription functionality for a single LLM connection.
  * Created via `webex.internal.voicea.createChannel(llmChannel)`. The caller owns the
@@ -33,10 +35,11 @@ import {millisToMinutesAndSeconds} from './utils';
 export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   private request: (options: {method: string; url: string; body?: object}) => Promise<any>;
   private llmChannel?: LLMChannel;
+  private llmBinding?: string;
+  private llmOnlineListener?: () => void;
 
   private seqNum: number;
   private areCaptionsEnabled: boolean;
-  private hasSubscribedToEvents = false;
   private captionServiceId?: string;
   private announceStatus: string;
   private captionStatus: string;
@@ -48,12 +51,8 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   private spokenLanguages: string[] = [];
   private currentCaptionLanguage?: string;
 
-  // Target channel for reconciler pattern - the channel voicea WANTS to be bound to
-  private targetLLMChannel?: LLMChannel;
-  // Single pending 'online' listener for deferred reconciliation
-  private _pendingOnlineListener?: () => void;
-  // Tracks whether caption restoration is pending (set on switch, cleared on restore)
-  private _pendingCaptionRestore = false;
+  private pendingCaptionRestore?: CaptionEnable;
+  private captionEnableRequest?: CaptionEnable;
 
   /**
    * Creates a VoiceaChannel, optionally bound to an LLMChannel.
@@ -66,7 +65,6 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
     request: (options: {method: string; url: string; body?: object}) => Promise<any>
   ) {
     super();
-    this.llmChannel = llmChannel;
     this.request = request;
 
     this.seqNum = 1;
@@ -79,10 +77,8 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
     this.currentCaptionLanguage = undefined;
     this.keepTranscriptionSubscribed = false;
 
-    // Subscribe to relay events from the LLM channel if provided
-    if (this.llmChannel) {
-      this.llmChannel.on('event:relay.event', this.eventProcessor);
-      this.hasSubscribedToEvents = true;
+    if (llmChannel) {
+      this.attachLLMChannel(llmChannel);
     }
   }
 
@@ -143,16 +139,9 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
     this.areCaptionsEnabled = false;
     this.keepTranscriptionSubscribed = false;
     this.captionServiceId = undefined;
-    this.targetLLMChannel = undefined;
-    this._pendingCaptionRestore = false;
-
-    // Remove any pending online listener
-    this.detachPendingOnline();
-
-    if (this.hasSubscribedToEvents) {
-      this.llmChannel?.off('event:relay.event', this.eventProcessor);
-      this.hasSubscribedToEvents = false;
-    }
+    this.pendingCaptionRestore = undefined;
+    this.captionEnableRequest = undefined;
+    this.detachLLMListeners();
 
     this.announceStatus = ANNOUNCE_STATUS.IDLE;
     this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
@@ -162,37 +151,52 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   }
 
   /**
-   * Attach a pending 'online' listener to a channel for deferred reconciliation.
-   * Detaches any existing listener first.
+   * Listen for captions and recovery on the channel currently used by Voicea.
    * @param {LLMChannel} channel - The channel to attach to
-   * @param {Function} callback - The callback to run when 'online' fires
    * @private
    * @returns {void}
    */
-  private attachPendingOnline(channel: LLMChannel, callback: () => void): void {
-    this.detachPendingOnline();
-    this._pendingOnlineListener = callback;
-    channel.once('online', this._pendingOnlineListener);
+  private attachLLMChannel(channel: LLMChannel): void {
+    const onOnline = () => {
+      if (this.llmOnlineListener !== onOnline) return;
+
+      this.restoreAfterReconnect(channel).catch(() => {
+        // Caption recovery is best effort.
+      });
+    };
+
+    this.llmChannel = channel;
+    this.llmBinding = channel.getBinding();
+    this.llmOnlineListener = onOnline;
+    channel.on('event:relay.event', this.eventProcessor);
+    channel.on('online', onOnline);
   }
 
   /**
-   * Detach any pending 'online' listener.
+   * Detach the listeners for the previous Voicea connection.
    * @private
    * @returns {void}
    */
-  private detachPendingOnline(): void {
-    if (this._pendingOnlineListener && this.llmChannel) {
-      this.llmChannel.off('online', this._pendingOnlineListener);
+  private detachLLMListeners(): void {
+    if (this.llmOnlineListener && this.llmChannel) {
+      this.llmChannel.off('event:relay.event', this.eventProcessor);
+      this.llmChannel.off('online', this.llmOnlineListener);
     }
-    this._pendingOnlineListener = undefined;
+    this.llmOnlineListener = undefined;
+    this.llmBinding = undefined;
   }
 
   /**
-   * Reset announcement state for a new connection.
+   * Reset caption state for a new binding while preserving caption intent.
    * @private
    * @returns {void}
    */
-  private resetAnnounceState(): void {
+  private resetCaptionBinding(): void {
+    this.pendingCaptionRestore =
+      this.captionEnableRequest ??
+      this.pendingCaptionRestore ??
+      (this.keepTranscriptionSubscribed ? {languageCode: this.currentSpokenLanguage} : undefined);
+    this.captionEnableRequest = undefined;
     this.announceStatus = ANNOUNCE_STATUS.IDLE;
     this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
     this.captionServiceId = undefined;
@@ -200,63 +204,55 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   }
 
   /**
-   * Reconcile voicea binding and caption state to match the desired target.
-   * This is idempotent - always re-reads targetLLMChannel and current state.
-   * A deferred 'online' callback that fires late self-corrects automatically.
+   * Restore captions on a switched channel once its socket is ready.
    * @private
    * @returns {Promise<void>}
    */
-  private reconcile(): Promise<void> {
-    const target = this.targetLLMChannel;
-    if (!target) return Promise.resolve();
+  private async restorePendingCaptions(): Promise<void> {
+    if (!this.pendingCaptionRestore || !this.isLLMConnected()) return;
 
-    // 1. Rebind relay-event subscription if actual != desired
-    if (this.llmChannel !== target) {
-      if (this.hasSubscribedToEvents && this.llmChannel) {
-        this.llmChannel.off('event:relay.event', this.eventProcessor);
-      }
-      this.detachPendingOnline();
-      this.llmChannel = target;
-      this.llmChannel.on('event:relay.event', this.eventProcessor);
-      this.hasSubscribedToEvents = true;
-      this.resetAnnounceState();
-      // Mark caption restoration as pending if captions were subscribed
-      this._pendingCaptionRestore = this.keepTranscriptionSubscribed;
+    await this.turnOnCaptions(this.pendingCaptionRestore.languageCode);
+  }
+
+  /**
+   * Reapply existing caption intent after the bound LLM socket authorizes.
+   * @param {LLMChannel} channel - The channel whose socket came online
+   * @returns {Promise<void>}
+   */
+  private async restoreAfterReconnect(channel: LLMChannel): Promise<void> {
+    const binding = channel.getBinding();
+
+    if (this.llmBinding !== binding) {
+      this.llmBinding = binding;
+      this.resetCaptionBinding();
     }
 
-    // 2. Restore captions if pending
-    if (!this._pendingCaptionRestore) return Promise.resolve();
-
-    if (this.isLLMConnected()) {
-      // Channel is connected, restore captions immediately
-      this._pendingCaptionRestore = false;
-
-      return this.turnOnCaptions(this.currentSpokenLanguage)
-        .then(() => undefined)
-        .catch(() => {
-          // Best-effort restoration
-        });
+    if (this.pendingCaptionRestore) {
+      await this.restorePendingCaptions();
+    } else if (
+      this.keepTranscriptionSubscribed &&
+      this.captionStatus !== TURN_ON_CAPTION_STATUS.SENDING
+    ) {
+      await this.updateSubchannelSubscriptions({subscribe: ['transcription']});
     }
-    // Channel not yet connected - defer until 'online' then re-reconcile.
-    // If target changes meanwhile, reconcile() self-corrects.
-    this.attachPendingOnline(target, () => {
-      this.reconcile();
-    });
-
-    return Promise.resolve();
   }
 
   /**
    * Switch to a different LLM channel while preserving caption state.
    * Used when transitioning between main meeting and practice session.
-   * This is a thin intent-setter - actual binding happens in reconcile().
    * @param {LLMChannel} newLLMChannel - The new LLM channel to switch to
    * @returns {Promise<void>}
    */
   public switchLLMChannel(newLLMChannel: LLMChannel): Promise<void> {
-    this.targetLLMChannel = newLLMChannel;
+    if (this.llmChannel !== newLLMChannel || !this.llmOnlineListener) {
+      this.detachLLMListeners();
+      this.attachLLMChannel(newLLMChannel);
+      this.resetCaptionBinding();
+    }
 
-    return this.reconcile();
+    return this.restorePendingCaptions().catch(() => {
+      // Caption recovery is best effort.
+    });
   }
 
   /**
@@ -554,7 +550,13 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   private requestTurnOnCaptions = (languageCode?: string): undefined | Promise<void> => {
     this.captionStatus = TURN_ON_CAPTION_STATUS.SENDING;
 
-    const locusUrl = this.requireLLMChannel().getLocusUrl();
+    const channel = this.requireLLMChannel();
+    const locusUrl = channel.getLocusUrl();
+    const binding = channel.getBinding();
+    const request = {languageCode};
+    this.captionEnableRequest = request;
+    const isCurrentBinding = () =>
+      this.captionEnableRequest === request && channel.getBinding() === binding;
 
     const body = {
       transcribe: {caption: true},
@@ -567,16 +569,29 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
       body,
     })
       .then(() => {
-        this.emit(EVENT_TRIGGERS.CAPTIONS_TURNED_ON);
+        if (!isCurrentBinding()) return;
+        if (!channel.isConnected()) {
+          this.pendingCaptionRestore = request;
+          this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
 
+          return;
+        }
+
+        this.emit(EVENT_TRIGGERS.CAPTIONS_TURNED_ON);
+        if (!isCurrentBinding()) return;
+
+        this.pendingCaptionRestore = undefined;
         this.areCaptionsEnabled = true;
         this.captionStatus = TURN_ON_CAPTION_STATUS.ENABLED;
         this.announce();
         this.updateSubchannelSubscriptionsAndSyncCaptionState({subscribe: ['transcription']}, true);
       })
       .catch((error) => {
-        this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
+        if (isCurrentBinding()) this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
         throw new Error('turn on captions fail', {cause: error});
+      })
+      .finally(() => {
+        if (this.captionEnableRequest === request) this.captionEnableRequest = undefined;
       });
   };
 
@@ -744,10 +759,18 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
     if (!this.isLLMConnected()) return;
 
     const llm = this.requireLLMChannel();
-    const isDataChannelTokenEnabled = await llm.isDataChannelTokenEnabled();
-    if (!isDataChannelTokenEnabled) return;
-
     const socket = llm.getSocket();
+    const listener = this.llmOnlineListener;
+    const isDataChannelTokenEnabled = await llm.isDataChannelTokenEnabled();
+    if (
+      !isDataChannelTokenEnabled ||
+      this.llmOnlineListener !== listener ||
+      !llm.isConnected() ||
+      llm.getSocket() !== socket
+    ) {
+      return;
+    }
+
     const datachannelUrl = llm.getDatachannelUrl();
 
     socket.send({

@@ -6536,28 +6536,6 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Restores LLM subchannel subscriptions after reconnect when captions are active.
-   * @returns {void}
-   */
-  private restoreLLMSubscriptionsIfNeeded(): void {
-    try {
-      const keepTranscriptionSubscribed = this.voiceaChannel?.getKeepTranscriptionSubscribed();
-
-      if (!keepTranscriptionSubscribed) {
-        return;
-      }
-
-      this.voiceaChannel?.updateSubchannelSubscriptions({subscribe: ['transcription']});
-    } catch (error) {
-      const msg = error?.message || String(error);
-
-      LoggerProxy.logger.warn(
-        `Meeting:index#restoreLLMSubscriptionsIfNeeded --> failed to restore subscriptions after LLM online: ${msg}`
-      );
-    }
-  }
-
-  /**
    * This is a callback for the LLM event that is triggered when it comes online
    * This method in turn will trigger an event to the developers that the LLM is connected
    * @private
@@ -6565,7 +6543,6 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {null}
    */
   private handleLLMOnline = (): void => {
-    this.restoreLLMSubscriptionsIfNeeded();
     this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
     Trigger.trigger(
@@ -7060,17 +7037,18 @@ export default class Meeting extends StatelessWebexPlugin {
         url === this.llmChannel.getLocusUrl() &&
         dataChannelUrl === this.llmChannel.getDatachannelUrl();
 
-      // If already connected to same URLs, skip reconnect
-      if (this.llmChannel.isConnected() && isSameUrls && isJoined) {
+      // Repeated updates must not reopen registration after a terminal response.
+      if (
+        isSameUrls &&
+        isJoined &&
+        (this.llmChannel.isConnected() ||
+          this.llmChannel.isConnecting() ||
+          this.llmChannel.isRegistrationRetryStopped())
+      ) {
         return undefined;
       }
 
-      // If currently connecting to same URLs, wait for that to complete
-      if (this.llmChannel.isConnecting() && isSameUrls && isJoined) {
-        return undefined;
-      }
-
-      // URLs changed or not joined, disconnect existing channel
+      // Replace a channel that no longer serves the joined meeting.
       await this.cleanupLLMConneciton({preserveVoiceaChannel: true});
     }
 
@@ -7085,15 +7063,16 @@ export default class Meeting extends StatelessWebexPlugin {
 
     // Create a new LLM channel for this meeting
     // @ts-ignore - Fix type
-    this.llmChannel = this.webex.internal.llm.createChannel();
+    this.llmChannel = this.webex.internal.llm.createChannel({enableFailover: true});
     this.e2ee?.llmChannelChanged();
 
     // Get token from pending (saved from join response) or channel
     const datachannelToken = this._pendingDatachannelToken ?? this.llmChannel.getDatachannelToken();
 
-    // Set up refresh handler before registration so interceptor-triggered token
-    // refresh during register POST can resolve a valid handler.
-    this.llmChannel.setRefreshHandler(() => this.refreshDataChannelToken());
+    // The main channel may recover while the webinar practice channel is active.
+    this.llmChannel.setRefreshHandler(() =>
+      this.refreshDataChannelTokenForSession(DataChannelTokenType.Default)
+    );
 
     // If we have a pending token, store it on the channel
     if (this._pendingDatachannelToken) {
@@ -11408,14 +11387,20 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {Promise}
    */
   public async refreshDataChannelToken() {
-    const isPracticeSession = this.webinar.isJoinPracticeSessionDataChannel();
-    const dataChannelTokenType = this.getDataChannelTokenType();
+    return this.refreshDataChannelTokenForSession(this.getDataChannelTokenType());
+  }
 
+  /**
+   * Fetch a Data Channel token for a specific channel.
+   * @param {DataChannelTokenType} dataChannelTokenType - The channel requesting the token.
+   * @returns {Promise} The refreshed channel token.
+   */
+  private async refreshDataChannelTokenForSession(dataChannelTokenType: DataChannelTokenType) {
     try {
       const res = await this.meetingRequest.fetchDatachannelToken({
         locusUrl: this.locusUrl,
         requestingParticipantId: this.members.selfId,
-        isPracticeSession,
+        isPracticeSession: dataChannelTokenType === DataChannelTokenType.PracticeSession,
       });
 
       return {

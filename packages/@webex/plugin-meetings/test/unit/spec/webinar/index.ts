@@ -739,7 +739,7 @@ describe('plugin-meetings', () => {
         it('connects when eligible', async () => {
           const result = await webinar.updatePSDataChannel();
 
-          assert.calledOnce(webex.internal.llm.createChannel);
+          assert.calledOnceWithExactly(webex.internal.llm.createChannel);
           assert.calledWith(mockPSChannel.registerAndConnect, 'locus-url', 'dc-url', 'ps-token');
           assert.equal(result, 'REGISTER_AND_CONNECT_RESULT');
         });

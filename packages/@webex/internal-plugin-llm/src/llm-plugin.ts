@@ -2,6 +2,7 @@
 import {WebexPlugin} from '@webex/webex-core';
 import LLMChannel, {config} from './llm';
 import {DATA_CHANNEL_WITH_JWT_TOKEN} from './constants';
+import type {LLMChannelOptions} from './llm.types';
 
 /**
  * LLMPlugin — registered as `webex.internal.llm`.
@@ -49,11 +50,12 @@ export class LLMPlugin extends (WebexPlugin as any) {
    * // When done
    * await llm.disconnect();
    *
+   * @param {LLMChannelOptions} [options] - Internal channel options.
    * @returns {LLMChannel} A new LLM channel instance
    */
-  public createChannel(): LLMChannel {
+  public createChannel(options?: LLMChannelOptions): LLMChannel {
     // @ts-ignore — WebexPlugin children require {parent: this.webex}
-    const channel = new LLMChannel({parent: this.webex});
+    const channel = new LLMChannel({parent: this.webex}, options);
 
     this.channels.add(channel);
     channel.on('disconnected', () => this.channels.delete(channel));

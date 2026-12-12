@@ -294,6 +294,7 @@ describe('plugin-meetings', () => {
       disconnect: sinon.stub().resolves(),
       isConnected: sinon.stub().returns(false),
       isConnecting: sinon.stub().returns(false),
+      isRegistrationRetryStopped: sinon.stub().returns(false),
       getLocusUrl: sinon.stub().returns(undefined),
       getDatachannelUrl: sinon.stub().returns(undefined),
       getDatachannelToken: sinon.stub().returns(undefined),
@@ -380,6 +381,7 @@ describe('plugin-meetings', () => {
       disconnect: sinon.stub().resolves(),
       isConnected: sinon.stub().returns(false),
       isConnecting: sinon.stub().returns(false),
+      isRegistrationRetryStopped: sinon.stub().returns(false),
       getLocusUrl: sinon.stub().returns(undefined),
       getDatachannelUrl: sinon.stub().returns(undefined),
       getDatachannelToken: sinon.stub().returns(undefined),
@@ -3653,17 +3655,6 @@ describe('plugin-meetings', () => {
       });
 
       describe('#handleLLMOnline', () => {
-        let mockVoiceaChannel;
-
-        beforeEach(() => {
-          webex.internal.llm.off = sinon.stub();
-          mockVoiceaChannel = {
-            getKeepTranscriptionSubscribed: sinon.stub().returns(false),
-            updateSubchannelSubscriptions: sinon.stub(),
-          };
-          meeting.voiceaChannel = mockVoiceaChannel;
-        });
-
         it('emits transcription connected events', () => {
           meeting.handleLLMOnline();
           assert.calledWith(
@@ -3675,24 +3666,6 @@ describe('plugin-meetings', () => {
             },
             EVENT_TRIGGERS.MEETING_TRANSCRIPTION_CONNECTED
           );
-        });
-
-        it('restores transcription subscription when caption intent is enabled', () => {
-          mockVoiceaChannel.getKeepTranscriptionSubscribed.returns(true);
-
-          meeting.handleLLMOnline();
-
-          assert.calledOnceWithExactly(mockVoiceaChannel.updateSubchannelSubscriptions, {
-            subscribe: ['transcription'],
-          });
-        });
-
-        it('does not restore transcription subscription when caption intent is disabled', () => {
-          mockVoiceaChannel.getKeepTranscriptionSubscribed.returns(false);
-
-          meeting.handleLLMOnline();
-
-          assert.notCalled(mockVoiceaChannel.updateSubchannelSubscriptions);
         });
 
         it('calls syncAllHashTreeDatasets on locusInfo', () => {
@@ -16034,7 +16007,7 @@ describe('plugin-meetings', () => {
 
           const result = await meeting.updateLLMConnection();
 
-          assert.calledOnce(webex.internal.llm.createChannel);
+          assert.calledOnceWithExactly(webex.internal.llm.createChannel, {enableFailover: true});
           assert.calledWithExactly(
             mockChannel.registerAndConnect,
             'a url',
@@ -16086,6 +16059,31 @@ describe('plugin-meetings', () => {
           assert.isTrue(mockChannel.setRefreshHandler.calledBefore(mockChannel.registerAndConnect));
         });
 
+        it('refreshes the main channel token even when webinar practice is active', async () => {
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.locusInfo = {
+            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            url: 'a url',
+            info: {datachannelUrl: 'a datachannel url'},
+          };
+          meeting.webinar.isJoinPracticeSessionDataChannel.returns(true);
+          const fetchToken = sinon.stub(meeting.meetingRequest, 'fetchDatachannelToken').resolves({
+            body: {datachannelToken: 'main-token'},
+          });
+
+          await meeting.updateLLMConnection();
+          const [refresh] = mockChannel.setRefreshHandler.firstCall.args;
+
+          assert.deepEqual(await refresh(), {
+            body: {datachannelToken: 'main-token', dataChannelTokenType: 'llm-default-session'},
+          });
+          assert.calledOnceWithExactly(fetchToken, {
+            locusUrl: meeting.locusUrl,
+            requestingParticipantId: meeting.members.selfId,
+            isPracticeSession: false,
+          });
+        });
+
         it('skips reconnect when already connected to same URLs', async () => {
           meeting.joinedWith = {state: 'JOINED'};
           meeting.locusInfo = {
@@ -16107,6 +16105,29 @@ describe('plugin-meetings', () => {
 
           assert.notCalled(webex.internal.llm.createChannel);
           assert.equal(result, undefined);
+        });
+
+        it('keeps a stopped channel on a same-URL update after Mercury has stopped connecting', async () => {
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.locusInfo = {
+            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            url: 'a url',
+            info: {datachannelUrl: 'a datachannel url'},
+          };
+          const stoppedChannel = createMockLLMChannel({
+            getLocusUrl: sinon.stub().returns('a url'),
+            getDatachannelUrl: sinon.stub().returns('a datachannel url'),
+            isRegistrationRetryStopped: sinon.stub().returns(true),
+          });
+          meeting.llmChannel = stoppedChannel;
+
+          const result = await meeting.updateLLMConnection();
+
+          assert.isUndefined(result);
+          assert.strictEqual(meeting.llmChannel, stoppedChannel);
+          assert.notCalled(stoppedChannel.disconnect);
+          assert.notCalled(stoppedChannel.registerAndConnect);
+          assert.notCalled(webex.internal.llm.createChannel);
         });
 
         it('disconnects and reconnects when locus URL changes', async () => {
