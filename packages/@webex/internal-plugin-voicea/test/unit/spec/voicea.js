@@ -1060,14 +1060,67 @@ describe('plugin-voicea', () => {
         ]);
       });
 
-      it('re-subscribes without re-announcing or enabling captions again on the same binding', async () => {
-        notifyOnline();
-        await flushPromises();
+      [
+        {scenario: 'the same registration', registration: 'assignment-a'},
+        {scenario: 'a different registration', registration: 'assignment-b'},
+      ].forEach(({scenario, registration}) => {
+        it(`renews transcription on ${scenario} with the same binding`, async () => {
+          const originalSocket = mockLLMChannel.socket;
+          originalSocket.url = 'wss://llm.example.com/registrations/assignment-a';
+          replacementSocket.url = `wss://llm.example.com/registrations/${registration}`;
+          originalSocket.send.resetHistory();
+          const receiveRelayEvent =
+            mockLLMChannel.on.withArgs('event:relay.event').lastCall.args[1];
+          receiveRelayEvent({
+            sequenceNumber: 1,
+            headers: {from: 'caption-service'},
+            data: {relayType: 'voicea.annc', voiceaPayload: {}},
+          });
+          const captionsTurnedOn = sinon.spy();
+          const caption = sinon.spy();
+          voiceaChannel.on(EVENT_TRIGGERS.CAPTIONS_TURNED_ON, captionsTurnedOn);
+          voiceaChannel.on(EVENT_TRIGGERS.NEW_CAPTION, caption);
 
-        assert.notCalled(requestStub);
-        assert.calledOnce(replacementSocket.send);
-        assert.include(replacementSocket.send.firstCall.args[0], {
-          type: 'subchannelSubscriptionRequest',
+          notifyOnline();
+          await flushPromises();
+
+          // Capture the current behavior while the re-announcement policy is under review.
+          assert.notCalled(requestStub);
+          assert.notCalled(captionsTurnedOn);
+          assert.equal(voiceaChannel.getCaptionStatus(), 'enabled');
+          assert.equal(voiceaChannel.getAnnounceStatus(), 'joined');
+          assert.notCalled(originalSocket.send);
+          assert.calledOnceWithExactly(
+            replacementSocket.send,
+            sinon.match({
+              type: 'subchannelSubscriptionRequest',
+              data: {
+                datachannelUri: 'datachannelUrl',
+                subscribe: ['transcription'],
+                unsubscribe: [],
+              },
+            })
+          );
+
+          // This fixture supplies the transcript. INT verifies whether the service publishes it.
+          const transcripts = [{text: 'Caption after reconnect'}];
+          receiveRelayEvent({
+            sequenceNumber: 2,
+            headers: {},
+            data: {
+              relayType: 'voicea.transcription',
+              voiceaPayload: {
+                type: 'transcript_final_result',
+                transcript_id: 'recovery-caption',
+                transcripts,
+              },
+            },
+          });
+          assert.calledOnceWithExactly(caption, {
+            isFinal: true,
+            transcriptId: 'recovery-caption',
+            transcripts,
+          });
         });
       });
 

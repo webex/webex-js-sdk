@@ -119,13 +119,19 @@ describe('LLM recovery with inherited Mercury', () => {
 
   it('recovers an ordinary disconnect on the current assignment with one POST', async () => {
     const originalSocket = await connectLLM();
+    const online = sinon.spy(() => channel.getSocket());
+
+    channel.on('online', online);
 
     await closeAndRetry();
 
     assert.calledOnce(request);
     assert.calledTwice(socketOpen);
+    assert.calledOnce(online);
+    assert.strictEqual(online.firstCall.returnValue, channel.getSocket());
     assert.notStrictEqual(channel.getSocket(), originalSocket);
     assert.isTrue(channel.isConnected());
+    assert.equal(channel.getBinding(), originalBinding);
     assertSocketAssignment(llmSocketUrl);
   });
 
@@ -282,21 +288,31 @@ describe('LLM recovery with inherited Mercury', () => {
     });
   });
 
-  [llmSocketUrl, nextSocketUrl].forEach((selectedUrl) => {
-    it(`requests a fresh ${
-      selectedUrl === llmSocketUrl ? 'same' : 'different'
-    } assignment after three failed setups`, async () => {
+  [
+    {url: llmSocketUrl, binding: originalBinding},
+    {url: nextSocketUrl, binding: originalBinding},
+    {url: llmSocketUrl, binding: updatedBinding},
+    {url: nextSocketUrl, binding: updatedBinding},
+  ].forEach(({url: selectedUrl, binding: selectedBinding}) => {
+    const registration = selectedUrl === llmSocketUrl ? 'same' : 'different';
+    const binding = selectedBinding === originalBinding ? 'unchanged' : 'changed';
+
+    it(`authorizes the ${registration} registration with ${binding} binding after three failed setups`, async () => {
       await connectLLM();
-      const online = sinon.spy(() => channel.getBinding());
+      const online = sinon.spy(() => ({
+        binding: channel.getBinding(),
+        socket: channel.getSocket(),
+      }));
       const authorization = deferredResponse();
 
       channel.on('online', online);
       channel.setDatachannelToken('current-test-token');
       pendingAuthorization = authorization;
       rejectSocketOpens(1, 3);
-      request.onSecondCall().resolves(assignmentResponse(selectedUrl));
+      request.onSecondCall().resolves(assignmentResponse(selectedUrl, selectedBinding));
 
       await closeAndRetry();
+      const replacement = socketOpen.lastCall.thisValue;
 
       assert.calledTwice(request);
       assert.include(request.secondCall.args[0], {
@@ -310,14 +326,16 @@ describe('LLM recovery with inherited Mercury', () => {
       assert.callCount(socketOpen, 5);
       assertSocketAssignment(selectedUrl);
       assert.equal(channel.getBinding(), originalBinding);
+      assert.isFalse(channel.isConnected());
       assert.notCalled(online);
 
       authorization.resolve();
       await clock.tickAsync(0);
 
       assert.calledOnce(online);
-      assert.equal(online.firstCall.returnValue, updatedBinding);
-      assert.equal(channel.getBinding(), updatedBinding);
+      assert.equal(online.firstCall.returnValue.binding, selectedBinding);
+      assert.strictEqual(online.firstCall.returnValue.socket, replacement);
+      assert.equal(channel.getBinding(), selectedBinding);
       assert.isTrue(channel.isConnected());
 
       await closeAndRetry();
