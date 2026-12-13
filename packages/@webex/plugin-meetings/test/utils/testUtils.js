@@ -195,6 +195,32 @@ const withTimeout = async (promise, timeout = max, description = 'Operation time
   }
 };
 
+// A roster event can arrive before the local mute request has completed.
+// Poll a synchronous state predicate with a deadline and remove its timer on every exit.
+const waitForCondition = async (predicate, timeout = max, description = 'Condition timed out') => {
+  let timer;
+  const pending = new Promise((resolve, reject) => {
+    const check = () => {
+      try {
+        if (predicate() === true) {
+          resolve();
+
+          return;
+        }
+        timer = setTimeout(check, 50);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    check();
+  });
+  try {
+    await withTimeout(pending, timeout, description);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const delayedPromise = (promise) => {
   let timer;
 
@@ -269,6 +295,7 @@ export default {
   checkParticipantUpdatedStatus,
   delayedPromise,
   withTimeout,
+  waitForCondition,
   waitUntil,
   delayedTest,
   flushPromises,
