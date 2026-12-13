@@ -548,8 +548,8 @@ skipInNode(describe)('plugin-meetings', () => {
         localStreams.alice.camera = newCameraStream;
       });
 
-      // CALLs exercise self mute/unmute. Host mute controls and unmutedByOthers
-      // belong to the mode-specific MEETING scenarios in mute-controls.js.
+      // This CALL exercises the participant's own microphone controls.
+      // Direct host unmute requires a MEETING in moderated unmute mode.
       it('bob mutes his own microphone', async () => {
         assert.equal(bob.meeting.type, 'CALL', 'This journey must exercise a CALL');
         const membersUpdate = testUtils.waitForEvents([
@@ -585,8 +585,11 @@ skipInNode(describe)('plugin-meetings', () => {
 
         await membersUpdate;
 
-        await testUtils.waitForCondition(() => !bob.meeting.audio.isMuted(),
-          10000, 'Bob mute state did not settle after self-unmute');
+        await testUtils.waitForCondition(
+          () => !bob.meeting.audio.isMuted(),
+          10000,
+          'Bob mute state did not settle after self-unmute'
+        );
 
         assert.isFalse(localStreams.bob.microphone.userMuted);
         assert.isFalse(localStreams.bob.microphone.muted);
