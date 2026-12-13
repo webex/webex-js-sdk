@@ -426,6 +426,22 @@ describe('parseAgentConfigs', () => {
     );
   });
 
+  describe('manageChannelAvailability', () => {
+    it.each([
+      [true, true],
+      [false, false],
+      [undefined, false],
+      ['true', false],
+    ])('maps agent profile value %p to %p', (value, expected) => {
+      const profile = parseAgentConfigs({
+        ...baseProfileData,
+        agentProfileData: {...baseAgentProfile, manageChannelAvailability: value as boolean},
+      });
+
+      expect(profile.manageChannelAvailability).toBe(expected);
+    });
+  });
+
   describe('dial plan', () => {
     it('builds dialPlanEntity from every active plan when dial planning is enabled', () => {
       const profile = parseAgentConfigs({

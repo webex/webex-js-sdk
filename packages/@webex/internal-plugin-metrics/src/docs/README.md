@@ -204,7 +204,7 @@ immediately uses `await webex.internal.metrics.flushNetworkTelemetry()`.
 
 | ID        | WHAT                                                                                                                                | WHY                                                                                                                                                  | Source evidence                         | Test or example evidence                     | Assumptions or gaps | Confidence |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------- | ------------------- | ---------- |
-| `MOD-001` | Importing the package registers `metrics` and `newMetrics`, and logout stops network telemetry first                                 | Every SDK consumer relies on these mounts existing, and the final telemetry window must be submitted while credentials are still valid               | `src/index.ts`                          | `test/unit/spec/network-telemetry.ts`        | The logout hook wiring itself has no case; `stopNetworkTelemetry` is tested directly | Weak |
+| `MOD-001` | Importing the package registers `metrics` and `newMetrics`, and the metrics logout hook stops network telemetry and closes its delivery queues                                 | Every SDK consumer relies on these mounts existing, and the final telemetry window gets a bounded send opportunity while credentials are still valid               | `src/index.ts`, `src/metrics.js` | `test/unit/spec/metrics.js`, Webex Core `test/unit/spec/services-v2/fixture-lifecycle.js` | Offline fixtures exercise a real SDK logout | Present |
 | `MOD-002` | `newMetrics` client, feature, behavioral, operational, business and pre-login submissions before the SDK emits ready are logged and resolve without submitting; `submitMQE` and `submitInternalEvent` have no readiness guard and delegate immediately | Before readiness the device and configuration needed to build events are not available                                                               | `src/new-metrics.ts`                    | `test/unit/spec/new-metrics.ts`              | none                | Present    |
 | `MOD-003` | Behavioral, operational and business backends are created lazily, and only after readiness                                          | Their constructors read the device and logger from the SDK instance, which are not usable earlier                                                    | `src/new-metrics.ts`                    | `test/unit/spec/new-metrics.ts`              | none                | Present    |
 | `MOD-004` | Tagged events report ready only once a device identifier can be parsed from the device URL                                          | Tagged events are keyed by device identifier downstream; submitting with an empty one would be unattributable                                        | `src/generic-metrics.ts`                | `test/unit/spec/behavioral/behavioral-metrics.ts` | none           | Present    |
@@ -648,13 +648,16 @@ does for every client metric built in `src/metrics.js`:
 ## Host integration and theming
 
 - Mount or entry contract: importing `src/index.ts` registers `metrics` with the shared config and an
-  `onBeforeLogout` hook that stops network telemetry, and registers `newMetrics` with the same config.
+  `onBeforeLogout` hook that stops network telemetry and closes the session queues. It also
+  registers `newMetrics` with the same config.
 - Required providers, peers, or host versions: a `WebexCore` instance from `@webex/webex-core`; a
   registered device for tagged events; host configuration under the `metrics` namespace; and, for
   Call Analyzer origin, meetings configuration supplying client types.
 - Theme and design-token contract: not applicable — the package renders nothing.
 - Accessibility and lifecycle obligations: the host must import the package before constructing the
-  SDK instance; logout awaits the final telemetry submission.
+  SDK instance. Logout gives the final telemetry submission up to `batcherMaxWait` milliseconds,
+  then cancels queued sends and retries. The client accepts fresh pre-login events once logout
+  completes and creates fresh authenticated queues when a new access token is set.
 
 <!-- Include if: the module has a non-obvious design trade-off consumers or maintainers must preserve. [condition-id: module.has_design_tradeoff] -->
 
@@ -671,7 +674,7 @@ does for every client metric built in `src/metrics.js`:
 
 | Requirement or invariant | Test level | Positive evidence                                    | Negative or boundary evidence                        | Gap                                                                              |
 | ------------------------ | ---------- | ---------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `MOD-001`                | Unit       | `test/unit/spec/network-telemetry.ts`                | none found                                           | The `onBeforeLogout` registration is not exercised                               |
+| `MOD-001` | Unit and subprocess | `test/unit/spec/metrics.js`, Webex Core `test/unit/spec/services-v2/fixture-lifecycle.js` | The logout deadline is tested with a stalled final submission | Live broker logout is covered by the Webex Core integration tier |
 | `MOD-002`                | Unit       | `test/unit/spec/new-metrics.ts`                      | `test/unit/spec/new-metrics.ts`                      | none                                                                             |
 | `MOD-003`                | Unit       | `test/unit/spec/new-metrics.ts`                      | none found                                           | none                                                                             |
 | `MOD-004`                | Unit       | `test/unit/spec/behavioral/behavioral-metrics.ts`    | `test/unit/spec/behavioral/behavioral-metrics.ts`    | none                                                                             |

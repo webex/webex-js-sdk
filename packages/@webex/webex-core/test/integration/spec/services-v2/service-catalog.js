@@ -12,7 +12,6 @@ import WebexCore, {
   ServicesV2,
   ServiceInterceptor,
   ServerErrorInterceptor,
-  Services,
 } from '@webex/webex-core';
 import testUsers from '@webex/test-helper-test-users';
 import {
@@ -60,17 +59,7 @@ describe('webex-core', () => {
       );
     });
 
-    afterEach(() => {
-      registerInternalPlugin('services', Services, {
-        interceptors: {
-          ServiceInterceptor: ServiceInterceptor.create,
-          ServerErrorInterceptor: ServerErrorInterceptor.create,
-        },
-        replace: true,
-      });
-      services = webex.internal.services;
-      catalog = services._getCatalog();
-    });
+    afterEach('log out fixture clients', () => webex?.logout({noRedirect: true}));
 
     describe('#status()', () => {
       it('updates ready when services ready', () => {
@@ -446,12 +435,11 @@ describe('webex-core', () => {
           return Promise.resolve();
         }));
 
-      it('returns a resolved promise once ready', () => {
+      it('returns a resolved promise once ready', () =>
         catalog
           .waitForCatalog('postauth', 1)
           .then(() => assert(true, 'promise resolved'))
-          .finally(() => catalog.updateServiceGroups('postauth', formattedHM.services));
-      });
+          .finally(() => catalog.updateServiceGroups('postauth', formattedHM.services)));
     });
 
     describe('#updateServiceGroups()', () => {

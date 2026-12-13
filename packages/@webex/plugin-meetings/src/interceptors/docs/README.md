@@ -56,7 +56,7 @@ Repo architecture: [package architecture](../../../docs/architecture.md) · Regi
 | `module.enforces_domain_rules` | Applicable | Status, path, header, and retry-count rules in `src/interceptors/locusRetry.ts`, `src/interceptors/locusRouteToken.ts`, and `src/interceptors/dataChannelAuthToken.ts` | Business rules and invariants |
 | `module.is_concurrent_async` | Applicable | Every hook returns a promise; both retry paths wait on timers (`src/interceptors/locusRetry.ts`, `src/interceptors/dataChannelAuthToken.ts`) | Concurrency and reactive flow |
 | `module.owns_persistence` | N/A | Nothing is stored beyond process memory in `src/interceptors/locusRouteToken.ts` | Data, schema, and migration discipline |
-| `module.stateful_transitions` | N/A | The retry flag and counters in `src/interceptors/locusRetry.ts` are covered under Concurrency and reactive flow | State machine |
+| `module.stateful_transitions` | N/A | The request retry marker in `src/interceptors/locusRetry.ts` and counters in `src/interceptors/dataChannelAuthToken.ts` are covered under Concurrency and reactive flow | State machine |
 | `module.exposes_wire_protocol` | Applicable | The route-token and data-channel auth headers and the Locus URL pattern in `src/interceptors/locusRouteToken.ts` and `src/interceptors/constant.ts` | Protocol and wire format |
 | `module.ui_multi_screen` | N/A | No UI | UI flow |
 | `module.large_data_model` | N/A | No data model in `src/interceptors/index.ts` | Data model |
@@ -76,7 +76,7 @@ conflict; commit and PR history are excluded. Missing evidence stays a gap.
 | -------- | ------------------- |
 | `src/index.ts` | `registerPlugin('meetings', Meetings, {config, interceptors: {LocusRetryStatusInterceptor, LocusRouteTokenInterceptor, DataChannelAuthTokenInterceptor}})`, each value being the class's static `create` |
 | `src/interceptors/index.ts` | Named exports of the three interceptor classes, nothing else |
-| `src/interceptors/locusRetry.ts` | `LocusRetryStatusInterceptor.onResponseError` and `handleRetryRequestLocusServiceError`; the module-level `WeakMap` retry flag keyed by interceptor instance; the code comment that retrying `/hashtree` or `/sync` during a sync storm makes things worse and the sync timers recover them |
+| `src/interceptors/locusRetry.ts` | `LocusRetryStatusInterceptor.onResponseError` and `handleRetryRequestLocusServiceError`; the request-options `hasRetriedLocusRequest` marker; the code comment that retrying `/hashtree` or `/sync` during a sync storm makes things worse and the sync timers recover them |
 | `src/interceptors/locusRouteToken.ts` | `LocusRouteTokenInterceptor` with `LOCUS_ID_REGEX`, the `X-Cisco-Part-Route-Token` header, and the module-level `ROUTE_TOKEN` map |
 | `src/interceptors/dataChannelAuthToken.ts` | `DataChannelAuthTokenInterceptor` with the URL-routed `refreshDataChannelToken`, `onRequest`, `onResponseError`, `refreshTokenAndRetryWithDelay`, and the module-level `retryCountMap` |
 | `src/interceptors/constant.ts`, `src/interceptors/utils.ts` | `DATA_CHANNEL_AUTH_HEADER`, `MAX_RETRY = 1`, `RETRY_INTERVAL = 2000`, `RETRY_KEY = '_dcRetryKey'`; `isJwtTokenExpired` with a 30-second `EXPIRY_BUFFER` using `jose.decodeJwt` |
@@ -84,8 +84,8 @@ conflict; commit and PR history are excluded. Missing evidence stays a gap.
 | Sibling package webex-core, file src/webex-core.js | Each configured interceptor factory is called with the Webex instance as `this` (`Reflect.apply(interceptor, this, [])`), so each Webex instance gets one instance of each interceptor in its request pipeline |
 | Sibling package http-core, file src/lib/interceptor.js | `Interceptor` copies constructor attributes onto the instance and supplies pass-through defaults for every hook |
 | Observation, no stated WHY | `isJwtTokenExpired` returns `false` for a token without `exp` and `true` for a token `jose.decodeJwt` cannot decode (`src/interceptors/utils.ts`, `test/unit/spec/interceptors/utils.ts`) |
-| Observation, no stated WHY | `LocusRetryStatusInterceptor` reads `retry-after` from the request options headers, not from the error response, and uses the value as milliseconds (`src/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/locusRetry.ts`) |
-| Observation, no stated WHY | The Locus retry re-sends only `method`, `uri`, and `body`; other request options such as headers and `qs` are dropped (`src/interceptors/locusRetry.ts`) |
+| `src/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/locusRetry.ts` | Response `retry-after` is converted with `Number()`; finite positive seconds are multiplied by 1000, otherwise the delay is 2000 ms |
+| Observation, no stated WHY | The Locus retry re-sends `method`, `uri`, and `body`, adding `hasRetriedLocusRequest: true`; other request options such as headers and `qs` are dropped (`src/interceptors/locusRetry.ts`) |
 
 ## Purpose and boundary
 
@@ -131,7 +131,7 @@ src/interceptors/
 
 | Contract ID | Type | Surface | Purpose | Compatibility / deprecation | Schema / detail link | Root index |
 |---|---|---|---|---|---|---|
-| `locus-interceptors` | request interceptor | `LocusRetryStatusInterceptor.create()`, `onResponseError()`, and `handleRetryRequestLocusServiceError()` | Retry one eligible Locus 429/503 response while excluding hash-tree/sync recovery routes. | Preserve the instance-local one-retry `WeakMap` guard and the delay selection (request `retry-after` or 2000 ms). | `src/interceptors/locusRetry.ts` | [package architecture](../../../docs/architecture.md) |
+| `locus-interceptors` | request interceptor | `LocusRetryStatusInterceptor.create()`, `onResponseError()`, and `handleRetryRequestLocusServiceError()` | Retry one eligible Locus 429/503 response while excluding hash-tree/sync recovery routes. | Preserve independent per-request retry budgets using `hasRetriedLocusRequest`; use finite positive response `retry-after` seconds converted to milliseconds, otherwise 2000 ms. | `src/interceptors/locusRetry.ts` | [package architecture](../../../docs/architecture.md) |
 | `locus-interceptors` | request/response interceptor | `LocusRouteTokenInterceptor.create()`, `getLocusIdByRequestUrl()`, `getLocusIdByResponseBody()`, `getHeader()`, `onResponse()`, `onRequest()`, `updateToken()`, and `getToken()` | Capture route tokens by Locus id and attach only the token matching the outgoing request. | Never leak a token across Locus ids; preserve response/header parsing. | `src/interceptors/locusRouteToken.ts` | [package architecture](../../../docs/architecture.md) |
 | `locus-interceptors` | auth interceptor | `DataChannelAuthTokenInterceptor.create()`, `onRequest()`, `onResponseError()`, and `refreshTokenAndRetryWithDelay()` | Attach a usable data-channel token and perform the bounded refresh/retry path after auth failure. | Preserve `MAX_RETRY = 1`, `RETRY_INTERVAL = 2000`, and per-options retry bookkeeping. | `src/interceptors/dataChannelAuthToken.ts` | [package architecture](../../../docs/architecture.md) |
 | `locus-interceptors` | exported utility | `isJwtTokenExpired()` | Treat a token as expired when its JWT expiry is within the 30-second safety buffer. | Preserve malformed-token handling and the exact buffer used before request dispatch. | `src/interceptors/utils.ts` | [package architecture](../../../docs/architecture.md) |
@@ -166,8 +166,8 @@ collection, request URLs/headers, timers, and retry constants.
 |---|---|---|---|---|---|---|
 | `INTERCEPTORS-R-001` | retry eligible Locus failures using status-based rules: a response error with status 429 or 503 on a URI containing `locus` is retried once by `LocusRetryStatusInterceptor`. | The retry JSDoc handles Locus service-unavailable errors, which are temporary, so one delayed retry can succeed without caller involvement. | `src/interceptors/locusRetry.ts`, `src/interceptors/index.ts` | `test/unit/spec/interceptors/locusRetry.ts` | none | PRESENT |
 | `INTERCEPTORS-R-002` | capture and attach route tokens keyed by Locus id. | A route or auth token attached to the wrong request can leak authority across meetings or retry indefinitely. | `src/interceptors/locusRouteToken.ts`, `src/interceptors/index.ts` | `test/unit/spec/interceptors/locusRouteToken.ts` | no case attaches a stored token to a request for another Locus id | PRESENT |
-| `INTERCEPTORS-R-003` | Failures outside the eligible retry branches reject with the original reason. For an eligible Locus 429/503 after this interceptor instance has already retried once, `LocusRetryStatusInterceptor.onResponseError()` clears its retry flag and rejects with the original HTTP reason. Locus retries are bounded per interceptor; token-refresh retries are tracked through request options. | Rejecting the original reason preserves the terminal HTTP status and response details for callers. | `src/interceptors/locusRetry.ts`, `src/interceptors/dataChannelAuthToken.ts` | `test/unit/spec/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/dataChannelAuthToken.ts` | none | PRESENT |
-| `INTERCEPTORS-R-004` | Locus retry handles one eligible 429/503 retry per interceptor instance using the `WeakMap` flag and the existing delay selection (default 2000 ms); Locus `/hashtree` and `/sync` 429/5xx responses are excluded. | Global request middleware must not amplify synchronization storms, retry terminal failures, or loop indefinitely. | `src/interceptors/locusRetry.ts` | `test/unit/spec/interceptors/locusRetry.ts` | none | PRESENT |
+| `INTERCEPTORS-R-003` | Failures outside the eligible retry branches reject with the original reason. An eligible Locus 429/503 carrying a truthy `hasRetriedLocusRequest` option rejects with the original HTTP reason without another retry. Retry budgets are independent across original requests; token-refresh retries are also tracked through request options. | Rejecting the original reason preserves the terminal HTTP status and response details for callers. | `src/interceptors/locusRetry.ts`, `src/interceptors/dataChannelAuthToken.ts` | `test/unit/spec/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/dataChannelAuthToken.ts` | none | PRESENT |
+| `INTERCEPTORS-R-004` | Locus retry allows one eligible 429/503 retry per original request, adding `hasRetriedLocusRequest: true` to the replay options. It converts finite positive response `retry-after` seconds to milliseconds and otherwise uses 2000 ms; HTTP-date values use the fallback. Locus `/hashtree` and `/sync` 429/5xx responses are excluded. | Global request middleware must not amplify synchronization storms, retry terminal failures, or loop indefinitely. | `src/interceptors/locusRetry.ts` | `test/unit/spec/interceptors/locusRetry.ts` | none | PRESENT |
 | `INTERCEPTORS-R-005` | Route tokens are extracted from supported Locus responses, keyed by Locus id, and attached only to matching requests. | Loose routing could omit a required token or leak it to an unrelated request. | `src/interceptors/locusRouteToken.ts` | `test/unit/spec/interceptors/locusRouteToken.ts` | none | PRESENT |
 | `INTERCEPTORS-R-006` | Data-channel JWTs are treated as expired when `exp` is within the 30-second (`30 * 1000`) buffer, refreshed when needed, and retried once after 2000 ms on eligible 401/403 responses. | Refreshing before expiry avoids a request racing token expiration without creating an authentication retry storm. | `src/interceptors/dataChannelAuthToken.ts`, `src/interceptors/utils.ts`, `src/interceptors/constant.ts` | `test/unit/spec/interceptors/dataChannelAuthToken.ts`, `test/unit/spec/interceptors/utils.ts` | none | PRESENT |
 | `INTERCEPTORS-R-007` | Both data-channel hooks act only when the request carries a `Data-Channel-Auth-Token` header (any case) and `webex.internal.llm.isDataChannelTokenEnabled()` resolves true; otherwise `onRequest` returns the options unchanged and `onResponseError` rejects with the original reason. | The interceptor sees every request of the Webex instance and must leave requests without a data-channel token, or with the feature off, untouched. | `src/interceptors/dataChannelAuthToken.ts` | `test/unit/spec/interceptors/dataChannelAuthToken.ts` | none | PRESENT |
@@ -183,8 +183,8 @@ refreshes expiring channel credentials; none is a controller for the others.
 Each class extends the `@webex/http-core` `Interceptor` and overrides only the hooks it needs:
 `LocusRetryStatusInterceptor` overrides `onResponseError`; `LocusRouteTokenInterceptor` overrides
 `onRequest` and `onResponse`; `DataChannelAuthTokenInterceptor` overrides `onRequest` and
-`onResponseError`. State lives in module-level maps shared by every instance in the process: the
-Locus retry flag (`WeakMap` keyed by interceptor instance), the route tokens (`ROUTE_TOKEN` keyed by
+`onResponseError`. Locus retry state travels in the request-options marker
+`hasRetriedLocusRequest`. Module-level maps hold the route tokens (`ROUTE_TOKEN` keyed by
 Locus id), and the data-channel retry counts (`retryCountMap` keyed by the `_dcRetryKey` stamped on
 the request options). `DataChannelAuthTokenInterceptor.create` injects the two functions that reach
 the LLM plugin and the meetings collection, so the class itself depends only on its constructor
@@ -321,7 +321,7 @@ URL-routed refresh function, `Constants` is `constant.ts`, and `Utils` is `utils
 
 | Use case | Actor or caller | Primary steps and outcome | Failure or boundary behavior | Evidence |
 | -------- | --------------- | ------------------------- | ---------------------------- | -------- |
-| `UC-1` | Any module sending a Locus request | Retry one eligible Locus 429/503 response after the selected delay (request `retry-after`, else 2000 ms) while leaving hash-tree/sync failures to their owning recovery paths. | The next eligible failure on the same Webex instance rejects without retry and clears the flag | `src/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/locusRetry.ts` |
+| `UC-1` | Any module sending a Locus request | Retry one eligible Locus 429/503 response after finite positive response `retry-after` seconds converted to milliseconds, otherwise 2000 ms, while leaving hash-tree/sync failures to their owning recovery paths. | An eligible failure on the marked replay rejects without another retry; unrelated original requests retain their own retry allowance | `src/interceptors/locusRetry.ts`, `test/unit/spec/interceptors/locusRetry.ts` |
 | `UC-2` | Any module sending Locus requests | Capture a route token from a Locus response and attach it only to a later request whose URL resolves to the same Locus id. | A response without the header keeps the stored token; a `null` value deletes it | `src/interceptors/locusRouteToken.ts`, `test/unit/spec/interceptors/locusRouteToken.ts` |
 | `UC-3` | LLM channel or Meeting sending a data-channel request | Attach an unexpired data-channel token to an outgoing request, using the 30-second JWT expiry buffer. | A failed refresh is logged and the request is sent with the old token | `src/interceptors/dataChannelAuthToken.ts`, `test/unit/spec/interceptors/dataChannelAuthToken.ts` |
 | `UC-4` | Same, after a 401 or 403 | On the handled auth failure, wait 2000 ms, refresh, retry once, and clear the retry key after success or refresh failure. | A second 401/403 on the retry rejects; the caller sees `DataChannel token refresh failed: …` | `src/interceptors/dataChannelAuthToken.ts`, `test/unit/spec/interceptors/dataChannelAuthToken.ts` |
@@ -330,7 +330,7 @@ URL-routed refresh function, `Constants` is `constant.ts`, and `Utils` is `utils
 
 | Boundary | Transport and ordering | Compatibility | Timeout, retry, and recovery |
 | -------- | ---------------------- | ------------- | ---------------------------- |
-| Locus (`UC-1`, `UC-2`) | HTTPS through the webex-core pipeline; the retry is a new `webex.request` after the delay | Route tokens use `X-Cisco-Part-Route-Token`; Locus ids follow `/locus/api/v1/loci/<uuid>` | One retry per eligible failure, alternating per interceptor instance; `/hashtree` and `/sync` recover through their own sync timers |
+| Locus (`UC-1`, `UC-2`) | HTTPS through the webex-core pipeline; the retry is a new `webex.request` after the delay | Route tokens use `X-Cisco-Part-Route-Token`; Locus ids follow `/locus/api/v1/loci/<uuid>` | One retry per original eligible request, tracked on the replay options; `/hashtree` and `/sync` recover through their own sync timers |
 | Data channel (`UC-3`, `UC-4`) | HTTPS through the pipeline; the refresh runs before the request or 2000 ms after a 401/403 | `Data-Channel-Auth-Token` header carries the JWT | One refresh-and-retry per request options object (`MAX_RETRY = 1`) |
 | LLM plugin and meetings collection (refresh) | In-process calls that issue their own refresh request | Refresh result must carry `body.datachannelToken` | Errors propagate into the hook as described under Caller-visible failure modes |
 
@@ -348,15 +348,14 @@ URL-routed refresh function, `Constants` is `constant.ts`, and `Utils` is `utils
 
 ## Concurrency and reactive flow
 
-- `LocusRetryStatusInterceptor` permits one retry per interceptor instance using its `WeakMap` flag and never retries Locus `/hashtree` or `/sync` 429/5xx failures. Data-channel retries are keyed on the request options, wait 2000 ms, and stop after `MAX_RETRY = 1`; the key is removed after success or refresh failure.
+- `LocusRetryStatusInterceptor` permits one retry per original request using the replay's `hasRetriedLocusRequest` option and never retries Locus `/hashtree` or `/sync` 429/5xx failures. Data-channel retries are keyed on the request options, wait 2000 ms, and stop after `MAX_RETRY = 1`; the key is removed after success or refresh failure.
 - Execution model: one JavaScript event loop; every hook returns a promise, and both retry paths wait
   on a `setTimeout`.
-- Ordering guarantees: none across requests. The Locus flag is shared by all requests of the
-  interceptor instance, not tracked per request: after a retry the flag stays set until the next
-  eligible failure, which rejects without retry and clears it, so concurrent eligible failures do not
-  each get a retry.
+- Ordering guarantees: none across requests. Concurrent Locus requests have independent retry
+  allowances, and success or failure in one request chain does not consume another's allowance.
+  The caller's promise settles with its replay's result or rejection.
 - Idempotency and retry: the Locus retry re-sends `method`, `uri`, and `body` regardless of HTTP
-  method; the data-channel retry re-sends the full options with the new token.
+  method, adding `hasRetriedLocusRequest: true`; the data-channel retry re-sends the full options with the new token.
 - Shared-state protection: none. `ROUTE_TOKEN` and `retryCountMap` are module-level, so every Webex
   instance in the process shares them.
 
@@ -373,7 +372,8 @@ URL-routed refresh function, `Constants` is `constant.ts`, and `Utils` is `utils
 | Locus id in `/locus/api/v1/loci/<36-character hex-and-dash id>` | — | Locus URLs | `LOCUS_ID_REGEX` | Taken from `body.locus.url` before the request URI |
 | `Data-Channel-Auth-Token` request header | Unversioned | LLM channel or Meeting | `DataChannelAuthTokenInterceptor` | Read case-insensitively; replaced under the exact name `Data-Channel-Auth-Token` |
 | Request option `_dcRetryKey` | — | `DataChannelAuthTokenInterceptor` | The same interceptor | Stamped on the options object as `<timestamp>-<random>`; never sent as a header |
-| `retry-after` request header | — | The caller's request options | `LocusRetryStatusInterceptor` | Used as milliseconds; absent means 2000 |
+| Request option `hasRetriedLocusRequest` | — | `LocusRetryStatusInterceptor` | The same interceptor on replay | Set to `true` on the replay; a truthy value prevents another eligible retry; not added to HTTP headers or body |
+| `retry-after` response header | — | Locus | `LocusRetryStatusInterceptor` | Converted with `Number()`; finite positive values are seconds and multiplied by 1000; missing, zero, negative, nonfinite, malformed, or HTTP-date values use 2000 ms |
 
 ## Caller-visible failure modes
 
@@ -389,8 +389,8 @@ URL-routed refresh function, `Constants` is `constant.ts`, and `Utils` is `utils
 
 - An interceptor runs across host requests. Loose URL matching or header reuse can leak meeting tokens to an unrelated service.
 - Verify both typed constants/enums and raw wire values before changing a logical condition in this legacy package.
-- The Locus retry matches any URI containing `locus`, host names included, and its delay comes from the
-  request options, not from a server `Retry-After` response header.
+- The Locus retry matches any URI containing `locus`, host names included. Its delay comes from the
+  response `retry-after` header; HTTP-date parsing and maximum-delay handling are not implemented.
 - The Locus retry drops request headers and query options; the route-token interceptor re-adds its
   header on the new request, but other headers are not re-sent.
 - `@webex/http-core` is imported by all three interceptors but is not listed in `package.json`; it
@@ -423,7 +423,7 @@ module actually owns.
 | `INTERCEPTORS-R-001` | `test/unit/spec/interceptors/locusRetry.ts` | retry, route-token, and data-channel interceptor families are now covered independently, one suite each; no case covers a URI containing `locus` only in its host name |
 | `INTERCEPTORS-R-002` | `test/unit/spec/interceptors/locusRouteToken.ts` | add cross-Locus request/response cases proving tokens cannot be attached to the wrong id |
 | `INTERCEPTORS-R-003` | `test/unit/spec/interceptors/dataChannelAuthToken.ts`, `test/unit/spec/interceptors/locusRetry.ts` | assert one delayed retry and retry-key removal on both terminal paths; the exhausted Locus retry rejecting with the original reason is covered |
-| `INTERCEPTORS-R-004` | `test/unit/spec/interceptors/locusRetry.ts` | terminal status and retry exhaustion are now verified; the alternating flag after a successful retry is not |
+| `INTERCEPTORS-R-004` | `test/unit/spec/interceptors/locusRetry.ts` | none: response-header delays and fallback, independent concurrent retry budgets, a new request after retry success, marker propagation through the HTTP pipeline, and retry exhaustion are covered |
 | `INTERCEPTORS-R-005` | `test/unit/spec/interceptors/locusRouteToken.ts` | verify unrelated URL never receives token |
 | `INTERCEPTORS-R-006` | `test/unit/spec/interceptors/dataChannelAuthToken.ts`, `test/unit/spec/interceptors/utils.ts` | malformed/near-expiry tokens and retry exhaustion are now verified, and the 2000 ms delay is driven with fake timers; no case asserts the retry key is removed after exhaustion |
 | `INTERCEPTORS-R-007` | `test/unit/spec/interceptors/dataChannelAuthToken.ts` | none |
