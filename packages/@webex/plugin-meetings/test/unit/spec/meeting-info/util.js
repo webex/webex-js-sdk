@@ -2,6 +2,8 @@ import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import MeetingInfoUtil from '@webex/plugin-meetings/src/meeting-info/util';
 
+// Conversation URL detection is covered in conversation-url.js, which tests both
+// meeting-info helpers against the v1 and v2 service catalogs.
 describe('plugin-meetings', () => {
   describe('meeting-info#util', () => {
     describe('#generateOptions()', () => {

@@ -32,6 +32,7 @@ export default class Socket extends EventEmitter {
   constructor() {
     super();
     this._domain = 'unknown-domain';
+    this._closing = false;
     this.onmessage = this.onmessage.bind(this);
     this.onclose = this.onclose.bind(this);
     // Increase max listeners to avoid memory leak warning in tests
@@ -98,6 +99,18 @@ export default class Socket extends EventEmitter {
   }
 
   /**
+   * Stop heartbeat work as soon as shutdown starts, including late pong callbacks.
+   * @private
+   * @returns {void}
+   */
+  _stopHeartbeat() {
+    this._closing = true;
+    clearTimeout(this.pongTimer);
+    clearTimeout(this.pingTimer);
+    this._cleanupPing?.();
+  }
+
+  /**
    * Closes the socket
    * @param {Object} options
    * @param {string} options.reason
@@ -122,6 +135,7 @@ export default class Socket extends EventEmitter {
         socket.readyState === SOCKET_READY_STATE.CLOSED
       ) {
         this.logger.info(`socket,${this._domain}: already closed`);
+        this._stopHeartbeat();
         resolve();
 
         return;
@@ -156,15 +170,21 @@ export default class Socket extends EventEmitter {
             )
           );
         } catch (error) {
+          reject(error);
           this.logger.warn(`socket,${this._domain}: force-close failed`, error);
         }
       }, this.forceCloseDelay);
 
+      const originalOnclose = socket.onclose;
       socket.onclose = (event) => {
-        this.logger.info(`socket,${this._domain}: close event fired`, event.code, event.reason);
         clearTimeout(closeTimer);
-        this.onclose(event);
-        resolve(event);
+        try {
+          this.logger.info(`socket,${this._domain}: close event fired`, event.code, event.reason);
+          this.onclose(event);
+          resolve(event);
+        } catch (error) {
+          reject(error);
+        }
       };
 
       // If socket is still connecting, manually trigger close handler with desired code
@@ -175,8 +195,7 @@ export default class Socket extends EventEmitter {
         );
         clearTimeout(closeTimer);
         const closeEvent = {code: options.code, reason: options.reason};
-        this.onclose(closeEvent);
-        resolve(closeEvent);
+        socket.onclose(closeEvent);
         try {
           socket.close(options.code, options.reason);
         } catch (error) {
@@ -186,7 +205,16 @@ export default class Socket extends EventEmitter {
           );
         }
       } else {
-        socket.close(options.code, options.reason);
+        try {
+          socket.close(options.code, options.reason);
+          // A native close can reject while the transport is still open. Preserve
+          // its heartbeat until shutdown has actually been accepted.
+          this._stopHeartbeat();
+        } catch (error) {
+          clearTimeout(closeTimer);
+          socket.onclose = originalOnclose;
+          reject(error);
+        }
       }
     });
   }
@@ -297,16 +325,15 @@ export default class Socket extends EventEmitter {
    */
   onclose(event) {
     this.logger.info(`socket,${this._domain}: closed`, event.code, event.reason);
-    clearTimeout(this.pongTimer);
-    clearTimeout(this.pingTimer);
-    this._cleanupPing?.();
+    this._stopHeartbeat();
 
     event = this._fixCloseCode(event);
-    this.emit('close', event);
-
-    // Remove all listeners to (a) avoid reacting to late pongs and (b) ensure
-    // we don't have a retain cycle.
-    this.removeAllListeners();
+    try {
+      this.emit('close', event);
+    } finally {
+      // Clean up even when a consumer's close listener throws.
+      this.removeAllListeners();
+    }
   }
 
   /**
@@ -417,7 +444,7 @@ export default class Socket extends EventEmitter {
             event.data.data?.eventType === 'mercury.registration_status')
         ) {
           this.removeListener('message', waitForBufferState);
-          this._ping().then(resolve, reject);
+          this._ping(undefined, {failOnSendError: true}).then(resolve, reject);
         }
       };
 
@@ -481,14 +508,18 @@ export default class Socket extends EventEmitter {
 
   /**
    * Sends a ping up the socket and confirms we get it back
-   * @param {[type]} id
+   * @param {string} [id] The ping identifier.
+   * @param {object} [options] The ping options.
+   * @param {boolean} [options.failOnSendError] Propagate a send failure to authorization.
    * @private
-   * @returns {[type]}
+   * @returns {Promise<void>}
    */
-  _ping(id) {
+  _ping(id, {failOnSendError = false} = {}) {
     clearTimeout(this.pingTimer);
     this._cleanupPing?.();
-    if (this.readyState !== SOCKET_READY_STATE.OPEN) {
+    const socket = sockets.get(this);
+
+    if (this._closing || !socket || socket.readyState !== SOCKET_READY_STATE.OPEN) {
       return Promise.resolve();
     }
 
@@ -541,12 +572,10 @@ export default class Socket extends EventEmitter {
     const scheduleNextPingAndCancelPongTimer = () => {
       cleanup();
       try {
-        this.pingTimer = safeSetTimeout(() => {
-          this._ping().catch((error) => {
-            this.logger.warn(`socket,${this._domain}: failed to send ping`, error);
-            onPongNotReceived();
-          });
-        }, this.pingInterval);
+        if (this._closing || socket.readyState !== SOCKET_READY_STATE.OPEN) {
+          return;
+        }
+        this.pingTimer = safeSetTimeout(() => this._ping(), this.pingInterval);
       } catch (error) {
         // This try/catch block was added as a debugging step; to the best of my
         // knowledge, the above can never throw.
@@ -589,10 +618,18 @@ export default class Socket extends EventEmitter {
       id,
       type: 'ping',
     }).catch((error) => {
-      cleanup();
-      if (error.message === 'INVALID_STATE_ERROR') return undefined;
+      if (error.message === 'INVALID_STATE_ERROR') {
+        cleanup();
 
-      throw error;
+        return;
+      }
+      if (failOnSendError) {
+        cleanup();
+        throw error;
+      }
+
+      // On an established connection the pong deadline handles heartbeat failure.
+      this.logger.warn(`socket,${this._domain}: failed to send ping`, error);
     });
   }
 }

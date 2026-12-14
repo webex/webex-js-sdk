@@ -30,6 +30,10 @@ Related context: [repository architecture](../../docs/architecture.md) ·
 [documentation index](../../docs/index.md) · [agent instructions](../../AGENTS.md) ·
 [specification registry](../../docs/specs/README.md)
 
+Call `Batcher.close()` when its owner is being disposed. It closes that instance, cancels
+the scheduled flush, and resolves discarded submissions with `undefined`. An HTTP request already
+started can settle under its normal timeout.
+
 ## Metadata
 
 | Field             | Value                                                                 |
