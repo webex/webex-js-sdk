@@ -7,6 +7,8 @@
 import {MediaType} from '@webex/internal-media-core';
 
 import LoggerProxy from '../common/logs/logger-proxy';
+import BEHAVIORAL_METRICS from '../metrics/constants';
+import Metrics from '../metrics';
 import type {E2eeKey, SframeParams} from './types';
 
 const SFRAME_MEDIA_TYPES = [
@@ -18,6 +20,7 @@ const SFRAME_MEDIA_TYPES = [
 
 type SFrameMediaType = (typeof SFRAME_MEDIA_TYPES)[number];
 type KeyIdSetsByMediaType = Record<SFrameMediaType, Set<bigint>>;
+type KeyIdSetName = 'pending_unknown_key_ids' | 'observed_key_id_bases' | 'decryption_key_ids';
 
 /** The subset of the MultistreamRoapMediaConnection SFrame API used by this controller. */
 interface SFrameMediaConnection {
@@ -53,7 +56,7 @@ const SFRAME_CONTEXT_IDS = new Map<SFrameMediaType, number>([
   [MediaType.AudioSlides, 3],
 ]);
 
-export const MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE = 4096;
+export const MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE = 1024;
 
 /**
  * Creates an empty key ID set for each supported media type.
@@ -200,7 +203,9 @@ export default class MediaKeyController {
     if (this.epochBits === undefined) {
       const pendingUnknownKeyIds = this.pendingUnknownKeyIds[mediaType];
 
-      if (!MediaKeyController.addKeyId(pendingUnknownKeyIds, numericKeyId)) {
+      if (
+        !MediaKeyController.addKeyId(pendingUnknownKeyIds, numericKeyId, 'pending_unknown_key_ids')
+      ) {
         pendingUnknownKeyIds.clear();
         LoggerProxy.logger.warn(
           'e2ee: MediaKeyController --> too many pending unknown SFrame key IDs'
@@ -236,7 +241,7 @@ export default class MediaKeyController {
     const baseKeyId = numericKeyId & ~epochMask;
     const observedKeyIdBases = this.observedKeyIdBases[mediaType];
 
-    if (!MediaKeyController.addKeyId(observedKeyIdBases, baseKeyId)) {
+    if (!MediaKeyController.addKeyId(observedKeyIdBases, baseKeyId, 'observed_key_id_bases')) {
       observedKeyIdBases.clear();
       LoggerProxy.logger.warn(
         'e2ee: MediaKeyController --> too many observed unknown SFrame key IDs'
@@ -279,7 +284,7 @@ export default class MediaKeyController {
 
     const decryptionKeyIds = keyInfo.decryptionKeyIds[mediaType];
 
-    if (!MediaKeyController.addKeyId(decryptionKeyIds, keyId)) {
+    if (!MediaKeyController.addKeyId(decryptionKeyIds, keyId, 'decryption_key_ids')) {
       const [oldestDecryptionKeyId] = decryptionKeyIds;
 
       if (oldestDecryptionKeyId !== undefined) {
@@ -309,14 +314,19 @@ export default class MediaKeyController {
    * Adds a key ID once, unless the per-media-type collection has reached its limit.
    * @param {Set<bigint>} keyIds
    * @param {bigint} keyId
+   * @param {KeyIdSetName} keyIdSetName
    * @returns {boolean}
    */
-  private static addKeyId(keyIds: Set<bigint>, keyId: bigint): boolean {
+  private static addKeyId(keyIds: Set<bigint>, keyId: bigint, keyIdSetName: KeyIdSetName): boolean {
     if (keyIds.has(keyId)) {
       return true;
     }
 
     if (keyIds.size >= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE) {
+      Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED, {
+        key_id_set: keyIdSetName,
+      });
+
       return false;
     }
 

@@ -6,6 +6,8 @@ import 'jsdom-global/register';
 import {assert} from '@webex/test-helper-chai';
 import {MediaType} from '@webex/internal-media-core';
 import sinon from 'sinon';
+import Metrics from '@webex/plugin-meetings/src/metrics';
+import BEHAVIORAL_METRICS from '@webex/plugin-meetings/src/metrics/constants';
 import MediaKeyController, {
   MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE,
 } from '@webex/plugin-meetings/src/e2ee/MediaKeyController';
@@ -71,6 +73,7 @@ describe('plugin-meetings', () => {
 
     let controller: MediaKeyController;
     let importKeyStub: sinon.SinonStub;
+    let sendBehavioralMetricStub: sinon.SinonStub;
     let cryptoDescriptor: PropertyDescriptor | undefined;
 
     const makeKey = (
@@ -177,6 +180,7 @@ describe('plugin-meetings', () => {
 
     beforeEach(() => {
       controller = new MediaKeyController();
+      sendBehavioralMetricStub = sinon.stub(Metrics, 'sendBehavioralMetric');
       cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
       importKeyStub = sinon.stub().callsFake(
         async (_format, keyMaterial) =>
@@ -300,6 +304,12 @@ describe('plugin-meetings', () => {
       await join(makeKey(JOIN_EPOCH));
 
       assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
+
+      connection.setEncryptionKey.resetHistory();
+      controller.handleUseKey(NEXT_EPOCH);
+      await settle();
+
+      assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
     });
 
     it('uses the join epoch as active when no active epoch exists', async () => {
@@ -586,6 +596,17 @@ describe('plugin-meetings', () => {
         SECOND_SENDER_ID,
         JOIN_EPOCH
       );
+      assert.calledTwice(sendBehavioralMetricStub);
+      assert.calledWithExactly(
+        sendBehavioralMetricStub,
+        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
+        {key_id_set: 'observed_key_id_bases'}
+      );
+      assert.calledWithExactly(
+        sendBehavioralMetricStub,
+        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
+        {key_id_set: 'decryption_key_ids'}
+      );
     });
 
     it('keeps IDs in other media types and epochs when one set reaches capacity', async () => {
@@ -688,6 +709,11 @@ describe('plugin-meetings', () => {
       await join(makeKey(JOIN_EPOCH));
 
       assert.notCalled(connection.addDecryptionKey);
+      assert.calledOnceWithExactly(
+        sendBehavioralMetricStub,
+        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
+        {key_id_set: 'pending_unknown_key_ids'}
+      );
     });
 
     it('clears observed key-ID bases after their per-media limit is exceeded', async () => {
@@ -712,6 +738,11 @@ describe('plugin-meetings', () => {
       await settle();
 
       assert.notCalled(connection.addDecryptionKey);
+      assert.calledOnceWithExactly(
+        sendBehavioralMetricStub,
+        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
+        {key_id_set: 'observed_key_id_bases'}
+      );
     });
 
     it('sets encryption keys when an already stored epoch becomes active', async () => {
