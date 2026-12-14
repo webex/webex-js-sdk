@@ -101,7 +101,12 @@ describe('WebSocketManager subscription and connection', () => {
     URL.createObjectURL = createUrl;
   });
 
-  const initialize = () => webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+  const initialize = (reportPostauthCatalogAuthFailure = true) =>
+    webSocketManager.initWebSocket({
+      body: fakeSubscribeRequest,
+      resource: SUBSCRIBE_API,
+      reportPostauthCatalogAuthFailure,
+    });
   const start = async (connectionUrl = url) => {
     request.mockResolvedValueOnce({body: {webSocketUrl: connectionUrl}});
     const promise = initialize();
@@ -130,7 +135,7 @@ describe('WebSocketManager subscription and connection', () => {
     expect(workers[0].postMessage).toHaveBeenLastCalledWith({type: 'terminate'});
   };
 
-  it('subscribes and waits for Welcome before admitting messages', async () => {
+  it('subscribes without the optional catalog lookup and waits for Welcome', async () => {
     const message = jest.fn();
     webSocketManager.on('message', message);
     expect(global.Worker).toHaveBeenCalledTimes(1);
@@ -200,6 +205,8 @@ describe('WebSocketManager subscription and connection', () => {
     const setGateway = (defaultUrl: string) =>
       catalog.updateServiceUrls('postauth', [{name: WCC_API_GATEWAY, defaultUrl}]);
     mockWebex.internal.services = services;
+    const waitForPostauthService = jest.fn();
+    mockWebex.internal.services.waitForPostauthService = waitForPostauthService;
     const interceptor = new ServiceInterceptor({webex: mockWebex});
     const requestUris: string[] = [];
     request.mockImplementation(async (options) => {
@@ -232,6 +239,81 @@ describe('WebSocketManager subscription and connection', () => {
     expect(oldSocket.close).toHaveBeenCalledTimes(1);
     expect(newSocket.url).toBe(otherUrl);
     expect(webSocketManager.hasUsableSocket()).toBe(true);
+    expect(waitForPostauthService).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([options]) => options.reportPostauthCatalogAuthFailure)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('lets a host route the registration request when the catalog has no gateway', async () => {
+    const waitForPostauthService = jest.fn().mockRejectedValue(new Error('Unknown service'));
+    mockWebex.internal.services.waitForPostauthService = waitForPostauthService;
+    const interceptor = new ServiceInterceptor({webex: mockWebex});
+    const uri = `https://api.produs1.ciscoccservice.com/${SUBSCRIBE_API}`;
+    request.mockImplementationOnce(async (options) => {
+      // The host supplies a URI before the stock ServiceInterceptor runs.
+      const routed = await interceptor.onRequest({...options, uri});
+      expect(routed.uri).toBe(uri);
+
+      return {body: {webSocketUrl: url}};
+    });
+
+    const pending = initialize();
+    await flush();
+    const socket = MockWebSocket.instances.at(-1)!;
+    socket.open();
+    socket.message({type: 'Welcome', data: {agentId: 'agent'}});
+
+    await expect(pending).resolves.toEqual({agentId: 'agent'});
+    expect(request).toHaveBeenCalledWith({
+      service: WCC_API_GATEWAY,
+      resource: SUBSCRIBE_API,
+      method: 'POST',
+      body: fakeSubscribeRequest,
+      headers: {'X-ORGANIZATION-ID': 'org'},
+      timeout: TIMEOUT_REQ,
+      reportPostauthCatalogAuthFailure: true,
+    });
+    expect(waitForPostauthService).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [401, 'invalid_access_token'],
+    [403, 'access_denied'],
+  ])(
+    'returns a confirmed catalog %s when the organization cannot be read',
+    async (statusCode, reason) => {
+      const error = Object.assign(new Error(reason), {statusCode, reason});
+      const waitForPostauthService = jest.fn().mockRejectedValue(error);
+      mockWebex.internal.services.waitForPostauthService = waitForPostauthService;
+      (mockWebex.credentials.getOrgId as jest.Mock).mockImplementation(() => {
+        throw new Error('No organization ID is available');
+      });
+
+      await expect(initialize()).rejects.toBe(error);
+
+      expect(waitForPostauthService).toHaveBeenCalledTimes(1);
+      expect(waitForPostauthService).toHaveBeenCalledWith(WCC_API_GATEWAY);
+      expect(mockWebex.credentials.getOrgId).toHaveBeenCalledTimes(1);
+      expect(request).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the organization lookup error when the catalog failure is not a confirmed denial', async () => {
+    const error = new Error('No organization ID is available');
+    (mockWebex.credentials.getOrgId as jest.Mock).mockImplementation(() => {
+      throw error;
+    });
+    const catalogError = Object.assign(new Error('access_denied'), {
+      statusCode: 401,
+      reason: 'access_denied',
+    });
+    mockWebex.internal.services.waitForPostauthService = jest.fn().mockRejectedValue(catalogError);
+
+    await expect(initialize()).rejects.toBe(error);
+
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each([401, 409, 503])('preserves a subscribe HTTP %s failure for its caller', async (statusCode) => {

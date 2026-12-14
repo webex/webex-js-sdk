@@ -74,9 +74,13 @@ export class ConnectionService extends EventEmitter {
   }
 
   public async connect(attempt = 0): Promise<WelcomeResponse> {
-    const options = {body: this.subscribeRequest, resource: SUBSCRIBE_API};
-    const initialRetryDelays =
-      !this.pending && attempt === 0 ? [1000, 2000, 4000, 8000] : undefined;
+    const initialRegistration = !this.pending && attempt === 0;
+    const initialRetryDelays = initialRegistration ? [1000, 2000, 4000, 8000] : undefined;
+    const options = {
+      body: this.subscribeRequest,
+      resource: SUBSCRIBE_API,
+      ...(initialRegistration && {reportPostauthCatalogAuthFailure: true}),
+    };
     /* eslint-disable no-await-in-loop -- Subscribe conflicts must be retried serially. */
     for (;;) {
       try {

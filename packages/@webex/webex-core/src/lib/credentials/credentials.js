@@ -18,6 +18,7 @@ import {filterScope, diffScopes, sortScope} from './scope';
 import Token from './token';
 import TokenCollection from './token-collection';
 import {METRICS} from '../constants';
+import {CATALOG_REFRESH_CREDENTIAL} from '../services/postauth-catalog';
 
 /**
  * @class
@@ -631,7 +632,7 @@ const Credentials = WebexPlugin.extend({
           clearTimeout(this.refreshTimer);
           this.unset('refreshTimer');
         }
-        this.supertoken = st;
+        this.set('supertoken', st, {[CATALOG_REFRESH_CREDENTIAL]: this.supertoken === supertoken});
 
         const invalidScopes = diffScopes(this.config.scope, st.scope);
 

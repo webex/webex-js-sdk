@@ -3,6 +3,11 @@
  */
 
 import {Interceptor} from '@webex/http-core';
+import {
+  bindPostauthCatalogCredentials,
+  followPostauthCatalogRefresh,
+  recordPostauthCatalogFailure,
+} from '../lib/services/postauth-catalog';
 
 /**
  * @class
@@ -25,6 +30,7 @@ export default class AuthInterceptor extends Interceptor {
 
     // If Authorizations is already set, don't overwrite it
     if ('authorization' in options.headers || 'auth' in options) {
+      bindPostauthCatalogCredentials(options);
       // If Authorization is set to null, false, or undefined, delete it to
       // prevent a CORS preflight.
       if (!options.headers.authorization) {
@@ -40,6 +46,7 @@ export default class AuthInterceptor extends Interceptor {
       }
 
       return this.webex.credentials.getUserToken().then((token) => {
+        bindPostauthCatalogCredentials(options);
         options.headers.authorization = token.toString();
 
         return options;
@@ -130,11 +137,13 @@ export default class AuthInterceptor extends Interceptor {
         }
 
         if (this.webex.credentials.canRefresh) {
-          return this.webex.credentials
-            .refresh()
-            .then(() => this.replay(options, reason.statusCode));
+          return followPostauthCatalogRefresh(options, () => this.webex.credentials.refresh()).then(
+            () => this.replay(options, reason.statusCode)
+          );
         }
       }
+
+      recordPostauthCatalogFailure(options, reason);
 
       return Promise.reject(reason);
     });
@@ -163,6 +172,7 @@ export default class AuthInterceptor extends Interceptor {
       );
 
       if (statusCode !== undefined) error.statusCode = statusCode;
+      recordPostauthCatalogFailure(options, error);
 
       return Promise.reject(error);
     }

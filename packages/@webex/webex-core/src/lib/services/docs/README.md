@@ -174,6 +174,8 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 
 ## Requirements
 
+Explicit Contact Center registration uses `waitForPostauthService(name)` to resolve its required service. If the service is unavailable, the lookup can report `401 invalid_access_token` or `403 access_denied` from the authenticated catalog attempt. Ordinary `waitForService` callers keep the existing lookup contract. The [shared unit cases](../../../../test/unit/spec/services/postauth-catalog.js) exercise both Services implementations.
+
 | ID | WHAT | WHY | Source evidence | Test or example evidence | Assumptions or gaps | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SVC-001` | The plugin is not registered by default (`ServicesV2` is). An app that needs v1 registers it as internal plugin `services` with `replace: true`, passing `ServiceInterceptor` and `ServerErrorInterceptor`; `HostMapInterceptor` is registered by the core, not by this plugin | Request interception must exist whenever a services plugin is loaded, while the host rewrite applies even in cores that do not load the plugin | `src/lib/services/index.js`, `src/lib/services-v2/register.js`, `src/webex-core.js`, `src/lib/webex-core-plugin-mixin.js` | `test/integration/spec/services/services.js` (registers v1 explicitly) | No test asserts the interceptor registration itself | Present |

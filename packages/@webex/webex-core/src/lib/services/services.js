@@ -8,6 +8,12 @@ import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
+import {
+  startPostauthCatalogAttempt,
+  trackPostauthCatalogRequest,
+  trackPostauthCatalogUpdate,
+  waitForPostauthService,
+} from './postauth-catalog';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
@@ -404,11 +410,13 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    return this._fetchNewServiceHostmap({
+    const postauthAttempt = !from ? startPostauthCatalogAttempt(this) : undefined;
+    const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
+      ...(postauthAttempt && {postauthAttempt}),
     })
       .then((serviceHostMap) => {
         const formattedServiceHostMap = this._formatReceivedHostmap(serviceHostMap);
@@ -433,6 +441,8 @@ const Services = WebexPlugin.extend({
 
         return Promise.reject(error);
       });
+
+    return postauthAttempt ? trackPostauthCatalogUpdate(postauthAttempt, update) : update;
   },
 
   /**
@@ -875,6 +885,15 @@ const Services = WebexPlugin.extend({
   },
 
   /**
+   * Resolve a required service and report a terminal postauth catalog failure.
+   * @param {string} name - The service name.
+   * @returns {Promise<string>}
+   */
+  waitForPostauthService(name) {
+    return waitForPostauthService(this, name);
+  },
+
+  /**
    * Looks up the hostname in the host catalog
    * and replaces it with the first host if it finds it
    * @param {string} uri
@@ -1118,9 +1137,10 @@ const Services = WebexPlugin.extend({
    * @param {string} [param.query.orgId] - must be an organization id
    * @param {string} [param.query.userId] - must be a user id
    * @param {string} [param.token] - used for signin catalog
+   * @param {object} [param.postauthAttempt] - The authenticated update being tracked.
    * @returns {Promise<object>}
    */
-  _fetchNewServiceHostmap({from, query, token, forceRefresh} = {}) {
+  _fetchNewServiceHostmap({from, query, token, forceRefresh, postauthAttempt} = {}) {
     const service = 'u2c';
     const resource = from ? `/${from}/catalog` : '/catalog';
     const qs = {...query, format: 'hostmap'};
@@ -1141,13 +1161,17 @@ const Services = WebexPlugin.extend({
     }
 
     const sendRequest = () => this.request(requestObject);
+    const fetchCatalog = () =>
+      postauthAttempt
+        ? trackPostauthCatalogRequest(postauthAttempt, requestObject, sendRequest)
+        : sendRequest();
 
     const responsePromise = this.webex.internal.newMetrics
       ? this.webex.internal.newMetrics.callDiagnosticLatencies.measureLatency(
-          sendRequest,
+          fetchCatalog,
           'internal.get.u2c.time'
         )
-      : sendRequest();
+      : fetchCatalog();
 
     return responsePromise.then(({body}) => body);
   },

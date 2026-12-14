@@ -36,20 +36,25 @@ export default class ServiceInterceptor extends Interceptor {
 
     // Destructure commonly referenced namespaces.
     const {services} = this.webex.internal;
-    const {service, resource, waitForServiceTimeout} = options;
+    const {service, resource, waitForServiceTimeout, reportPostauthCatalogAuthFailure} = options;
 
-    // Attempt to collect the service url.
-    return services
-      .waitForService({name: service, timeout: waitForServiceTimeout})
+    const reportCatalogFailure =
+      reportPostauthCatalogAuthFailure === true && services.waitForPostauthService;
+    const lookup = reportCatalogFailure
+      ? services.waitForPostauthService(service)
+      : services.waitForService({name: service, timeout: waitForServiceTimeout});
+
+    return lookup
       .then((serviceUrl) => {
-        // Generate the combined service url and resource.
         options.uri = this.generateUri(serviceUrl, resource);
 
         return options;
       })
-      .catch(() =>
-        Promise.reject(new Error(`service-interceptor: '${service}' is not a known service`))
-      );
+      .catch((error) => {
+        if (reportCatalogFailure) throw error;
+
+        throw new Error(`service-interceptor: '${service}' is not a known service`);
+      });
   }
 
   /* eslint-disable class-methods-use-this */
