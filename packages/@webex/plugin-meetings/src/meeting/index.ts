@@ -3524,8 +3524,10 @@ export default class Meeting extends StatelessWebexPlugin {
             this.mediaProperties.shareAudioStream,
           ];
 
-          // Locus has ended our local share, even if no remote grant follows.
-          localShareCleanup = Promise.resolve().then(() => this.unpublishStreams(streams));
+          // Handlers waiting on the previous cleanup notify before the next cleanup starts.
+          // Run the next cleanup even if the previous one failed.
+          const unpublish = () => this.unpublishStreams(streams);
+          localShareCleanup = (localShareCleanup ?? Promise.resolve()).then(unpublish, unpublish);
         }
       }
 

@@ -17545,6 +17545,7 @@ describe('plugin-meetings', () => {
                 .filter((name) =>
                   [
                     EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                    EVENT_TRIGGERS.MEETING_STARTED_SHARING_LOCAL,
                     EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
                     EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
                   ].includes(name)
@@ -17677,6 +17678,64 @@ describe('plugin-meetings', () => {
                 .filter((call) => call.args[2] === EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE)
                 .map((call) => call.args[3].memberId);
               assert.deepEqual(remoteMembers, [USER_IDS.REMOTE_A, USER_IDS.REMOTE_B]);
+            });
+
+            ['succeeds', 'fails'].forEach((firstOutcome) => {
+              it(`orders a local re-grant and release when the first cleanup ${firstOutcome}`, async () => {
+                const firstCleanup = new Defer();
+                const secondCleanup = new Defer();
+                const error = new Error('first share cleanup failed');
+                const firstCleanupFails = firstOutcome === 'fails';
+                const checkFirstCleanup = (update) =>
+                  firstCleanupFails ? assert.isRejected(update, error.message) : update;
+
+                unpublish.onFirstCall().returns(firstCleanup.promise);
+                unpublish.onSecondCall().returns(secondCleanup.promise);
+
+                const firstRelease = checkFirstCleanup(
+                  handleUpdate({previous: local(), current: released()})
+                );
+                await testUtils.flushPromises();
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+
+                const nextVideo = {id: 'next-local-share-video'};
+                const nextAudio = {id: 'next-local-share-audio'};
+                meeting.mediaProperties.shareVideoStream = nextVideo;
+                meeting.mediaProperties.shareAudioStream = nextAudio;
+                const regrant = checkFirstCleanup(
+                  handleUpdate({previous: released(), current: local()})
+                );
+                const secondRelease = handleUpdate({previous: local(), current: released()});
+                await testUtils.flushPromises();
+
+                assert.calledOnceWithExactly(unpublish, [video, audio]);
+                assert.isEmpty(sharingEvents());
+                assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
+
+                if (firstCleanupFails) {
+                  firstCleanup.reject(error);
+                } else {
+                  firstCleanup.resolve();
+                }
+                await Promise.all([firstRelease, regrant]);
+                await testUtils.flushPromises();
+
+                assert.calledTwice(unpublish);
+                assert.calledWithExactly(unpublish.secondCall, [nextVideo, nextAudio]);
+                assert.deepEqual(sharingEvents(), [
+                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_LOCAL,
+                ]);
+
+                secondCleanup.resolve();
+                await secondRelease;
+
+                assert.deepEqual(sharingEvents(), [
+                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_LOCAL,
+                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                ]);
+              });
             });
 
             [released, remote, whiteboard].forEach((next) => {
