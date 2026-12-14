@@ -4,6 +4,7 @@ const testUsers = require('@webex/test-users');
 /**
  * Create users and finish optional meeting-site provisioning before SDK registration.
  * @param {Object} options test-user count, Whistler selection, and CIG configuration
+ * @param {string} [options.config.postProvisionScopes] extra scopes to request after licensing
  * @returns {Promise<Array>} created test users with post-provisioning tokens
  */
 const createTestUsers = async (options = {}) => {
@@ -90,6 +91,11 @@ const createTestUsers = async (options = {}) => {
     });
   }
 
+  const postProvisionScopes = (config.postProvisionScopes || '').split(/\s+/).filter(Boolean);
+  if (postProvisionScopes.length && !provisionMeetingSite) {
+    throw new Error('Post-provisioning scopes require meeting-site provisioning');
+  }
+
   const users = await testUser.create({...options, config});
 
   if (!Array.isArray(users) || users.length !== (options.count || 1)) {
@@ -108,16 +114,37 @@ const createTestUsers = async (options = {}) => {
         });
 
         // CIG issues its initial token before assigning the meeting-site license.
+        // Scheduling scopes must be requested only after the host is licensed.
+        const scopes = [
+          ...new Set([...config.scope.split(/\s+/).filter(Boolean), ...postProvisionScopes]),
+        ].join(' ');
+        let token;
+        try {
+          token = await testUsers.loginTestUser({
+            clientId: config.clientId,
+            clientSecret: config.clientSecret,
+            cigServiceUrl: config.cigServiceUrl,
+            email: user.emailAddress || user.email,
+            password: user.password,
+            orgId: config.orgId,
+            scopes,
+          });
+        } catch (error) {
+          if (!postProvisionScopes.length) throw error;
+          throw new Error(
+            `Cannot obtain post-provisioning scopes ${postProvisionScopes.join(' ')} ` +
+              `(CIG login status ${error.statusCode || 'unknown'}). ` +
+              'Check that the test OAuth client allows them and the host is licensed.'
+          );
+        }
+        const granted = new Set((token.scope || '').split(/\s+/));
+        const missing = postProvisionScopes.filter((scope) => !granted.has(scope));
+        if (missing.length) {
+          throw new Error(`The test OAuth client did not grant scopes: ${missing.join(' ')}`);
+        }
+        // Keep the original token available for user cleanup if the login fails.
         // eslint-disable-next-line no-param-reassign
-        user.token = await testUsers.loginTestUser({
-          clientId: config.clientId,
-          clientSecret: config.clientSecret,
-          cigServiceUrl: config.cigServiceUrl,
-          email: user.emailAddress || user.email,
-          password: user.password,
-          orgId: config.orgId,
-          scopes: config.scope,
-        });
+        user.token = token;
       })
     );
   }

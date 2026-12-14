@@ -2,7 +2,7 @@ import sinon from 'sinon';
 import {assert} from '@webex/test-helper-chai';
 import MeetingUtil from '@webex/plugin-meetings/src/meeting/util';
 import {createMuteState, MuteState} from '@webex/plugin-meetings/src/meeting/muteState';
-import {AUDIO, VIDEO} from '@webex/plugin-meetings/src/constants';
+import {AUDIO, VIDEO, _CALL_, _MEETING_} from '@webex/plugin-meetings/src/constants';
 
 import testUtils from '../../../utils/testUtils';
 
@@ -186,6 +186,69 @@ describe('plugin-meetings', () => {
       assert.calledOnce(MeetingUtil.remoteUpdateAudioVideo);
       assert.calledWith(MeetingUtil.remoteUpdateAudioVideo, meeting, true, undefined);
       assert.isTrue(audio.isMuted());
+    });
+
+    describe('supported audio unmute flows', () => {
+      [_CALL_, _MEETING_].forEach((meetingType) => {
+        [
+          {name: 'initially unmuted', userMuted: false, systemMuted: false},
+          {name: 'self-muted', userMuted: true, systemMuted: false},
+          {name: 'system-muted', userMuted: false, systemMuted: true},
+        ].forEach(({name, userMuted, systemMuted}) => {
+          it(`keeps ${name} audio muted after remote mute clears in a ${meetingType}`, async () => {
+            meeting.type = meetingType;
+            const stream = meeting.mediaProperties.audioStream;
+            stream.userMuted = userMuted;
+            stream.systemMuted = systemMuted;
+            stream.setServerMuted.callsFake((muted) => {
+              stream.userMuted = muted;
+              audio.handleLocalStreamMuteStateChange(meeting);
+            });
+            audio.handleLocalStreamChange(meeting);
+            await testUtils.flushPromises();
+
+            audio.handleServerRemoteMuteUpdate(meeting, true, true);
+            await testUtils.flushPromises();
+            assert.isTrue(stream.muted);
+            stream.setServerMuted.resetHistory();
+
+            // Clearing a server flag is not an instruction to open the microphone.
+            audio.handleServerRemoteMuteUpdate(meeting, false, true);
+            await testUtils.flushPromises();
+
+            assert.notCalled(stream.setServerMuted);
+            assert.isFalse(audio.isRemotelyMuted());
+            assert.isTrue(audio.isMuted());
+            assert.isTrue(stream.muted);
+          });
+        });
+      });
+
+      [false, true].forEach((systemMuted) => {
+        it(`handles an explicit local-unmute instruction with systemMuted=${systemMuted}`, async () => {
+          meeting.type = _MEETING_;
+          const stream = meeting.mediaProperties.audioStream;
+          stream.userMuted = true;
+          stream.systemMuted = systemMuted;
+          stream.setServerMuted.callsFake((muted) => {
+            stream.userMuted = muted;
+            audio.handleLocalStreamMuteStateChange(meeting);
+          });
+          audio.handleLocalStreamChange(meeting);
+          await testUtils.flushPromises();
+          audio.handleServerRemoteMuteUpdate(meeting, true, true);
+          await testUtils.flushPromises();
+          stream.setServerMuted.resetHistory();
+
+          audio.handleServerLocalUnmuteRequired(meeting, true);
+          await testUtils.flushPromises();
+
+          assert.calledOnceWithExactly(stream.setServerMuted, false, 'localUnmuteRequired');
+          assert.isFalse(audio.isRemotelyMuted());
+          assert.equal(stream.muted, systemMuted);
+          assert.equal(audio.isMuted(), systemMuted);
+        });
+      });
     });
 
     it('does local audio unmute if localAudioUnmuteRequired is received', async () => {

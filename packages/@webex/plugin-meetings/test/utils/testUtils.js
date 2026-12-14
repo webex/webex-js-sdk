@@ -195,6 +195,17 @@ const withTimeout = async (promise, timeout = max, description = 'Operation time
   }
 };
 
+// The browser bundle uses core-js 2 Promise, which has no allSettled().
+const settlePromises = (promises) =>
+  Promise.all(
+    promises.map((promise) =>
+      Promise.resolve(promise).then(
+        (value) => ({status: 'fulfilled', value}),
+        (reason) => ({status: 'rejected', reason})
+      )
+    )
+  );
+
 // A roster event can arrive before the local mute request has completed.
 // Poll a synchronous state predicate with a deadline and remove its timer on every exit.
 const waitForCondition = async (predicate, timeout = max, description = 'Condition timed out') => {
@@ -295,6 +306,7 @@ export default {
   checkParticipantUpdatedStatus,
   delayedPromise,
   withTimeout,
+  settlePromises,
   waitForCondition,
   waitUntil,
   delayedTest,
