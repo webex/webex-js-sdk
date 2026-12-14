@@ -83,6 +83,121 @@ describe('internal-plugin-encryption', () => {
     });
   });
 
+  describe('decryptTextWithHeaders', () => {
+    let webex;
+    let getKeyStub;
+    let joseDecryptStub;
+
+    const testKey = 'https://kms.example.com/keys/test-key-id';
+    const testJWE = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..test.encrypted.data';
+    const testOptions = {onBehalfOf: 'test-user-uuid'};
+    const mockJwk = {kty: 'oct', k: 'test-key-material'};
+    const mockKey = {jwk: mockJwk};
+    const mockDecryptedResult = {
+      plaintext: Buffer.from('decrypted text'),
+      header: {
+        alg: 'dir',
+        enc: 'A256GCM',
+        protection: 'EncryptedSensitive',
+        ckey: 'Webex.Encryption.test',
+      },
+      protected: ['alg', 'enc', 'protection', 'ckey'],
+    };
+
+    beforeEach(() => {
+      webex = new MockWebex({
+        children: {
+          encryption: Encryption,
+        },
+      });
+      getKeyStub = sinon.stub(webex.internal.encryption, 'getKey').resolves(mockKey);
+      joseDecryptStub = sinon.stub(require('node-jose').JWE, 'createDecrypt').returns({
+        decrypt: sinon.stub().resolves(mockDecryptedResult),
+      });
+    });
+
+    afterEach(() => {
+      getKeyStub.restore();
+      joseDecryptStub.restore();
+    });
+
+    it('returns the decrypted text and protected header values', async () => {
+      const result = await webex.internal.encryption.decryptTextWithHeaders(
+        testKey,
+        testJWE,
+        testOptions
+      );
+
+      assert.calledOnceWithExactly(getKeyStub, testKey, testOptions);
+      assert.calledOnceWithExactly(joseDecryptStub, mockJwk);
+      assert.deepEqual(result, {
+        plaintext: 'decrypted text',
+        protectedHeaders: mockDecryptedResult.header,
+      });
+    });
+  });
+
+  describe('encryptTextWithHeaders', () => {
+    let webex;
+    let getKeyStub;
+    let joseEncryptStub;
+    let mockEncryptor;
+
+    const testKey = 'https://kms.example.com/keys/test-key-id';
+    const testPlaintext = 'text to encrypt';
+    const testHeaders = {
+      protection: 'EncryptedSensitive',
+      ckey: 'Webex.Encryption.test',
+    };
+    const testOptions = {onBehalfOf: 'test-user-uuid'};
+    const mockJwk = {kty: 'oct', k: 'test-key-material'};
+    const mockKey = {jwk: mockJwk};
+    const mockEncryptedJWE = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..encrypted.data.here';
+
+    beforeEach(() => {
+      webex = new MockWebex({
+        children: {
+          encryption: Encryption,
+        },
+      });
+      getKeyStub = sinon.stub(webex.internal.encryption, 'getKey').resolves(mockKey);
+      mockEncryptor = {
+        final: sinon.stub().resolves(mockEncryptedJWE),
+      };
+      joseEncryptStub = sinon.stub(require('node-jose').JWE, 'createEncrypt').returns(mockEncryptor);
+    });
+
+    afterEach(() => {
+      getKeyStub.restore();
+      joseEncryptStub.restore();
+    });
+
+    it('encrypts text with caller-supplied protected headers', async () => {
+      const result = await webex.internal.encryption.encryptTextWithHeaders(
+        testKey,
+        testPlaintext,
+        testHeaders,
+        testOptions
+      );
+
+      assert.calledOnceWithExactly(getKeyStub, testKey, testOptions);
+      assert.calledOnceWithExactly(
+        joseEncryptStub,
+        webex.internal.encryption.config.joseOptions,
+        {
+          key: mockJwk,
+          header: {
+            ...testHeaders,
+            alg: 'dir',
+          },
+          reference: null,
+        }
+      );
+      assert.calledOnceWithExactly(mockEncryptor.final, testPlaintext, 'utf8');
+      assert.equal(result, mockEncryptedJWE);
+    });
+  });
+
   describe('decryptBinaryData', () => {
     let webex;
 
