@@ -78,21 +78,20 @@ describe('AQM routing agent', () => {
     expect(v1Conf.url).toBe(v1Url);
   });
 
-  it('reload selects V2 or V1 endpoint and binds based on useV2 flag', () => {
-    const v2Conf = (agent.reload as any)({useV2: true});
-    expect(v2Conf.url).toBe('/v2/agents/reload');
-    expect(v2Conf.notifSuccess.bind).toEqual({
+  it('reload selects the endpoint from useV2 and accepts both relogin notifications', () => {
+    const both = {
       type: ['AgentReloginSuccess', 'AgentChannelReloginSuccess'],
       data: {type: ['AgentReloginSuccess', 'AgentChannelReloginSuccess']},
-    });
+    };
+
+    const v2Conf = (agent.reload as any)({useV2: true});
+    expect(v2Conf.url).toBe('/v2/agents/reload');
+    expect(v2Conf.notifSuccess.bind).toEqual(both);
     expect(v2Conf.notifFail.errId).toBe('Service.aqm.agent.reload');
 
     const v1Conf = (agent.reload as any)({});
     expect(v1Conf.url).toBe('/v1/agents/reload');
-    expect(v1Conf.notifSuccess.bind).toEqual({
-      type: 'AgentReloginSuccess',
-      data: {type: 'AgentReloginSuccess'},
-    });
+    expect(v1Conf.notifSuccess.bind).toEqual(both);
   });
 
   it('stateChangeV2 sends the channel request and binds the channel notifications', () => {

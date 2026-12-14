@@ -3129,7 +3129,7 @@ describe('webex.cc', () => {
         method: 'stationLogout',
       });
 
-      expect(stationLogoutMock).toHaveBeenCalledWith({data: data});
+      expect(stationLogoutMock).toHaveBeenCalledWith({data: data, useV2: false});
       // SPARK-626777 tracks moving listener cleanup into the future de-register API.
       // expect(mockTaskManager.unregisterIncomingCallEvent).toHaveBeenCalledWith();
       // expect(mockTaskManager.off).toHaveBeenCalledWith(
@@ -6444,6 +6444,20 @@ describe('webex.cc', () => {
         expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
       });
 
+      it('ignores a channel failure for another agent', () => {
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_other',
+          data: {
+            type: 'AgentChannelStateChangeFailed',
+            agentId: 'someone-else',
+            channelType: 'chat',
+          },
+        });
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([]);
+      });
+
       it('emits a channel failure as agent:stateChangeFailed with channelType', () => {
         send({
           type: 'AgentChannelStateChange',
@@ -6488,6 +6502,7 @@ describe('webex.cc', () => {
             lastStateChangeTimestamp: 1795607774776,
             lastIdleCodeChangeTimestamp: 1795607685916,
             channelStates: detailMap,
+            channelsMap: LOGIN_CHANNELS,
             mmProfile: {chat: 2, email: 0, social: 0, telephony: 1},
           })
         );
@@ -6501,11 +6516,12 @@ describe('webex.cc', () => {
           'agent:multiLogin',
           {type: CC_EVENTS.AGENT_MULTI_LOGIN, data: {type: 'AgentMultiLoginCloseSession'}},
         ],
-      ])('clears the channel states on %s', (_name, message) => {
+      ])('clears the channel states and routing pin on %s', (_name, message) => {
         sendLogin();
         send(message);
 
         expect(webex.cc['channelStates']).toEqual({});
+        expect(webex.cc['routingSessionV2']).toBeUndefined();
       });
     });
 
@@ -6552,7 +6568,7 @@ describe('webex.cc', () => {
             channelType: ['telephony', 'chat'],
             state: 'Available',
             auxCodeId: '0',
-            reason: undefined,
+            reason: '',
             agentId: AGENT_ID,
           },
         });
@@ -6679,6 +6695,72 @@ describe('webex.cc', () => {
             },
           })
         );
+      });
+    });
+
+    describe('routing session pin', () => {
+      const sendRelogin = (type: string, detailMap?: object) =>
+        send({
+          type,
+          trackingId: 'notifs_relogin',
+          data: {
+            type,
+            agentId: AGENT_ID,
+            channelsMap: LOGIN_CHANNELS,
+            ...(detailMap ? {agentChannelStateDetailMap: detailMap} : {}),
+          },
+        });
+
+      beforeEach(() => {
+        (webex.cc.services.agent.stateChange as jest.Mock).mockResolvedValue({
+          data: {auxCodeId: '0'},
+          trackingId: 'state-1',
+        });
+        (webex.cc.services.agent.logout as jest.Mock).mockResolvedValue({trackingId: 'logout-1'});
+      });
+
+      it.each([
+        ['AgentChannelReloginSuccess', false, true],
+        ['AgentReloginSuccess', true, false],
+      ])('follows a %s relogin over the profile flag %p', async (type, profileFlag, useV2) => {
+        webex.cc.agentConfig.manageChannelAvailability = profileFlag;
+        sendRelogin(type, useV2 ? {chat: channelDetail('Idle')} : undefined);
+
+        await webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
+        await webex.cc.stationLogout({logoutReason: 'end'});
+
+        expect(stateChangeV2).toHaveBeenCalledTimes(useV2 ? 1 : 0);
+        expect(webex.cc.services.agent.stateChange).toHaveBeenCalledTimes(useV2 ? 0 : 1);
+        expect(webex.cc.services.agent.logout).toHaveBeenCalledWith({
+          data: {logoutReason: 'end'},
+          useV2,
+        });
+      });
+
+      it('ignores channel state events while the pin is V1', () => {
+        sendRelogin('AgentReloginSuccess');
+        emitSpy.mockClear();
+
+        send(channelNotification('chat', 'Available', 'req-ignored'));
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
+        expect(webex.cc['channelStates']).toEqual({});
+      });
+
+      it('re-pins from the profile on station login', () => {
+        webex.cc['routingSessionV2'] = false;
+
+        sendLogin();
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+      });
+
+      it('clears the pin on deregister', async () => {
+        webex.cc['routingSessionV2'] = true;
+
+        await webex.cc.deregister();
+
+        expect(webex.cc['routingSessionV2']).toBeUndefined();
       });
     });
 

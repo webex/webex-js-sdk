@@ -343,6 +343,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   private channelStates: ChannelStates = {};
 
+  /**
+   * Routing version of the current station session, as desktop pins it: set from the
+   * login (profile flag) and from the relogin notification type. Unset follows the profile.
+   * @private
+   */
+  private routingSessionV2?: boolean;
+
   /** Current login/relogin session used for agent-scoped wellness validation. */
   private currentAgentSessionId?: string;
 
@@ -365,6 +372,24 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     this.services.webSocketManager.close(false, 'registrationEnded');
     this.removeEventListeners();
     if (this.agentConfig?.agentId) this.taskManager.invalidateRegionalTasks();
+  }
+
+  /**
+   * Routing version for logout, state change, and reload.
+   * The pin wins once login or a relogin notification has set it; otherwise the profile flag.
+   * @private
+   */
+  private usesV2Session(): boolean {
+    return this.routingSessionV2 ?? this.agentConfig?.manageChannelAvailability === true;
+  }
+
+  /**
+   * Ends the V2 session state: channel map and routing pin.
+   * @private
+   */
+  private resetV2Session(): void {
+    this.channelStates = {};
+    this.routingSessionV2 = undefined;
   }
 
   private async stationLoginInternal(data: AgentLogin): Promise<StationLoginSuccess> {
@@ -981,7 +1006,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
    */
   public async deregister(): Promise<void> {
-    this.channelStates = {};
+    this.resetV2Session();
     this.terminateRegistration();
     this.updateWellnessSession();
     try {
@@ -1434,7 +1459,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       ]);
       const logoutResponse = this.services.agent.logout({
         data,
-        useV2: this.agentConfig?.manageChannelAvailability,
+        useV2: this.usesV2Session(),
       });
 
       const resp = await logoutResponse;
@@ -1455,7 +1480,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
 
       await this.teardownWxAppLocalState();
       this.updateWellnessSession();
-      this.channelStates = {};
+      this.resetV2Session();
 
       LoggerProxy.log(`Agent station logout completed successfully`, {
         module: CC_FILE,
@@ -1549,11 +1574,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_FAILED,
       ]);
       // V2 sessions target channels; omitting channelType targets every channel with capacity.
+      // An empty list is not a V2 request: the backend rejects channelType: [].
       let channelType: ChannelType[] | undefined;
-      if (this.agentConfig?.manageChannelAvailability) {
-        channelType = data.channelType?.length
+      if (this.usesV2Session()) {
+        const requested = data.channelType?.length
           ? data.channelType
           : (Object.keys(this.channelStates) as ChannelType[]);
+        channelType = requested.length ? requested : undefined;
       }
       if (
         data.state === AGENT_STATE_AVAILABLE &&
@@ -1580,7 +1607,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             channelType,
             state: data.state,
             auxCodeId: data.auxCodeId,
-            reason: data.lastStateChangeReason,
+            // Desktop always sends reason, including "" for an agent-picked change.
+            reason: data.lastStateChangeReason ?? '',
             agentId: data.agentId || this.agentConfig.agentId,
           },
         });
@@ -1800,7 +1828,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             eventData.data.agentSessionId === this.currentAgentSessionId)
         ) {
           this.updateWellnessSession();
-          this.channelStates = {};
+          this.resetV2Session();
         }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_MULTI_LOGIN, eventData.data);
@@ -1820,6 +1848,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
     switch (eventData.data.type) {
       case CC_EVENTS.AGENT_STATION_LOGIN_SUCCESS: {
         const {channelsMap, ...loginData} = eventData.data;
+        this.routingSessionV2 = this.agentConfig?.manageChannelAvailability;
         this.updateWellnessSession(loginData.agentSessionId);
         if (!this.services.connectionService.isRecovering()) {
           this.webCallingService.setLoginOption(loginData.deviceType as LoginOption);
@@ -1853,6 +1882,9 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       }
       case CC_EVENTS.AGENT_RELOGIN_SUCCESS:
       case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS: {
+        // The notification type pins the session version, whichever reload URL was called.
+        this.routingSessionV2 =
+          eventData.data.type === AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS;
         const {channelsMap, agentChannelStateDetailMap, ...loginData} = eventData.data;
         this.updateWellnessSession(loginData.agentSessionId);
         if (agentChannelStateDetailMap) {
@@ -1863,7 +1895,11 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             ? withPrimaryChannelState(loginData, this.channelStates)
             : loginData),
           ...(agentChannelStateDetailMap
-            ? {type: CC_EVENTS.AGENT_RELOGIN_SUCCESS, channelStates: {...this.channelStates}}
+            ? {
+                type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+                channelStates: {...this.channelStates},
+                channelsMap,
+              }
             : {}),
           mmProfile: {
             chat: channelsMap.chat?.length,
@@ -1889,6 +1925,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         this.handleChannelStateChanged(eventData);
         break;
       case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE_FAILED:
+        // Supervisor sessions also receive other agents' channel notifications.
+        if (eventData.data.agentId && eventData.data.agentId !== this.agentConfig?.agentId) {
+          break;
+        }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED, {
           ...eventData.data,
@@ -1906,7 +1946,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           eventData.data.agentSessionId === this.currentAgentSessionId
         ) {
           this.updateWellnessSession();
-          this.channelStates = {};
+          this.resetV2Session();
         }
         // @ts-ignore
         this.emit(AGENT_EVENTS.AGENT_LOGOUT_SUCCESS, eventData.data);
@@ -2775,7 +2815,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private handleChannelStateChanged(eventData: ChannelStateChangeSuccess): void {
     const {data} = eventData;
     // Supervisor sessions also receive other agents' channel notifications.
-    if (data.agentId !== this.agentConfig?.agentId) {
+    // A V1 pin ignores channel notifications, matching desktop's session pin.
+    if (data.agentId !== this.agentConfig?.agentId || this.routingSessionV2 === false) {
       return;
     }
     const stateChange = this.buildV1StateChange(eventData, this.channelStates);
