@@ -71,7 +71,7 @@ run-report paths are canonical evidence.
 | -------- | ------------------- |
 | `src/CallingClient/calling/CallerId/index.ts` | The `CallerId` class and `createCallerId` factory: reset, header parsing, the interim callback, BroadWorks `externalId` extraction, and the SCIM merge. Logs parsing/resolution steps with `{file, method}` context, using the file name `CallerId`; the extracted `externalId` value is logged at info level |
 | `src/CallingClient/calling/CallerId/types.ts` | `ICallerId` with its single `fetchCallerDetails` member, plus the `EmailType`, `SipAddressType`, and `PhotoType` helper types, which no package file imports |
-| `src/CallingClient/calling/CallerId/index.test.ts` | Seven cases: factory, PAI preferred over From, From filling a missing PAI name, From filling a missing PAI name and number, PAI without From, no `externalId`, and SCIM failure; the second case also checks the escaped SCIM filter |
+| `src/CallingClient/calling/CallerId/index.test.ts` | Factory, header precedence, SCIM lookup and failure, and coverage through `fetchCallerDetails()` for SIP, SIPS, TEL, missing header fields, and display name normalization. The header tests check the returned fields and callback payload. |
 | `src/common/Utils.ts` | `resolveCallerIdDisplay`, `scimQuery`, and `escapeScimFilterValue`: the SCIM request, the profile-to-display mapping, error absorption, and filter escaping |
 | `src/CallingClient/constants.ts` | `VALID_PHONE_REGEX` and `CALLER_ID_FILE` |
 | `src/CallingClient/calling/call.ts` | `Call` creates one resolver in its constructor, calls `startCallerIdResolution` for incoming-call progress and mid-call `CALL_INFO` events, and its callback stores the record and emits `caller_id` with the correlation ID |
