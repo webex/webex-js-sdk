@@ -7,6 +7,8 @@ import {OAuthError} from '../credentials/grant-errors';
 const catalogStates = new WeakMap();
 const catalogRequests = new WeakMap();
 const LOOKUP_TIMEOUT_SECONDS = 5;
+const INACTIVE_CATALOG_REQUEST =
+  'credentials: catalog request no longer belongs to the current session';
 
 // A refresh rotation can continue the same catalog request. A token supplied
 // by the application starts a new credential context.
@@ -26,6 +28,7 @@ export function invalidatePostauthCatalogContext(services) {
 
   if (state) {
     state.credentialRevision += 1;
+    state.sessionStartRevision = state.credentialRevision;
     const {attempt} = state;
 
     if (attempt && !attempt.settled) {
@@ -50,7 +53,7 @@ function getCatalogState(services) {
   if (!state) {
     const {webex} = services;
 
-    state = {credentialRevision: 0, waiters: new Set()};
+    state = {credentialRevision: 0, sessionStartRevision: 0, waiters: new Set()};
     catalogStates.set(services, state);
     if (webex.credentials?.on) {
       services.listenTo(webex.credentials, 'change:supertoken', (model, token, options) => {
@@ -64,6 +67,8 @@ function getCatalogState(services) {
         state.credentialRevision += 1;
         if (token && options?.[CATALOG_REFRESH_CREDENTIAL]) {
           state.refreshRevision = state.credentialRevision;
+        } else {
+          state.sessionStartRevision = state.credentialRevision;
         }
       });
     }
@@ -71,6 +76,22 @@ function getCatalogState(services) {
   }
 
   return state;
+}
+
+/**
+ * Attach lookups waiting for the session that owns this attempt.
+ * @param {object} attempt
+ * @returns {void}
+ */
+function attachPostauthCatalogWaiters(attempt) {
+  const {state} = attempt;
+
+  state.waiters.forEach((waiter) => {
+    if (waiter.sessionStartRevision === state.sessionStartRevision) {
+      waiter.attempt = attempt;
+      state.waiters.delete(waiter);
+    }
+  });
 }
 
 /**
@@ -92,12 +113,18 @@ export function startPostauthCatalogAttempt(services, status) {
 
   state.attempt = attempt;
   state.restartCanceledCollection = false;
-  state.waiters.forEach((waiter) => {
-    waiter.attempt = attempt;
-  });
-  state.waiters.clear();
+  attachPostauthCatalogWaiters(attempt);
 
   return attempt;
+}
+
+/**
+ * Determine whether the attempt was bound during the current signed-in session.
+ * @param {object} attempt
+ * @returns {boolean}
+ */
+function belongsToCurrentSession(attempt) {
+  return attempt.credentialRevision >= attempt.state.sessionStartRevision;
 }
 
 /**
@@ -111,10 +138,12 @@ export function assertPostauthCatalogAttemptActive(attempt, {requireBoundCredent
   if (
     attempt?.canceled ||
     (attempt?.redirected &&
-      (attempt.credentialRevision !== attempt.state.credentialRevision ||
-        (requireBoundCredential && attempt.token !== attempt.credentials?.supertoken)))
+      (!belongsToCurrentSession(attempt) ||
+        (requireBoundCredential &&
+          (attempt.credentialRevision !== attempt.state.credentialRevision ||
+            attempt.token !== attempt.credentials?.supertoken))))
   ) {
-    throw new Error('credentials: catalog request no longer belongs to the current session');
+    throw new Error(INACTIVE_CATALOG_REQUEST);
   }
 }
 
@@ -223,6 +252,10 @@ export function bindPostauthCatalogCredentials(options, userToken) {
     if (userToken && attempt.credentials?.isCurrentUserToken?.(userToken) === false) return false;
 
     bindCurrentCredential(attempt);
+    if (!attempt.credentialBound) {
+      attempt.credentialBound = true;
+      attachPostauthCatalogWaiters(attempt);
+    }
   }
 
   return true;
@@ -392,21 +425,38 @@ export async function getPostauthCatalogAuthError(services) {
 export async function waitForPostauthService(services, name) {
   const state = getCatalogState(services);
   const latest = state.attempt;
+  const credentialMatchesAtJoin = latest?.credentialRevision === state.credentialRevision;
+  const pendingSameSession =
+    latest?.completion && !latest.settled && belongsToCurrentSession(latest);
   const currentAttempt =
-    latest?.credentialRevision === state.credentialRevision && (!latest.failed || latest.failure)
+    (credentialMatchesAtJoin || pendingSameSession) && (!latest.failed || latest.failure)
       ? latest
       : undefined;
-  const waiter = {attempt: currentAttempt};
+  const waiter = {attempt: currentAttempt, sessionStartRevision: state.sessionStartRevision};
 
   if (!waiter.attempt) state.waiters.add(waiter);
 
   try {
     if (!services.get(name)) {
-      if (currentAttempt && !currentAttempt.settled) {
-        await preparePostauthCatalog(() => currentAttempt.completion);
-        assertPostauthCatalogAttemptActive(currentAttempt);
+      // A pending collection can acquire the new credential on its first header attachment.
+      const awaitingBinding = latest?.completion && !latest.settled && !latest.credentialBound;
+      const pendingAttempt = currentAttempt ?? (awaitingBinding ? latest : undefined);
 
-        return await services.waitForService({name, timeout: 0});
+      if (pendingAttempt && !pendingAttempt.settled) {
+        await preparePostauthCatalog(() => pendingAttempt.completion);
+        assertPostauthCatalogAttemptActive(pendingAttempt);
+        const url = await services.waitForService({name, timeout: 0});
+
+        // A join across a token change can use routing only for its own session.
+        if (
+          !credentialMatchesAtJoin &&
+          (waiter.attempt !== pendingAttempt ||
+            waiter.sessionStartRevision !== state.sessionStartRevision)
+        ) {
+          throw new Error(INACTIVE_CATALOG_REQUEST);
+        }
+
+        return url;
       }
 
       if (!currentAttempt && services.webex.credentials?.canAuthorize) {
@@ -424,10 +474,12 @@ export async function waitForPostauthService(services, name) {
 
     return await services.waitForService({name});
   } catch {
-    throw (
-      getAuthErrorForAttempt(state, waiter.attempt) ??
-      new Error(`service-interceptor: '${name}' is not a known service`)
-    );
+    const catalogError =
+      waiter.sessionStartRevision === state.sessionStartRevision
+        ? getAuthErrorForAttempt(state, waiter.attempt)
+        : undefined;
+
+    throw catalogError ?? new Error(`service-interceptor: '${name}' is not a known service`);
   } finally {
     state.waiters.delete(waiter);
   }

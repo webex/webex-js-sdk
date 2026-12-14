@@ -384,6 +384,84 @@ describe.each([
     assert.include(await lookupError(), {statusCode: 403, reason: 'access_denied'});
   });
 
+  it.each([
+    [403, 'the waiting session', false],
+    [403, 'a later sign-in', true],
+    [200, 'the waiting session', false],
+    [200, 'a later sign-in', true],
+  ])('handles a rebound catalog HTTP %i for %s', async (statusCode, _scenario, replaceAgain) => {
+    const credentials = webex.credentials;
+    const userScope = 'spark:widgets';
+    const superScope = `spark:kms ${userScope}`;
+    const original = makeToken('original-session');
+    const bound = makeToken('bound-session');
+    const waiting = replaceAgain ? makeToken('waiting-session') : bound;
+    const originalChild = makeToken('original-child');
+    const boundChild = makeToken('bound-child');
+    let resolveOriginalChild;
+    const successful = statusCode === 200;
+
+    if (successful) {
+      await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+      services._getCatalog().isReady = true;
+    }
+
+    original.scope = superScope;
+    bound.scope = superScope;
+    originalChild.scope = userScope;
+    boundChild.scope = userScope;
+    credentials.getUserToken.restore();
+    credentials.supertoken = original;
+    const originalDownscope = sinon.stub(original, 'downscope').returns(
+      new Promise((resolve) => {
+        resolveOriginalChild = resolve;
+      })
+    );
+    const boundDownscope = sinon.stub(bound, 'downscope').resolves(boundChild);
+    transport.resolves({statusCode, body: successful ? gatewayCatalog : undefined});
+    const update = services.updateServices();
+    const collection = successful ? update : assert.isRejected(update);
+
+    await clock.tickAsync(0);
+    assert.calledOnceWithExactly(originalDownscope, userScope);
+    assert.notCalled(transport);
+    const earlierRegistration = successful
+      ? undefined
+      : services.waitForPostauthService(gateway).catch((error) => error);
+    credentials.supertoken = waiting;
+    const completed = sinon.spy((outcome) => outcome);
+    const registration = services.waitForPostauthService(gateway).then(completed, completed);
+
+    await clock.tickAsync(1);
+    assert.notCalled(completed);
+    if (replaceAgain) credentials.supertoken = bound;
+    resolveOriginalChild(originalChild);
+
+    const collectionOutcome = await collection;
+    await clock.tickAsync(1);
+    assert.calledOnce(completed);
+    const result = await registration;
+    const authError = {statusCode: 403, reason: 'access_denied'};
+
+    if (successful) {
+      assert.strictEqual(services.get(gateway), gatewayUrl);
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+    } else {
+      assert.include(collectionOutcome, {statusCode: 403});
+      assert.strictEqual((await earlierRegistration).message, unknownGateway);
+      assert.include(await services.getPostauthCatalogAuthError(), authError);
+    }
+    if (replaceAgain) {
+      assert.strictEqual(result.message, unknownGateway);
+    } else if (successful) {
+      assert.strictEqual(result, gatewayUrl);
+    } else {
+      assert.include(result, authError);
+    }
+    assert.calledOnceWithExactly(boundDownscope, userScope);
+    assert.calledOnceWithMatch(transport, {headers: {authorization: boundChild.toString()}});
+  });
+
   it('discards an old downscope result and resolves the gateway under replacement credentials', async () => {
     const userScope = 'spark:widgets';
     const superScope = `spark:kms ${userScope}`;
@@ -677,6 +755,194 @@ describe.each([
         {uri: redirectedUrl, authorization: original.toString()},
         {uri: redirectedUrl, authorization: refreshed.toString()},
       ]);
+    });
+
+    it.each([
+      ['the original session refreshes independently', false, false],
+      ['the original session refreshes between redirect hops', false, true],
+      ['a replacement session refreshes independently', true, false],
+    ])(
+      'handles a late redirected catalog success after %s',
+      async (_scenario, replace, moreHops) => {
+        const credentials = webex.credentials;
+        const original = makeToken('session', 'refresh-token');
+        const rotating = replace ? makeToken('new-session', 'new-refresh-token') : original;
+        const rotatedAccessToken = 'rotated-access-token';
+        let respondRedirected;
+
+        await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+        credentials.supertoken = original;
+        sinon.stub(credentials, 'scheduleRefresh');
+        transport.onFirstCall().resolves(redirectResponse);
+        transport.onSecondCall().returns(
+          new Promise((resolve) => {
+            respondRedirected = resolve;
+          })
+        );
+        const broker = transport.withArgs(brokerRefresh).resolves({
+          statusCode: 200,
+          body: {access_token: rotatedAccessToken},
+        });
+        const update = services.updateServices();
+        const collection = replace
+          ? assert.isRejected(update, 'catalog request no longer belongs to the current session')
+          : update;
+        const lookup = services.waitForPostauthService(gateway);
+        const registration = replace ? assert.isRejected(lookup, unknownGateway) : lookup;
+
+        await clock.tickAsync(0);
+        assert.deepEqual(sent, [
+          {uri: catalogUrl, authorization: original.toString()},
+          {uri: redirectedUrl, authorization: original.toString()},
+        ]);
+        if (replace) credentials.supertoken = rotating;
+        await credentials.refresh();
+        assert.strictEqual(credentials.supertoken.access_token, rotatedAccessToken);
+        assert.calledOnceWithMatch(broker, {
+          method: 'POST',
+          form: {refresh_token: rotating.refresh_token},
+        });
+        const lateLookupSettled = sinon.spy((result) => result);
+        const lateRegistration = replace
+          ? undefined
+          : services.waitForPostauthService(gateway).then(lateLookupSettled, lateLookupSettled);
+
+        await clock.tickAsync(1);
+        assert.notCalled(lateLookupSettled);
+
+        const success = {statusCode: 200, body: gatewayCatalog};
+
+        if (moreHops) transport.onCall(3).resolves(success);
+        respondRedirected(moreHops ? redirectTo(nextRedirectUrl) : success);
+        await collection;
+
+        if (replace) {
+          await registration;
+          assert.isUndefined(services.get(gateway));
+        } else {
+          assert.strictEqual(await registration, gatewayUrl);
+          assert.strictEqual(await lateRegistration, gatewayUrl);
+          assert.strictEqual(services.get(gateway), gatewayUrl);
+          assert.strictEqual(await services.waitForService({name: gateway}), gatewayUrl);
+        }
+        assert.isUndefined(await services.getPostauthCatalogAuthError());
+        if (moreHops) {
+          assert.deepEqual(sent.at(-1), {
+            uri: nextRedirectUrl,
+            authorization: original.toString(),
+          });
+        }
+        assert.callCount(transport, moreHops ? 4 : 3);
+      }
+    );
+
+    it.each([
+      ['the first redirect after rotation', false],
+      ['a direct response after a later sign-in', true],
+    ])('keeps a lookup pending for %s', async (_scenario, replace) => {
+      const credentials = webex.credentials;
+      const original = makeToken('session', 'refresh-token');
+      const rotatedAccessToken = 'rotated-access-token';
+      let respondOriginal;
+      let respondRedirected;
+
+      await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+      services._getCatalog().isReady = true;
+      credentials.supertoken = original;
+      sinon.stub(credentials, 'scheduleRefresh');
+      const originalRequest = transport.withArgs(sinon.match({uri: catalogUrl})).returns(
+        new Promise((resolve) => {
+          respondOriginal = resolve;
+        })
+      );
+      const redirectedRequest = transport.withArgs(sinon.match({uri: redirectedUrl})).returns(
+        new Promise((resolve) => {
+          respondRedirected = resolve;
+        })
+      );
+      const broker = transport.withArgs(brokerRefresh).resolves({
+        statusCode: 200,
+        body: {access_token: rotatedAccessToken},
+      });
+      const collection = services.updateServices();
+
+      await clock.tickAsync(0);
+      assert.calledOnce(originalRequest);
+      assert.notCalled(redirectedRequest);
+      await credentials.refresh();
+      assert.strictEqual(credentials.supertoken.access_token, rotatedAccessToken);
+      assert.calledOnceWithMatch(broker, {
+        method: 'POST',
+        form: {refresh_token: original.refresh_token},
+      });
+
+      const completed = sinon.spy((outcome) => outcome);
+      const registration = services.waitForPostauthService(gateway).then(completed, completed);
+
+      await clock.tickAsync(1);
+      assert.notCalled(completed);
+      const success = {statusCode: 200, body: gatewayCatalog};
+
+      if (replace) {
+        credentials.supertoken = makeToken('replacement-session');
+        respondOriginal(success);
+      } else {
+        respondOriginal(redirectResponse);
+        await clock.tickAsync(1);
+        assert.calledOnceWithMatch(redirectedRequest, {
+          headers: {authorization: original.toString()},
+        });
+        assert.notCalled(completed);
+        respondRedirected(success);
+      }
+
+      await collection;
+      const result = await registration;
+
+      if (replace) {
+        assert.strictEqual(result.message, unknownGateway);
+        assert.notCalled(redirectedRequest);
+      } else {
+        assert.strictEqual(result, gatewayUrl);
+      }
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.callCount(transport, replace ? 2 : 3);
+    });
+
+    it('retains a catalog 401 when an independent OAuth denial precedes the redirect', async () => {
+      const credentials = webex.credentials;
+      const original = makeToken('session', 'refresh-token');
+      let respondOriginal;
+
+      credentials.supertoken = original;
+      transport.onFirstCall().returns(
+        new Promise((resolve) => {
+          respondOriginal = resolve;
+        })
+      );
+      const broker = transport.withArgs(brokerRefresh).resolves({
+        statusCode: 400,
+        body: {error: 'invalid_grant', error_description: 'session revoked'},
+      });
+      transport.onThirdCall().resolves({statusCode: 401});
+      const collection = assert.isRejected(services.updateServices());
+      const registration = assert.isRejected(services.waitForPostauthService(gateway));
+
+      await clock.tickAsync(0);
+      await assert.isRejected(credentials.refresh(), grantErrors.InvalidGrantError);
+      assert.isUndefined(credentials.supertoken);
+      respondOriginal(redirectResponse);
+
+      await clock.tickAsync(1);
+      assert.include(await collection, {statusCode: 401});
+      assert.include(await registration, {statusCode: 401, reason: 'invalid_access_token'});
+      assert.include(await services.getPostauthCatalogAuthError(), {
+        statusCode: 401,
+        reason: 'invalid_access_token',
+      });
+      assert.deepEqual(sent.at(-1), {uri: redirectedUrl, authorization: original.toString()});
+      assert.calledOnce(broker);
+      assert.calledThrice(transport);
     });
 
     it('reports invalid_grant from a redirected request after refresh clears the token', async () => {
