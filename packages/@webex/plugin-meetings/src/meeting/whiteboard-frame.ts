@@ -73,7 +73,7 @@ export interface WhiteboardEditorDeployment {
   url: string;
   origin: string;
   getContext(boardUrl: string, signal: AbortSignal): Promise<Readonly<Record<string, unknown>>>;
-  hostNetworking?: WhiteboardHostNetworking;
+  hostNetworking: WhiteboardHostNetworking;
 }
 
 /** @internal */
@@ -303,9 +303,9 @@ function projectHostContext(
  * @internal
  */
 export default class WhiteboardFrame {
-  public readonly iframe: HTMLIFrameElement;
+  private readonly iframe: HTMLIFrameElement;
 
-  public readonly boardUrl: string;
+  private readonly boardUrl: string;
 
   private readonly deployment: WhiteboardEditorDeployment;
 
@@ -615,8 +615,7 @@ export default class WhiteboardFrame {
         return;
       }
 
-      const {hostNetworking} = this.deployment;
-      const wireContext = hostNetworking ? projectHostContext(context, this.boardUrl) : context;
+      const wireContext = projectHostContext(context, this.boardUrl);
 
       this.contextSent = true;
       this.post({
@@ -625,19 +624,17 @@ export default class WhiteboardFrame {
           ...wireContext,
           boardUrl: this.boardUrl,
           loadAction: 'open',
-          useHostNetworking: Boolean(hostNetworking),
+          useHostNetworking: true,
           useLiveAnnotationBoard: false,
         },
       });
-      if (hostNetworking) {
-        const unsubscribe = hostNetworking.subscribe(
-          this.sendHostActivity,
-          this.sendHostMercuryState
-        );
+      const unsubscribe = this.deployment.hostNetworking.subscribe(
+        this.sendHostActivity,
+        this.sendHostMercuryState
+      );
 
-        if (this.hostBridgeIsActive()) this.hostUnsubscribe = unsubscribe;
-        else this.retireHostSubscription(unsubscribe);
-      }
+      if (this.hostBridgeIsActive()) this.hostUnsubscribe = unsubscribe;
+      else this.retireHostSubscription(unsubscribe);
     } catch (error) {
       if (!signal.aborted && this.state === 'opening') {
         this.fail(this.contextSent ? 'editor-connect' : 'board-access', error);
@@ -663,9 +660,8 @@ export default class WhiteboardFrame {
    */
   private handleHostRequest(method: WhiteboardHostRequestMethod, id: RequestId, params: unknown) {
     const {host} = this;
-    const {hostNetworking} = this.deployment;
 
-    if (!host || !hostNetworking || !this.hostBridgeIsActive() || this.hostRequests.has(id)) {
+    if (!host || !this.hostBridgeIsActive() || this.hostRequests.has(id)) {
       return;
     }
     if (
@@ -708,7 +704,7 @@ export default class WhiteboardFrame {
     Promise.resolve()
       .then(() => {
         if (!abort.signal.aborted && this.hostBridgeIsActive()) {
-          return hostNetworking.handleRequest(method, params, abort.signal);
+          return this.deployment.hostNetworking.handleRequest(method, params, abort.signal);
         }
 
         return undefined;

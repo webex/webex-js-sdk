@@ -12156,9 +12156,10 @@ describe('plugin-meetings', () => {
 
         it('handles an automatic reconnect rejection without exposing its service error', async () => {
           const reconnect = sinon.stub(meeting, 'reconnect').rejects(new Error('fixture failure'));
-          const {warn} = LoggerProxy.logger;
+          const warn = sinon.stub();
           const options = {networkDisconnect: true};
 
+          sandbox.replace(LoggerProxy.logger, 'warn', warn);
           meeting.currentMediaStatus = {audio: true};
           meeting.mediaProperties.webrtcMediaConnection = {};
 

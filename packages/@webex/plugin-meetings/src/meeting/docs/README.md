@@ -226,9 +226,8 @@ If Locus removes the device due to inactivity and media recovery is unavailable,
 read-only whiteboard video visible until its interactive editor is ready. Ordinary remote screen
 sharing continues to use its existing player and audio controls.
 The test uses the existing Start and Stop requests. Locus can apply a legacy release to a newer
-presentation if ownership changes after dispatch. Use the release only within this localhost pilot.
-The regular SDK path retains its conditional sharing requirements. A production adapter can
-advertise conditional replacement only when the service can enforce the captured floor identity.
+presentation if ownership changes after dispatch. The SDK wires this release only through the
+localhost pilot.
 
 Emitted events (`meetings-events`). Current source emits or forwards these observable literals for
 this operation boundary. Preserve literal values, scope, payload shape, and emission timing; a

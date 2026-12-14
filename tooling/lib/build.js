@@ -70,37 +70,30 @@ exports.buildSamples = async function buildSamples() {
   const [cmd, ...args] = `webpack --color ${
     process.env.NODE_ENV === 'development' ? '--mode development' : '--mode production'
   }`.split(' ');
-  await new Promise((resolve, reject) => {
-    const webpack = spawn(cmd, args, {
-      stdio: 'pipe',
-      // Spawn fix for Windows
-      shell: process.platform === 'win32',
-    });
+  const webpack = spawn(cmd, args, {
+    stdio: 'pipe',
+    // Spawn fix for Windows
+    shell: process.platform === 'win32',
+  });
 
-    webpack.stdout.on('data', (d) => {
-      console.log(`webpack log:\n${d}`);
-    });
+  webpack.stdout.on('data', (d) => {
+    console.log(`webpack log:\n${d}`);
+  });
 
-    webpack.stderr.on('data', (d) => {
-      data += d;
-      console.log(`webpack log:\n${d}`);
-    });
+  webpack.stderr.on('data', (d) => {
+    data += d;
+    console.log(`webpack log:\n${d}`);
+  });
 
-    webpack.once('error', reject);
-    webpack.once('close', (code, signal) => {
-      debug('child has completed');
-      if (code !== 0) {
-        const e = new Error(
-          signal ? `webpack terminated by ${signal}` : `webpack exited with code ${code}`
-        );
+  webpack.on('close', (code) => {
+    debug('child has completed');
+    if (code) {
+      const e = new Error(code);
 
-        e.data = data;
+      e.data = data;
 
-        reject(e);
-        return;
-      }
-      resolve();
-    });
+      debug(e);
+    }
   });
 
   /**

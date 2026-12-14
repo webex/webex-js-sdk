@@ -6348,20 +6348,15 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Checks whether Locus provides a media session for the current device.
-   * @returns {boolean} Whether there is a media session to recover.
-   */
-  private hasMediaForReconnection(): boolean {
-    return Boolean(MeetingUtil.isMediaEstablished(this.currentMediaStatus));
-  }
-
-  /**
    * Starts automatic recovery when the device has a media session and a WebRTC connection.
    * @param {object} [options] The media recovery options.
    * @returns {boolean} Whether media recovery was requested.
    */
   private requestAutomaticMediaReconnect(options?: {networkDisconnect?: boolean}): boolean {
-    if (!this.mediaProperties.webrtcMediaConnection || !this.hasMediaForReconnection()) {
+    if (
+      !this.mediaProperties.webrtcMediaConnection ||
+      !MeetingUtil.isMediaEstablished(this.currentMediaStatus)
+    ) {
       return false;
     }
 
@@ -6393,7 +6388,7 @@ export default class Meeting extends StatelessWebexPlugin {
       );
     }
 
-    if (!this.hasMediaForReconnection()) {
+    if (!MeetingUtil.isMediaEstablished(this.currentMediaStatus)) {
       return Promise.reject(
         new ParameterError('Cannot reconnect, Media has not established to reconnect')
       );

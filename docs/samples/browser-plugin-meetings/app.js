@@ -406,10 +406,6 @@ function selectSampleMeeting(meetingId) {
   whiteboardControls.select();
 }
 
-function setSelectedMeetingId(e) {
-  selectSampleMeeting(e.target.value);
-}
-
 function generateMeetingsListItem(meeting) {
   const itemElm = document.createElement('div');
   const detailsElm = document.createElement('label');
@@ -419,7 +415,6 @@ function generateMeetingsListItem(meeting) {
   joinInputElm.name = 'meeting';
   joinInputElm.value = meeting.id;
   joinInputElm.id = `meeting-${meeting.id}`;
-  joinInputElm.onclick = setSelectedMeetingId;
 
   itemElm.id = `meeting-list-item-${meeting.id}`;
   itemElm.key = meeting.id;

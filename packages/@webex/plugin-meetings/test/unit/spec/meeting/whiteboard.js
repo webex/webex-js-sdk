@@ -48,9 +48,12 @@ describe('WhiteboardController', () => {
   const editorUrl = `${editorOrigin}/webview.html?iframe=true`;
   const memberId = 'presenter';
   const deviceId = 'presenting-device';
-  const presentation = {boardUrl, memberId, deviceId, floorId: 'whiteboard-floor'};
+  const presentation = {boardUrl, memberId, deviceId};
   const resourceToken = 'fixture-resource-token';
-  const context = {ciToken: JSON.stringify({access_token: 'fixture-access-token'})};
+  const editorContext = (channelUrl) => ({
+    userId: 'fixture-user',
+    boardChannel: {channelUrl, format: {version: 'v7', capabilities: []}},
+  });
 
   let clock;
   let controller;
@@ -96,9 +99,18 @@ describe('WhiteboardController', () => {
       prepare: sinon.stub().resolves({resourceToken, revokeOwnedGrants: sinon.stub().resolves()}),
       start: sinon.stub().resolves('accepted'),
       stop: sinon.stub().resolves('accepted'),
+      canStopLocalhostShare: sinon.stub().returns(true),
     };
-    getContext = sinon.stub().resolves(context);
-    getEditor = sinon.stub().resolves({url: editorUrl, origin: editorOrigin, getContext});
+    getContext = sinon.stub().callsFake(async (channelUrl) => editorContext(channelUrl));
+    getEditor = sinon.stub().resolves({
+      url: editorUrl,
+      origin: editorOrigin,
+      getContext,
+      hostNetworking: {
+        handleRequest: sinon.stub().resolves(),
+        subscribe: sinon.stub().returns(sinon.stub()),
+      },
+    });
     controller = new WhiteboardController({getSnapshot: () => snapshot, sharing, getEditor});
     iframe = document.createElement('iframe');
     document.body.appendChild(iframe);
@@ -200,11 +212,16 @@ describe('WhiteboardController', () => {
         jsonrpc: '2.0',
         method: 'whiteboard.setWebexContext',
         params: {
-          ...context,
+          ...editorContext(boardUrl),
           boardUrl,
           loadAction: 'open',
-          useHostNetworking: false,
+          useHostNetworking: true,
           useLiveAnnotationBoard: false,
+          locusUrl: '',
+          meetingNumber: '',
+          telemetry: {},
+          config: {},
+          adminToggles: {},
         },
       },
       editorOrigin
@@ -259,7 +276,6 @@ describe('WhiteboardController', () => {
       boardUrl: 'https://board.example.test/channels/previous',
       memberId: 'other-member',
       deviceId: 'other-device',
-      floorId: 'previous-floor',
     };
 
     beforeEach(() => {
@@ -372,74 +388,15 @@ describe('WhiteboardController', () => {
     }
   });
 
-  describe('conditional replacement', () => {
-    const previousShare = {
-      boardUrl: 'https://board.example.test/channels/previous',
-      memberId: 'other-member',
-      deviceId: 'other-device',
-      floorId: 'previous-floor',
-    };
+  it('keeps the current share when the adapter cannot replace it', async () => {
+    snapshot = {...snapshot, share: presentation};
 
-    beforeEach(() => {
-      sharing.supportsConditionalReplacement = true;
-      snapshot = {...snapshot, share: previousShare};
-    });
+    assert.isFalse(controller.facade.getState().canStartSharing);
+    const error = await assert.isRejected(controller.facade.createAndShare());
 
-    it('passes the captured floor to the adapter and waits for confirmation', async () => {
-      assert.isTrue(controller.facade.getState().canStartSharing);
-      const replacing = controller.facade.createAndShare();
-      const completed = sinon.spy();
-
-      replacing.then(completed, () => undefined);
-      await clock.tickAsync(0);
-      const [{operationId}, signal] = sharing.create.firstCall.args;
-
-      assert.calledOnceWithExactly(
-        sharing.prepare,
-        {boardUrl, operationId, expectedShare: previousShare},
-        signal
-      );
-      assert.calledOnceWithExactly(
-        sharing.start,
-        {boardUrl, operationId, memberId, deviceId, resourceToken, expectedShare: previousShare},
-        signal
-      );
-      assert.notCalled(completed);
-
-      snapshot = {...snapshot, share: presentation};
-      controller.reconcile();
-      await replacing;
-
-      assert.calledOnce(completed);
-      assert.notCalled(sharing.stop);
-    });
-
-    it('rejects replacement when the current grant has no floor identity', async () => {
-      snapshot = {...snapshot, share: {...previousShare, floorId: undefined}};
-
-      assert.isFalse(controller.facade.getState().canStartSharing);
-      const error = await assert.isRejected(controller.facade.createAndShare());
-
-      assert.propertyVal(error, 'code', 'WHITEBOARD_CONFLICT');
-      assert.notCalled(sharing.create);
-      assert.notCalled(sharing.start);
-    });
-
-    it('rejects a replaced floor with the same board and device before dispatching Start', async () => {
-      const revokeOwnedGrants = sinon.stub().resolves();
-
-      sharing.prepare.callsFake(async () => {
-        snapshot = {...snapshot, share: {...previousShare, floorId: 'new-floor'}};
-
-        return {resourceToken, revokeOwnedGrants};
-      });
-
-      const error = await assert.isRejected(controller.facade.createAndShare());
-
-      assert.propertyVal(error, 'code', 'WHITEBOARD_CONFLICT');
-      assert.notCalled(sharing.start);
-      assert.calledOnceWithExactly(revokeOwnedGrants);
-    });
+    assert.propertyVal(error, 'code', 'WHITEBOARD_CONFLICT');
+    assert.notCalled(sharing.create);
+    assert.notCalled(sharing.start);
   });
 
   it('keeps the created board for retry when share authorization is denied', async () => {
@@ -465,7 +422,7 @@ describe('WhiteboardController', () => {
   });
 
   it('does not retry a saved board against a different presentation', async () => {
-    sharing.supportsConditionalReplacement = true;
+    sharing.supportsLocalhostReplacement = true;
     sharing.prepare.onFirstCall().rejects(new Error('Fixture authorization denied'));
     await assert.isRejected(controller.facade.createAndShare());
 
@@ -516,6 +473,19 @@ describe('WhiteboardController', () => {
     assert.notCalled(sharing.start);
   });
 
+  it('does not send another Start while the first request may take effect', async () => {
+    sharing.start.rejects(new Error('Fixture connection lost'));
+    const starting = assert.isRejected(controller.facade.createAndShare());
+
+    await clock.tickAsync(30_000);
+    assert.include(await starting, {code: 'WHITEBOARD_OUTCOME_UNKNOWN', stage: 'share'});
+    assert.include(await assert.isRejected(controller.facade.createAndShare()), {
+      code: 'WHITEBOARD_OUTCOME_UNKNOWN',
+      stage: 'share',
+    });
+    assert.calledOnce(sharing.start);
+  });
+
   describe('stopSharing', () => {
     beforeEach(() => {
       snapshot = {...snapshot, share: presentation};
@@ -551,13 +521,14 @@ describe('WhiteboardController', () => {
       assert.propertyVal(error, 'code', 'WHITEBOARD_UNAVAILABLE');
     });
 
-    for (const [label, identity] of [
+    for (const [label, identity, allowed = true] of [
       ['another participant', {memberId: 'other-member'}],
       ['another device on the same account', {deviceId: 'other-device'}],
-      ['a grant without a release identity', {floorId: undefined}],
+      ['a share the local adapter cannot release', {}, false],
     ]) {
       it(`does not request release for ${label}`, async () => {
         snapshot = {...snapshot, share: {...presentation, ...identity}};
+        sharing.canStopLocalhostShare.returns(allowed);
 
         const error = await assert.isRejected(controller.facade.stopSharing());
 
@@ -571,7 +542,10 @@ describe('WhiteboardController', () => {
 
       await clock.tickAsync(0);
       assert.calledOnce(sharing.stop);
-      snapshot = {...snapshot, share: {...presentation, floorId: 'replacement-grant'}};
+      snapshot = {
+        ...snapshot,
+        share: {...presentation, boardUrl: 'https://board.example.test/channels/replacement'},
+      };
       controller.reconcile();
 
       assert.propertyVal(await stopping, 'code', 'WHITEBOARD_CONFLICT');
@@ -606,6 +580,8 @@ describe('WhiteboardController', () => {
     let unsubscribe;
 
     beforeEach(() => {
+      const context = editorContext(boardUrl);
+
       snapshot = {...snapshot, share: presentation};
       handleRequest = sinon.stub().resolves({content: ['fixture content']});
       unsubscribe = sinon.stub();
@@ -618,10 +594,9 @@ describe('WhiteboardController', () => {
       });
       getContext.resolves({
         ...context,
-        userId: 'fixture-user',
+        ciToken: 'fixture-access-token',
         boardChannel: {
-          channelUrl: boardUrl,
-          format: {version: 'v7', capabilities: []},
+          ...context.boardChannel,
           defaultEncryptionKeyUrl: 'fixture-key',
           kmsResourceUrl: 'fixture-resource',
         },

@@ -65,8 +65,7 @@ type HostWebex = {
   };
 };
 
-/** @internal */
-export interface HostWhiteboardSession {
+interface HostWhiteboardSession {
   getContext(signal: AbortSignal): Promise<Dictionary>;
   networking: WhiteboardHostNetworking;
   close(): Promise<void>;

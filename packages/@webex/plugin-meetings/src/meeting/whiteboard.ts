@@ -66,7 +66,6 @@ export interface WhiteboardPresentation {
   boardUrl: string;
   memberId: string;
   deviceId?: string;
-  floorId?: string;
 }
 
 /** Unavailable and synchronizing must not be represented as an absent share. */
@@ -85,30 +84,20 @@ export type WhiteboardSnapshot =
 type ReadySnapshot = Extract<WhiteboardSnapshot, {status: 'ready'}>;
 
 /** These outcomes require a definitive service result, not a transport failure. */
-export type WhiteboardMutationOutcome = 'accepted' | 'rejected';
+type WhiteboardMutationOutcome = 'accepted' | 'rejected';
 
 /** Only authorization records created for this operation may be revoked. */
-export interface WhiteboardShareAuthorization {
+interface WhiteboardShareAuthorization {
   resourceToken: string;
   revokeOwnedGrants(): Promise<void>;
 }
 
 /**
- * Private G2 integration boundary. No live adapter is enabled by this module.
- *
- * The adapter verifies discovered Board destinations, ACL/KMS access (including
- * late joiners), native injector authorization, and current meeting policy.
- * prepare() must recover or reuse its own operation's grants on retry and compensate
- * partial failure itself. Regular start requires a server-enforced idle floor. An adapter
- * supporting conditional replacement must apply the captured floor identity on the server. The localhost
- * adapter can use Locus's direct whiteboard replacement grant after comparing the captured
- * presentation locally.
- * When supported, stop() must condition release on the captured board/member/device/floor.
- * Only the opt-in localhost adapter can use canStopLocalhostShare to test the legacy release.
- * Exceptions are uncertain outcomes. An explicit rejected result is a definitive rejection.
+ * Sharing requests supplied by the opt-in localhost integration.
+ * The adapter rechecks the captured presentation and tracks its own authorization grants.
+ * An explicit rejected result is definitive. Exceptions can leave the outcome uncertain.
  */
 export interface WhiteboardSharingAdapter {
-  supportsConditionalReplacement?: true;
   supportsLocalhostReplacement?: true;
   create(
     options: WhiteboardCreateAndShareOptions & {
@@ -121,10 +110,6 @@ export interface WhiteboardSharingAdapter {
     operationId: string,
     signal: AbortSignal
   ): Promise<{status: 'created'; boardUrl: string} | {status: 'not-created' | 'unknown'}>;
-  recoverStart?(
-    options: {operationId: string; boardUrl: string},
-    signal: AbortSignal
-  ): Promise<'not-started' | 'unknown'>;
   prepare(
     options: {boardUrl: string; operationId: string; expectedShare?: WhiteboardPresentation},
     signal: AbortSignal
@@ -219,7 +204,7 @@ export class WhiteboardError extends Error {
  * @returns {void}
  * @internal
  */
-export function requireWhiteboardSharePermission(
+function requireWhiteboardSharePermission(
   snapshot: WhiteboardSnapshot
 ): asserts snapshot is ReadySnapshot {
   if (snapshot.status === 'unavailable') throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
@@ -268,7 +253,6 @@ interface PendingOpen {
 }
 
 interface FloorWaiter {
-  operation: Operation;
   matches(snapshot: ReadySnapshot): boolean;
   resolve(snapshot: ReadySnapshot): void;
 }
@@ -299,7 +283,7 @@ function validBoardUrl(value: unknown): value is string {
 }
 
 /**
- * Exact identity prevents an old Stop from being attributed to a newer grant.
+ * Compare the presentation identities available in the meeting snapshot.
  * @param {WhiteboardPresentation} left Earlier identity.
  * @param {WhiteboardPresentation} right Current identity.
  * @returns {boolean} Whether both identities match.
@@ -314,8 +298,7 @@ function samePresentation(
       !!right &&
       left.boardUrl === right.boardUrl &&
       left.memberId === right.memberId &&
-      left.deviceId === right.deviceId &&
-      left.floorId === right.floorId)
+      left.deviceId === right.deviceId)
   );
 }
 
@@ -420,10 +403,12 @@ export default class WhiteboardController {
     snapshot: ReadySnapshot,
     pending: boolean
   ): WhiteboardStartBlockedReason | undefined {
-    if (!this.hasSharingAdapter) return 'unavailable';
+    const {sharing} = this.dependencies;
+
+    if (!sharing) return 'unavailable';
     if (pending) return 'operation-pending';
     if (snapshot.hasContentShare) return 'screen-share-active';
-    if (snapshot.share && !this.canReplace(snapshot.share)) return 'whiteboard-active';
+    if (snapshot.share && !sharing.supportsLocalhostReplacement) return 'whiteboard-active';
     if (snapshot.startPermission !== 'allowed') return snapshot.startPermission;
     if (!nonempty(snapshot.memberId) || !nonempty(snapshot.deviceId)) return 'synchronizing';
 
@@ -561,20 +546,6 @@ export default class WhiteboardController {
   }
 
   /**
-   * Determines whether replacement can use the adapter's confirmed presentation contract.
-   * @param {WhiteboardPresentation} share The presentation to replace.
-   * @returns {boolean} Whether the adapter can target the presentation.
-   */
-  private canReplace(share: WhiteboardPresentation): boolean {
-    const {sharing} = this.dependencies;
-
-    return (
-      sharing?.supportsLocalhostReplacement === true ||
-      (sharing?.supportsConditionalReplacement === true && nonempty(share.floorId))
-    );
-  }
-
-  /**
    * Stop is limited to the current presenting device and an available release operation.
    * @param {ReadySnapshot} snapshot Authoritative identity and policy context.
    * @returns {boolean} Whether local ownership is sufficient to request Stop.
@@ -594,9 +565,7 @@ export default class WhiteboardController {
       nonempty(snapshot.deviceId) &&
       snapshot.share.memberId === snapshot.memberId &&
       snapshot.share.deviceId === snapshot.deviceId &&
-      (sharing.canStopLocalhostShare
-        ? sharing.canStopLocalhostShare(snapshot.share)
-        : nonempty(snapshot.share.floorId))
+      sharing.canStopLocalhostShare?.(snapshot.share)
     );
   }
 
@@ -684,7 +653,6 @@ export default class WhiteboardController {
   ): Promise<ReadySnapshot> {
     const promise = new Promise<ReadySnapshot>((resolve) => {
       const waiter: FloorWaiter = {
-        operation,
         matches,
         resolve: (snapshot) => {
           this.waiters.delete(waiter);
@@ -843,7 +811,7 @@ export default class WhiteboardController {
   }
 
   /**
-   * Headless create, scoped authorization, conditional Start and floor confirmation.
+   * Create and authorize the board, then wait for the matching floor grant.
    * @param {WhiteboardCreateAndShareOptions} options Optional title.
    * @param {Operation} operation Captured cancellation context.
    * @returns {Promise<void>} Authoritative share confirmation.
@@ -885,7 +853,7 @@ export default class WhiteboardController {
       await WhiteboardController.cancellable(this.cleanup(intent), operation);
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
-    if (snapshot.hasContentShare || (expectedShare && !this.canReplace(expectedShare))) {
+    if (snapshot.hasContentShare || (expectedShare && !sharing.supportsLocalhostReplacement)) {
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
     requireWhiteboardSharePermission(snapshot);
@@ -925,7 +893,7 @@ export default class WhiteboardController {
     }
     if (intent.creation === 'not-created') {
       const captured = intent;
-      const created = await WhiteboardController.cancellable(
+      await WhiteboardController.cancellable(
         Promise.resolve()
           .then(() => {
             this.assertCurrent(operation);
@@ -961,29 +929,18 @@ export default class WhiteboardController {
             captured.boardUrl = result.boardUrl;
             captured.creation = 'created';
             if (operation.abort.signal.aborted) this.cleanup(captured).catch(() => undefined);
-
-            return result;
           }),
         operation
       );
 
       this.assertCurrent(operation);
-      intent.boardUrl = created.boardUrl;
     }
     if (!validBoardUrl(intent.boardUrl)) throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED');
     const {boardUrl} = intent;
 
     if (intent.start === 'uncertain') {
       // An absent current floor does not prove that a lost Start cannot arrive later.
-      if (!sharing.recoverStart) throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN');
-      const recovered = await WhiteboardController.cancellable(
-        sharing.recoverStart({operationId: intent.operationId, boardUrl}, operation.abort.signal),
-        operation
-      );
-
-      this.assertCurrent(operation);
-      if (recovered !== 'not-started') throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN');
-      intent.start = 'not-started';
+      throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN');
     }
     if (intent.cleanup) {
       await WhiteboardController.cancellable(intent.cleanup, operation);
