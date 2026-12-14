@@ -115,12 +115,18 @@ const enableE2ee = document.getElementById('meetings-enable-e2ee');
 const enableTranscript = document.getElementById('meetings-enable-transcription');
 const spokenLangNote = document.getElementById('only-host-spoken-language');
 
-// Remove tokens saved by earlier versions of this sample.
-try {
-  localStorage.removeItem('access-token');
-} catch {
-  // Storage may be unavailable in some browser contexts.
+// Store and Grab `access-token` from localstorage
+if (localStorage.getItem('date') > new Date().getTime()) {
+  tokenElm.value = localStorage.getItem('access-token');
 }
+else {
+  localStorage.removeItem('access-token');
+}
+
+tokenElm.addEventListener('change', (event) => {
+  localStorage.setItem('access-token', event.target.value);
+  localStorage.setItem('date', new Date().getTime() + (12 * 60 * 60 * 1000));
+});
 
 
 const fedRampInput = document.querySelector('#enable-fedramp');
@@ -183,7 +189,6 @@ function generateWebexConfig({credentials}) {
 
 function initOauth() {
   whiteboardControls.setClient(undefined);
-  tokenElm.value = '';
   let redirectUri = `${window.location.protocol}//${window.location.host}`;
 
   if (window.location.pathname) {
@@ -245,12 +250,6 @@ if(localStorage.getItem('OAuth')) {
 
 function initWebex(e) {
   e.preventDefault();
-  const accessToken = tokenElm.value.trim();
-  tokenElm.value = '';
-  if (!accessToken) {
-    authStatusElm.innerText = 'Enter an access token.';
-    return;
-  }
   whiteboardControls.setClient(undefined);
   console.log('Authentication#initWebex()');
 
@@ -264,7 +263,7 @@ function initWebex(e) {
   webex = window.webex = Webex.init({
     config: generateWebexConfig({}),
     credentials: {
-      access_token: accessToken
+      access_token: tokenElm.value
     }
   });
 
@@ -276,7 +275,7 @@ function initWebex(e) {
     }
     console.log('Authentication#initWebex() :: Webex Ready');
     registerElm.disabled = false;
-    authStatusElm.innerText = 'Initialized with access token.';
+    authStatusElm.innerText = 'Saved access token!';
     currentMeetingInfoStatus.innerText = webex.meetings.config.experimental.enableUnifiedMeetings ? 'V2' : 'V1';
     registerElm.classList.add('btn--green');
   });
@@ -5488,6 +5487,21 @@ allCollapsibleElements.forEach((el) => {
     whiteboardControls.visibilityChanged();
   });
 });
+
+// Get Access Token from URL and put in access token field
+if (window.location.hash) {
+  // hacky way to get access token from hash
+  const urlParams = new URLSearchParams(window.location.hash.replace('#', '?'));
+
+  const accessToken = urlParams.get('access_token');
+  const expiresIn = urlParams.get('expires_in');
+
+  if (accessToken) {
+    localStorage.setItem('access-token', accessToken);
+    localStorage.setItem('date', new Date().getTime() + parseInt(expiresIn, 10));
+    tokenElm.value = accessToken;
+  }
+}
 
 function enableMeetingDependentButtons(enable) {
   const meetingDependentButtons = document.querySelectorAll('.meeting-dependent');
