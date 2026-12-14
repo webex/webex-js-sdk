@@ -1,4 +1,6 @@
 import 'jsdom-global/register';
+import Board from '@webex/internal-plugin-board';
+import {Mercury, Socket} from '@webex/internal-plugin-mercury';
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
 import {CONTENT, FLOOR_ACTION, WHITEBOARD} from '@webex/plugin-meetings/src/constants';
@@ -419,6 +421,112 @@ describe('WhiteboardController', () => {
     snapshot = {...snapshot, share: presentation};
     controller.reconcile();
     await retry;
+  });
+
+  describe('authorization cleanup retries', () => {
+    const retriedToken = 'fixture-retried-resource-token';
+    let revokeOwnedGrants;
+    let revokeRetriedGrant;
+
+    beforeEach(() => {
+      revokeOwnedGrants = sinon.stub();
+      revokeRetriedGrant = sinon.stub().resolves();
+      sharing.prepare.onFirstCall().resolves({resourceToken, revokeOwnedGrants});
+      sharing.prepare.onSecondCall().resolves({
+        resourceToken: retriedToken,
+        revokeOwnedGrants: revokeRetriedGrant,
+      });
+      sharing.start.onFirstCall().resolves('rejected');
+    });
+
+    async function confirmSavedBoardRetry(revokeCalls) {
+      const retry = controller.facade.createAndShare({title: 'First board'});
+
+      retry.catch(() => undefined);
+      await clock.tickAsync(0);
+
+      assert.callCount(revokeOwnedGrants, revokeCalls);
+      assert.calledOnce(sharing.create);
+      assert.calledTwice(sharing.prepare);
+      assert.calledTwice(sharing.start);
+      assert.deepEqual(sharing.prepare.secondCall.args[0], sharing.prepare.firstCall.args[0]);
+      assert.propertyVal(sharing.start.secondCall.args[0], 'resourceToken', retriedToken);
+      assert.notCalled(revokeRetriedGrant);
+
+      snapshot = {...snapshot, share: presentation};
+      controller.reconcile();
+      await retry;
+      assert.notCalled(revokeRetriedGrant);
+    }
+
+    it('does not repeat a failed replaced-share cleanup on subsequent Locus updates', async () => {
+      revokeOwnedGrants.rejects(new Error('fixture cleanup failure'));
+      sharing.start.onFirstCall().resolves('accepted');
+
+      const creating = controller.facade.createAndShare({title: 'First board'});
+
+      creating.catch(() => undefined);
+      await clock.tickAsync(0);
+      snapshot = {...snapshot, share: presentation};
+      controller.reconcile();
+      await creating;
+
+      snapshot = {...snapshot, share: {...presentation, boardUrl: `${boardUrl}-replacement`}};
+      controller.reconcile();
+      await clock.tickAsync(0);
+      controller.reconcile();
+      await clock.tickAsync(0);
+
+      assert.calledOnceWithExactly(revokeOwnedGrants);
+      assert.notCalled(revokeRetriedGrant);
+    });
+
+    it('retries a settled failed revoke before reauthorizing the same saved board', async () => {
+      revokeOwnedGrants.onFirstCall().rejects(new Error('fixture cleanup failure'));
+      revokeOwnedGrants.onSecondCall().resolves();
+
+      assert.propertyVal(
+        await assert.isRejected(controller.facade.createAndShare({title: 'First board'})),
+        'code',
+        'WHITEBOARD_CONFLICT'
+      );
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(revokeOwnedGrants);
+
+      await confirmSavedBoardRetry(2);
+    });
+
+    for (const lateOutcome of ['resolved', 'rejected']) {
+      it(`keeps a timed-out revoke exclusive until its underlying request ${lateOutcome}`, async () => {
+        let settle;
+
+        revokeOwnedGrants.onFirstCall().returns(
+          new Promise((resolve, reject) => {
+            settle =
+              lateOutcome === 'resolved'
+                ? resolve
+                : () => reject(new Error('fixture late cleanup failure'));
+          })
+        );
+        revokeOwnedGrants.onSecondCall().resolves();
+        await assert.isRejected(controller.facade.createAndShare({title: 'First board'}));
+        await clock.tickAsync(30_000);
+
+        const blocked = await assert.isRejected(
+          controller.facade.createAndShare({title: 'First board'})
+        );
+
+        assert.propertyVal(blocked, 'code', 'WHITEBOARD_CLEANUP_FAILED');
+        assert.calledOnceWithExactly(revokeOwnedGrants);
+        assert.calledOnce(sharing.create);
+        assert.calledOnce(sharing.prepare);
+        assert.calledOnce(sharing.start);
+
+        settle();
+        await clock.tickAsync(0);
+        await confirmSavedBoardRetry(lateOutcome === 'resolved' ? 1 : 2);
+      });
+    }
   });
 
   it('does not retry a saved board against a different presentation', async () => {
@@ -980,6 +1088,7 @@ describe('Whiteboard SDK host session', () => {
     const connection = {
       binding: 'fixture-binding',
       connected: true,
+      socket: new Socket(),
       on: sinon.spy(),
       off: sinon.spy(),
       disconnect: sinon.stub().resolves(),
@@ -1198,8 +1307,12 @@ describe('Whiteboard SDK host session', () => {
         envelope: {channelId: 'first', encryptionKeyUrl: key},
       };
 
-      receive({headers: {route: 'unrelated-binding'}, data});
-      receive({headers: {route: connection.binding}, data});
+      ['unrelated-binding', connection.binding].forEach((route) => {
+        const envelope = {headers: {route}, data};
+
+        connection.socket.emit('message', {data: envelope});
+        receive(envelope);
+      });
 
       return {body: {items: [{encryptionKeyUrl: key, payload: 'encrypted snapshot'}]}};
     });
@@ -1267,6 +1380,207 @@ describe('Whiteboard SDK host session', () => {
 
     assert.calledOnce(connection.disconnect);
     assert.isFalse(channels.has('first'));
+  });
+
+  it('reloads after a sequence gap on the connected socket and drops superseded activity', async () => {
+    const {webex, connection, getContents, register, decryptText, publishEncrypted} = fixture();
+    const {signal} = new AbortController();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const received = sinon.spy();
+    const mercuryState = sinon.spy();
+    let beganSnapshot;
+    let finishSnapshot;
+    const snapshotStarted = new Promise((resolve) => {
+      beganSnapshot = resolve;
+    });
+
+    getContents.onSecondCall().callsFake(() => {
+      beganSnapshot();
+
+      return new Promise((resolve) => {
+        finishSnapshot = resolve;
+      });
+    });
+    getContents.onThirdCall().resolves({
+      body: {items: [{payload: 'encrypted current snapshot', encryptionKeyUrl: key}]},
+    });
+    decryptText.withArgs(key, 'encrypted current snapshot').resolves('current snapshot');
+    session.networking.subscribe(received, mercuryState);
+
+    try {
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      const emitSequenceMismatch = () => connection.socket.emit('sequence-mismatch');
+      const [, receive] = connection.on.withArgs('event:board.activity').firstCall.args;
+      const sendActivity = (message) => {
+        const envelope = {
+          headers: {route: connection.binding},
+          data: {
+            eventType: 'board.activity',
+            envelope: {channelId: 'first', encryptionKeyUrl: key},
+            payload: {message},
+          },
+        };
+
+        connection.socket.emit('message', {data: envelope});
+        receive(envelope);
+      };
+
+      emitSequenceMismatch();
+      emitSequenceMismatch();
+      assert.isTrue(connection.connected);
+      assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+      const reload = session.networking.handleRequest('whiteboard.getContent', {}, signal);
+
+      reload.catch(() => undefined);
+      await snapshotStarted;
+      sendActivity('superseded activity');
+      emitSequenceMismatch();
+      sendActivity('current activity');
+      assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+      const blockedWrite = await assert.isRejected(
+        session.networking.handleRequest(
+          'whiteboard.publishRealtimeMessage',
+          {message: 'before reload'},
+          signal
+        )
+      );
+
+      assert.propertyVal(blockedWrite, 'code', 'WHITEBOARD_STATE_UNAVAILABLE');
+      assert.notCalled(received);
+      finishSnapshot({
+        body: {items: [{payload: 'encrypted superseded snapshot', encryptionKeyUrl: key}]},
+      });
+      assert.deepEqual(await reload, {content: ['current snapshot']});
+      assert.callCount(getContents, 3);
+      assert.calledOnce(register);
+      assert.calledOnceWithExactly(received, JSON.stringify({message: 'current activity'}));
+      await session.networking.handleRequest(
+        'whiteboard.publishRealtimeMessage',
+        {message: 'after reload'},
+        signal
+      );
+      assert.calledOnce(publishEncrypted);
+    } finally {
+      await session.close();
+    }
+  });
+
+  ['sequence gap', 'socket reconnect', 'socket switchover'].forEach((recovery) => {
+    it(`drops activity decrypted after a ${recovery} when it arrived before recovery`, async () => {
+      const {webex, connection} = fixture();
+      const {signal} = new AbortController();
+      const session = createHostWhiteboardSession(webex, boardUrl);
+      const received = sinon.spy();
+      const mercuryState = sinon.spy();
+      let decryptStarted;
+      let resolveDecryption;
+      const decrypting = new Promise((resolve) => {
+        decryptStarted = resolve;
+      });
+      const board = {
+        processActivityEvent: Board.prototype.processActivityEvent,
+        decryptSingleContent: (_key, payload) => {
+          if (payload === 'before recovery') {
+            decryptStarted();
+
+            return new Promise((resolve) => {
+              resolveDecryption = resolve;
+            });
+          }
+
+          return Promise.resolve({message: payload});
+        },
+      };
+      const mercury = {
+        webex: {internal: {board}},
+        _getEventHandlers: Mercury.prototype._getEventHandlers,
+        _setTimeOffset: sinon.spy(),
+        _applyOverrides: sinon.spy(),
+        _emit(name, envelope) {
+          if (name === 'event:board.activity') {
+            connection.on.withArgs(name).firstCall.args[1](envelope);
+          }
+        },
+      };
+      const prepareSocket = (socket) => {
+        socket.logger = {debug: sinon.spy(), warn: sinon.spy()};
+        sinon.stub(socket, '_acknowledge');
+
+        return socket;
+      };
+      const emitActivity = (socket, sequenceNumber, payload) => {
+        let processing;
+
+        socket.prependOnceListener('message', (event) => {
+          processing = Mercury.prototype._onmessage.call(mercury, event);
+        });
+        socket.onmessage({
+          data: JSON.stringify({
+            sequenceNumber,
+            headers: {route: connection.binding},
+            data: {
+              eventType: 'board.activity',
+              envelope: {channelId: 'first', encryptionKeyUrl: key},
+              payload,
+            },
+          }),
+        });
+
+        return processing;
+      };
+
+      session.networking.subscribe(received, mercuryState);
+      try {
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        const originalSocket = prepareSocket(connection.socket);
+        const oldActivity = emitActivity(originalSocket, 8, 'before recovery');
+
+        await decrypting;
+        if (recovery === 'sequence gap') {
+          await emitActivity(originalSocket, 10, 'current activity');
+        } else {
+          const replacement = prepareSocket(new Socket());
+          const observeSocket = connection.on.withArgs('change:socket').firstCall.args[1];
+
+          if (recovery === 'socket reconnect') {
+            connection.connected = false;
+            connection.socket = null;
+            observeSocket();
+            connection.on.withArgs('offline').firstCall.args[1]();
+          } else {
+            await emitActivity(replacement, 7, 'speculative activity');
+          }
+
+          connection.socket = replacement;
+          observeSocket();
+          if (recovery === 'socket reconnect') {
+            connection.connected = true;
+            connection.on.withArgs('online').firstCall.args[1]();
+          }
+          assert.equal(originalSocket.listenerCount('message'), 0);
+          await emitActivity(replacement, 8, 'current activity');
+        }
+
+        assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+        assert.notCalled(received);
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        if (recovery === 'socket switchover') {
+          // Mercury forwards late sequence gaps from a retained socket through the channel.
+          originalSocket.on('sequence-mismatch', () => {
+            connection.on.withArgs('sequence-mismatch').firstCall?.args[1]();
+          });
+          originalSocket.emit('sequence-mismatch');
+          assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+        }
+        resolveDecryption({message: 'before recovery'});
+        await oldActivity;
+        assert.calledOnceWithExactly(received, JSON.stringify({message: 'current activity'}));
+      } finally {
+        await session.close();
+        assert.equal(connection.socket.listenerCount('message'), 0);
+        assert.equal(connection.socket.listenerCount('sequence-mismatch'), 0);
+      }
+    });
   });
 
   it('requires a fresh same-board snapshot after reconnect before allowing writes', async () => {
@@ -1494,6 +1808,208 @@ describe('Whiteboard SDK host session', () => {
       }
     });
   }
+
+  for (const outcome of ['resolve', 'reject']) {
+    it(`keeps a timed-out save serialized until its POST ${outcome}s`, async () => {
+      const {webex, request, encryptText} = fixture();
+      const clock = sinon.useFakeTimers();
+      const session = createHostWhiteboardSession(webex, boardUrl);
+      const {signal} = new AbortController();
+      const saveRequest = new AbortController();
+      const post = request.withArgs(sinon.match({method: 'POST', uri: `${boardUrl}/contents`}));
+      let finish;
+      let fail;
+      let started;
+      const writing = new Promise((resolve) => {
+        started = resolve;
+      });
+
+      post.onFirstCall().callsFake(() => {
+        started();
+        return new Promise((resolve, reject) => {
+          finish = resolve;
+          fail = reject;
+        });
+      });
+      webex.internal.board.config.numberContentsPerPageForAdd = 1;
+      session.networking.subscribe(sinon.spy());
+
+      try {
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        const cancelled = assert.isRejected(
+          session.networking.handleRequest(
+            'whiteboard.addContents',
+            {messages: ['first draft', 'cancelled page'], format},
+            saveRequest.signal
+          )
+        );
+
+        await writing;
+        setTimeout(() => saveRequest.abort(), 20_000);
+        await clock.tickAsync(20_000);
+        assert.propertyVal(await cancelled, 'code', 'WHITEBOARD_ABORTED');
+        const next = session.networking.handleRequest(
+          'whiteboard.addContents',
+          {messages: ['next draft'], format},
+          signal
+        );
+
+        await clock.tickAsync(0);
+        assert.calledOnce(post);
+        if (outcome === 'resolve') finish({body: {}});
+        else fail(new Error('Uncertain save transport failure'));
+        assert.deepEqual(await next, {});
+        assert.calledTwice(post);
+        assert.calledOnceWithExactly(encryptText.withArgs(key, 'first draft'), key, 'first draft');
+        assert.calledOnceWithExactly(encryptText.withArgs(key, 'next draft'), key, 'next draft');
+        assert.notCalled(encryptText.withArgs(key, 'cancelled page'));
+      } finally {
+        finish?.({body: {}});
+        await session.close();
+        clock.restore();
+      }
+    });
+  }
+
+  it('reopens during a stalled save and reloads before resuming outbound edits', async () => {
+    const {webex, request, getContents, publishEncrypted} = fixture();
+    const clock = sinon.useFakeTimers();
+    const first = createHostWhiteboardSession(webex, boardUrl);
+    const retry = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const mercuryState = sinon.spy();
+    const post = request.withArgs(sinon.match({method: 'POST', uri: `${boardUrl}/contents`}));
+    let finish;
+    let started;
+    const writing = new Promise((resolve) => {
+      started = resolve;
+    });
+
+    post.onFirstCall().callsFake(() => {
+      started();
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    first.networking.subscribe(sinon.spy());
+
+    try {
+      await first.networking.handleRequest('whiteboard.getContent', {}, signal);
+      const cancelled = assert.isRejected(
+        first.networking.handleRequest(
+          'whiteboard.addContents',
+          {messages: ['retired draft'], format},
+          signal
+        )
+      );
+
+      await writing;
+      await first.close();
+      assert.propertyVal(await cancelled, 'code', 'WHITEBOARD_ABORTED');
+      retry.networking.subscribe(sinon.spy(), mercuryState);
+      const snapshot = retry.networking.handleRequest('whiteboard.getContent', {}, signal);
+
+      await clock.tickAsync(0);
+      assert.calledTwice(getContents);
+      assert.deepEqual(await snapshot, {content: ['']});
+      assert.propertyVal(
+        await assert.isRejected(
+          retry.networking.handleRequest(
+            'whiteboard.addContents',
+            {messages: ['new editor draft'], format},
+            signal
+          )
+        ),
+        'code',
+        'WHITEBOARD_STATE_UNAVAILABLE'
+      );
+      assert.propertyVal(
+        await assert.isRejected(
+          retry.networking.handleRequest(
+            'whiteboard.publishRealtimeMessage',
+            {message: 'outbound edit'},
+            signal
+          )
+        ),
+        'code',
+        'WHITEBOARD_STATE_UNAVAILABLE'
+      );
+      assert.notCalled(publishEncrypted);
+      assert.calledOnce(post);
+      assert.notCalled(mercuryState);
+
+      getContents.onThirdCall().resolves({
+        body: {items: [{payload: 'encrypted retired draft', encryptionKeyUrl: key}]},
+      });
+      finish({body: {}});
+      await clock.tickAsync(0);
+      assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+      assert.deepEqual(await retry.networking.handleRequest('whiteboard.getContent', {}, signal), {
+        content: ['persisted native string'],
+      });
+      await retry.networking.handleRequest(
+        'whiteboard.addContents',
+        {messages: ['new editor draft'], format},
+        signal
+      );
+      assert.calledTwice(post);
+    } finally {
+      finish?.({body: {}});
+      await Promise.all([first.close(), retry.close()]);
+      clock.restore();
+    }
+  });
+
+  it('removes its channel after failed disconnect so the same board can reopen', async () => {
+    const {webex, connection, channels, register} = fixture();
+    const first = createHostWhiteboardSession(webex, boardUrl);
+    const retry = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+
+    first.networking.subscribe(sinon.spy());
+    try {
+      await first.networking.handleRequest('whiteboard.getContent', {}, signal);
+      connection.disconnect.rejects(new Error('Fixture disconnect failure'));
+      await first.close();
+      assert.calledOnce(connection.disconnect);
+      assert.isFalse(channels.has('first'));
+      retry.networking.subscribe(sinon.spy());
+      assert.deepEqual(await retry.networking.handleRequest('whiteboard.getContent', {}, signal), {
+        content: [''],
+      });
+      assert.calledTwice(register);
+    } finally {
+      await Promise.all([first.close(), retry.close()]);
+    }
+  });
+
+  it('preserves a replacement channel when an earlier disconnect rejects', async () => {
+    const {webex, connection, channels} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const replacement = {disconnect: sinon.stub().resolves()};
+    let fail;
+
+    session.networking.subscribe(sinon.spy());
+    try {
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      connection.disconnect.returns(
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        })
+      );
+      const closing = session.close();
+
+      channels.set('first', replacement);
+      fail(new Error('Fixture disconnect failure'));
+      await closing;
+      assert.strictEqual(channels.get('first'), replacement);
+      assert.notCalled(replacement.disconnect);
+    } finally {
+      fail?.(new Error('Fixture disconnect failure'));
+      await session.close();
+    }
+  });
 
   it('cancels a pending Mercury connection so the editor can reopen the same board', async () => {
     const {webex, connection, channels} = fixture();

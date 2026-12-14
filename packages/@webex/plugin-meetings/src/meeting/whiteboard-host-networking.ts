@@ -17,6 +17,10 @@ const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 const connectionOwners = new WeakMap<object, Map<string, symbol>>();
 
 type Dictionary = Record<string, unknown>;
+type PersistenceQueue = {tail: Promise<void>; settledListeners: Set<() => void>};
+
+const persistenceQueues = new WeakMap<object, Map<string, PersistenceQueue>>();
+
 type BoardFormat = {version: string; capabilities: string[]};
 type BoardChannel = {
   channelUrl: string;
@@ -29,9 +33,15 @@ type BoardChannel = {
   creatorId?: string;
   createdTime?: string;
 };
+type RealtimeSocketEvent = 'message' | 'sequence-mismatch';
+type RealtimeSocket = {
+  on(event: RealtimeSocketEvent, callback: (event?: unknown) => void): void;
+  removeListener(event: RealtimeSocketEvent, callback: (event?: unknown) => void): void;
+};
 type RealtimeChannel = {
   binding: string;
   connected: boolean;
+  socket?: RealtimeSocket | null;
   on(event: string, callback: (event?: unknown) => void): void;
   off(event: string, callback: (event?: unknown) => void): void;
   disconnect(): Promise<unknown>;
@@ -248,6 +258,8 @@ export default function createHostWhiteboardSession(
   let metadata: Promise<BoardChannel> | undefined;
   let channel: BoardChannel | undefined;
   let connection: RealtimeChannel | undefined;
+  let ingressSocket: RealtimeSocket | undefined;
+  const ingressGenerations = new WeakMap<object, {socket: RealtimeSocket; generation: number}>();
   let setup: Promise<void> | undefined;
   let cleanup: Promise<void> | undefined;
   let subscriber: ((message: string) => void) | undefined;
@@ -255,15 +267,16 @@ export default function createHostWhiteboardSession(
   let reconnect: {promise: Promise<void>; resolve: () => void} | undefined;
   let mercuryGeneration = 0;
   let onlineNotificationPending = false;
+  let snapshotRecoveryPending = false;
   let loaded = false;
   let loading = false;
   let desynced = false;
   let pending: string[] = [];
   let pendingLength = 0;
+  let pendingPersistence: PersistenceQueue | undefined;
   let receiveQueue = Promise.resolve();
   let receiveCount = 0;
   let receiveLength = 0;
-  let persistQueue = Promise.resolve();
 
   /**
    * Checks session and request cancellation before any work with remote effects.
@@ -356,6 +369,14 @@ export default function createHostWhiteboardSession(
     loaded = false;
   }
 
+  /** @returns {void} Invalidates the snapshot and activity captured before a Mercury gap. */
+  function invalidateSnapshot(): void {
+    mercuryGeneration += 1;
+    markDesynced();
+    pending = [];
+    pendingLength = 0;
+  }
+
   /** @returns {boolean} Whether the Board channel still belongs to this session. */
   function ownsConnection(): boolean {
     return Boolean(
@@ -376,10 +397,8 @@ export default function createHostWhiteboardSession(
     });
 
     reconnect = {promise, resolve};
-    mercuryGeneration += 1;
-    markDesynced();
-    pending = [];
-    pendingLength = 0;
+    snapshotRecoveryPending = false;
+    invalidateSnapshot();
     if (!onlineNotificationPending) mercurySubscriber?.('offline');
     onlineNotificationPending = false;
   }
@@ -402,6 +421,37 @@ export default function createHostWhiteboardSession(
     onlineNotificationPending = true;
     resolve();
     notifyMercuryOnline();
+  }
+
+  /** @returns {void} Requests a fresh snapshot on the current socket. */
+  function requestSnapshotRecovery(): void {
+    if (reconnect || !connection?.connected || !ownsConnection()) return;
+
+    // Every recovery request invalidates the snapshot and activity already in flight.
+    invalidateSnapshot();
+    if (snapshotRecoveryPending) return;
+
+    snapshotRecoveryPending = true;
+    if (!onlineNotificationPending) mercurySubscriber?.('offline');
+    onlineNotificationPending = true;
+    notifyMercuryOnline();
+  }
+
+  /** @returns {void} Refreshes a provisional snapshot once the earlier writes settle. */
+  function onPersistenceSettled(): void {
+    pendingPersistence = undefined;
+    if (loading) invalidateSnapshot();
+    else requestSnapshotRecovery();
+  }
+
+  /** @returns {void} Allows reading during a stalled save and defers outbound edits. */
+  function observePendingPersistence(): void {
+    const queue = persistenceQueues.get(realtime)?.get(boardUrl);
+
+    if (queue && !pendingPersistence) {
+      pendingPersistence = queue;
+      queue.settledListeners.add(onPersistenceSettled);
+    }
   }
 
   /**
@@ -432,6 +482,51 @@ export default function createHostWhiteboardSession(
   }
 
   /**
+   * Records the original socket and generation before Mercury's asynchronous activity transform.
+   * @param {RealtimeSocket} this The SDK Socket that emitted the event.
+   * @param {unknown} event The SDK Socket event containing the original Mercury envelope.
+   * @returns {void}
+   */
+  function recordActivityIngress(this: RealtimeSocket, event?: unknown): void {
+    if (
+      this === ingressSocket &&
+      isRecord(event) &&
+      isRecord(event.data) &&
+      isRecord(event.data.data) &&
+      event.data.data.eventType === 'board.activity'
+    ) {
+      // Mercury forwards this same envelope after processing its payload.
+      ingressGenerations.set(event.data, {socket: this, generation: mercuryGeneration});
+    }
+  }
+
+  /**
+   * Handles a sequence gap only on the active SDK Socket.
+   * @param {RealtimeSocket} this The SDK Socket that emitted the event.
+   * @returns {void}
+   */
+  function onSocketSequenceMismatch(this: RealtimeSocket): void {
+    if (this === ingressSocket) requestSnapshotRecovery();
+  }
+
+  /** @returns {void} Tracks activity on the active socket of the owned Board connection. */
+  function observeIngressSocket(): void {
+    const socket = connection?.socket ?? undefined;
+
+    if (socket === ingressSocket) return;
+
+    const replacingSocket = Boolean(ingressSocket && socket);
+
+    ingressSocket?.removeListener('message', recordActivityIngress);
+    ingressSocket?.removeListener('sequence-mismatch', onSocketSequenceMismatch);
+    ingressSocket = socket;
+    ingressSocket?.on('message', recordActivityIngress);
+    ingressSocket?.on('sequence-mismatch', onSocketSequenceMismatch);
+    // A make-before-break switchover can skip activity before the new socket becomes active.
+    if (replacingSocket) requestSnapshotRecovery();
+  }
+
+  /**
    * Verifies the dedicated connection's route before relaying Board activity.
    * @param {unknown} event The Board Mercury event.
    * @returns {void}
@@ -440,6 +535,12 @@ export default function createHostWhiteboardSession(
     if (reconnect || !isRecord(event) || !isRecord(event.headers) || !isRecord(event.data)) {
       return;
     }
+    const ingress = ingressGenerations.get(event);
+
+    if (!ingress || ingress.socket !== ingressSocket || ingress.generation !== mercuryGeneration) {
+      return;
+    }
+
     const {data} = event;
 
     if (
@@ -486,7 +587,7 @@ export default function createHostWhiteboardSession(
     const {defaultEncryptionKeyUrl: key} = channel;
     const activity = message;
     const dataLength = activity.length;
-    const generation = mercuryGeneration;
+    const {socket, generation} = ingress;
 
     receiveCount += 1;
     receiveLength += dataLength;
@@ -494,16 +595,20 @@ export default function createHostWhiteboardSession(
     receiveQueue = receiveQueue
       .then(async () => {
         assertActive();
-        if (generation !== mercuryGeneration) return;
+        if (generation !== mercuryGeneration || socket !== ingressSocket) return;
 
         const plaintext = encrypted
           ? await webex.internal.encryption.decryptText(key, activity)
           : activity;
 
-        if (generation === mercuryGeneration) deliver(plaintext);
+        if (generation === mercuryGeneration && socket === ingressSocket) deliver(plaintext);
       })
       .catch(() => {
-        if (!lifetime.signal.aborted && generation === mercuryGeneration) {
+        if (
+          !lifetime.signal.aborted &&
+          generation === mercuryGeneration &&
+          socket === ingressSocket
+        ) {
           markDesynced();
         }
       })
@@ -521,7 +626,10 @@ export default function createHostWhiteboardSession(
     connection?.off('event:board.activity', receive);
     connection?.off('offline', onMercuryOffline);
     connection?.off('online', onMercuryOnline);
-    connection?.off('sequence-mismatch', markDesynced);
+    connection?.off('change:socket', observeIngressSocket);
+    ingressSocket?.removeListener('message', recordActivityIngress);
+    ingressSocket?.removeListener('sequence-mismatch', onSocketSequenceMismatch);
+    ingressSocket = undefined;
   }
 
   /**
@@ -609,7 +717,8 @@ export default function createHostWhiteboardSession(
     connection.on('event:board.activity', receive);
     connection.on('offline', onMercuryOffline);
     connection.on('online', onMercuryOnline);
-    connection.on('sequence-mismatch', markDesynced);
+    connection.on('change:socket', observeIngressSocket);
+    observeIngressSocket();
     await realtime.connectByOpenNewMercuryConnection(board);
     assertActive();
   }
@@ -692,6 +801,7 @@ export default function createHostWhiteboardSession(
 
       desynced = false;
       try {
+        observePendingPersistence();
         const content = await fetchBoardContent(signal);
 
         await wait(receiveQueue, signal);
@@ -728,12 +838,16 @@ export default function createHostWhiteboardSession(
         setup = connect(board);
       }
       await wait(setup, signal, 'board-realtime');
-      const {content, generation} = await loadCurrentSnapshot(signal);
+      let snapshot: Awaited<ReturnType<typeof loadCurrentSnapshot>>;
 
-      assertActive(signal);
+      do {
+        snapshot = await loadCurrentSnapshot(signal);
+        assertActive(signal);
+      } while (snapshot.generation !== mercuryGeneration);
 
-      if (generation === mercuryGeneration && !onlineNotificationPending) {
+      if (!onlineNotificationPending) {
         loaded = true;
+        snapshotRecoveryPending = false;
         const messages = pending;
 
         pending = [];
@@ -742,9 +856,10 @@ export default function createHostWhiteboardSession(
         messages.forEach((message) => subscriber?.(message));
       }
 
-      return {content};
+      return {content: snapshot.content};
     } catch (error) {
       markDesynced();
+      if (!onlineNotificationPending) snapshotRecoveryPending = false;
       throw openError('board-content', error);
     } finally {
       loading = false;
@@ -759,7 +874,7 @@ export default function createHostWhiteboardSession(
    * @returns {Promise<Dictionary>} HTTP completion, without implying realtime delivery.
    */
   async function addContents(params: Dictionary, signal: AbortSignal): Promise<Dictionary> {
-    if (!loaded || desynced) {
+    if (!loaded || desynced || pendingPersistence) {
       throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
     }
 
@@ -775,9 +890,19 @@ export default function createHostWhiteboardSession(
       throw hostError('WHITEBOARD_INVALID_ARGUMENT');
     }
     const format = {version: board.format.version, capabilities: []};
-    const persist = persistQueue.then(async () => {
+    let queues = persistenceQueues.get(realtime);
+
+    if (!queues) {
+      queues = new Map();
+      persistenceQueues.set(realtime, queues);
+    }
+    const queue = queues.get(boardUrl) || {
+      tail: Promise.resolve(),
+      settledListeners: new Set<() => void>(),
+    };
+    const persist = queue.tail.then(async () => {
       assertActive(signal);
-      if (!loaded || desynced || generation !== mercuryGeneration) {
+      if (!loaded || desynced || pendingPersistence || generation !== mercuryGeneration) {
         throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
       }
       const pageSize = Math.max(
@@ -786,6 +911,7 @@ export default function createHostWhiteboardSession(
       );
 
       for (let offset = 0; offset < messages.length; offset += pageSize) {
+        assertActive(signal);
         const body = await wait(
           Promise.all(
             messages.slice(offset, offset + pageSize).map(async (message) => ({
@@ -803,14 +929,26 @@ export default function createHostWhiteboardSession(
         );
 
         assertActive(signal);
-        if (generation !== mercuryGeneration) {
+        if (pendingPersistence || generation !== mercuryGeneration) {
           throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
         }
-        await wait(webex.request({method: 'POST', uri: `${boardUrl}/contents`, body}), signal);
+        // The POST can still complete after the editor request times out.
+        await webex.request({method: 'POST', uri: `${boardUrl}/contents`, body});
       }
     });
 
-    persistQueue = persist.catch(() => undefined);
+    const tail = persist.catch(() => undefined);
+    const boardQueues = queues;
+
+    queue.tail = tail;
+    boardQueues.set(boardUrl, queue);
+    tail.then(() => {
+      if (queue.tail === tail) {
+        boardQueues.delete(boardUrl);
+        queue.settledListeners.forEach((notify) => notify());
+        queue.settledListeners.clear();
+      }
+    });
     await wait(persist, signal);
 
     return {};
@@ -821,21 +959,31 @@ export default function createHostWhiteboardSession(
    * @returns {Promise<void>} Cleanup completion.
    */
   async function disconnect(): Promise<void> {
+    const board = channel;
+    const ownedConnection = connection;
+
     try {
       if (
-        connection &&
-        channel &&
-        realtime.realtimeChannels.get(channel.channelId) === connection
+        ownedConnection &&
+        board &&
+        realtime.realtimeChannels.get(board.channelId) === ownedConnection
       ) {
         // Mercury cancels pending connect and reconnect attempts in disconnect().
-        await connection.disconnect();
-        if (realtime.realtimeChannels.get(channel.channelId) === connection) {
-          realtime.realtimeChannels.remove(channel.channelId);
-        }
+        await ownedConnection.disconnect();
       }
     } finally {
-      if (channel && connectionOwners.get(realtime)?.get(channel.channelId) === owner) {
-        connectionOwners.get(realtime)?.delete(channel.channelId);
+      try {
+        if (
+          board &&
+          ownedConnection &&
+          realtime.realtimeChannels.get(board.channelId) === ownedConnection
+        ) {
+          realtime.realtimeChannels.remove(board.channelId);
+        }
+      } finally {
+        if (board && connectionOwners.get(realtime)?.get(board.channelId) === owner) {
+          connectionOwners.get(realtime)?.delete(board.channelId);
+        }
       }
     }
   }
@@ -849,6 +997,8 @@ export default function createHostWhiteboardSession(
       lifetime.abort();
       subscriber = undefined;
       mercurySubscriber = undefined;
+      pendingPersistence?.settledListeners.delete(onPersistenceSettled);
+      pendingPersistence = undefined;
       pending = [];
       pendingLength = 0;
       removeListeners();
@@ -939,6 +1089,7 @@ export default function createHostWhiteboardSession(
         params.message.length > MAX_MESSAGE_LENGTH ||
         !loaded ||
         desynced ||
+        pendingPersistence ||
         !channel
       ) {
         throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
@@ -954,7 +1105,13 @@ export default function createHostWhiteboardSession(
         Promise.resolve()
           .then(() => {
             assertActive(signal);
-            if (desynced || !loaded || generation !== mercuryGeneration || !ownsConnection()) {
+            if (
+              desynced ||
+              !loaded ||
+              pendingPersistence ||
+              generation !== mercuryGeneration ||
+              !ownsConnection()
+            ) {
               throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
             }
             if (!connection?.connected) {

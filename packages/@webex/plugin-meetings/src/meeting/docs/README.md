@@ -195,6 +195,9 @@ Hosted create, replace, and meeting-wide release are unavailable until a product
 can enforce the service floor conditions. Start needs an atomic idle condition across whiteboard
 and screen share. Replacement and release need a server-enforced identity for the captured grant.
 Requests with uncertain outcomes require reconciliation before the SDK can send another mutation.
+Authorization cleanup retains the operation's exact grant until its revoke request succeeds.
+A settled cleanup failure can be retried explicitly without creating another board. If the bounded
+cleanup wait expires while the revoke is still pending, retries do not issue an overlapping revoke.
 
 `WEBEX_LOCAL_WHITEBOARD_TEST=1` enables the development server's isolated meeting test at
 `https://localhost:8000/samples/browser-plugin-meetings/`. Use a regular non-Space meeting. Each
@@ -214,11 +217,14 @@ the current board and device before sending the same floor release as the Web Cl
 participant closes the editor on the confirmed meeting update. The saved board remains available.
 Open failures distinguish Board registration, socket route validation, and connection setup, and
 may include an HTTP status. The SDK checks Board-provided socket destinations against Webex
-service discovery or the registered device's Mercury origin. An editor retry cancels and retires
-its earlier connection before opening a new one. When the board's Mercury connection drops, the
-SDK signals the mounted editor. On reconnect, the editor fetches a fresh saved snapshot of the same
-board before live activity resumes. Failed realtime sends are reported to the editor and each
-persisted write retains its own outcome. A participant who joined through signaling alone can
+service discovery or the registered device's Mercury origin. An editor retry retires its earlier
+connection before opening a new one. The SDK removes only the owned channel even if socket cleanup
+fails. After a Mercury reconnect or a sequence gap on a connected socket, the editor fetches a
+fresh saved snapshot of the same board. Activity received on a retired socket or before the gap
+is discarded even if its decryption completes later. Writes from one SDK client stay in order
+across editor timeouts and reopens. If a save is still pending, the editor can load the saved
+snapshot and receive incoming activity. The SDK rejects outbound edits until that request settles
+and the editor loads a fresh snapshot. A participant who joined through signaling alone can
 recover the board through its Mercury connection while Locus still confirms meeting membership.
 Automatic meeting media recovery requires a current device media session and a WebRTC connection.
 If Locus removes the device due to inactivity and media recovery is unavailable, the SDK emits

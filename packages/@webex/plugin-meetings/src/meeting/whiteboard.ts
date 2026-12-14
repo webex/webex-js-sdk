@@ -227,7 +227,7 @@ interface ShareIntent {
   authorization?: WhiteboardShareAuthorization;
   start: 'not-started' | 'uncertain' | 'confirmed';
   presentation?: WhiteboardPresentation;
-  cleanup?: Promise<void>;
+  cleanup?: {promise: Promise<void>; settled: boolean};
 }
 
 interface Operation {
@@ -712,28 +712,37 @@ export default class WhiteboardController {
   /**
    * Cleanup is targeted and attempted only after a known safe outcome.
    * @param {ShareIntent} intent Owned authorization record.
+   * @param {boolean} retrySettled Whether an explicit retry may repeat a settled attempt.
    * @returns {Promise<void>} The bounded targeted cleanup result.
    */
-  private cleanup(intent: ShareIntent): Promise<void> {
+  private cleanup(intent: ShareIntent, retrySettled = false): Promise<void> {
     if (!intent.authorization) {
       if (intent.creation !== 'unknown' && this.retryIntent !== intent) this.intents.delete(intent);
 
       return Promise.resolve();
     }
-    if (!intent.cleanup) {
+    if (!intent.cleanup || (retrySettled && intent.cleanup.settled)) {
       const {authorization} = intent;
+      const attempt: NonNullable<ShareIntent['cleanup']> = {
+        settled: false,
+        promise: this.boundedCleanup(
+          Promise.resolve()
+            .then(() => authorization.revokeOwnedGrants())
+            .then(() => {
+              intent.authorization = undefined;
+              if (this.retryIntent !== intent) this.intents.delete(intent);
+            })
+            .finally(() => {
+              // A bounded caller wait can expire while the revoke request is still pending.
+              attempt.settled = true;
+            })
+        ),
+      };
 
-      intent.cleanup = this.boundedCleanup(
-        Promise.resolve()
-          .then(() => authorization.revokeOwnedGrants())
-          .then(() => {
-            intent.authorization = undefined;
-            if (this.retryIntent !== intent) this.intents.delete(intent);
-          })
-      );
+      intent.cleanup = attempt;
     }
 
-    return intent.cleanup;
+    return intent.cleanup.promise;
   }
 
   /**
@@ -783,7 +792,7 @@ export default class WhiteboardController {
       .catch((error) => {
         const {intent} = operation;
 
-        if (intent?.start === 'not-started' && intent.authorization) {
+        if (intent?.start === 'not-started' && intent.authorization && !intent.cleanup) {
           this.cleanup(intent).catch(() => undefined);
         }
         if (
@@ -943,7 +952,7 @@ export default class WhiteboardController {
       throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN');
     }
     if (intent.cleanup) {
-      await WhiteboardController.cancellable(intent.cleanup, operation);
+      await WhiteboardController.cancellable(this.cleanup(intent, true), operation);
       this.assertCurrent(operation);
       intent.cleanup = undefined;
     }
