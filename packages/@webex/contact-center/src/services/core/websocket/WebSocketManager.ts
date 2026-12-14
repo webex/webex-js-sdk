@@ -14,15 +14,10 @@ import {
   ALLOWED_ROUTING_NOTIFS_DOMAINS,
 } from '../constants';
 import {WEB_SOCKET_MANAGER_FILE} from '../../../constants';
-import {isAllowedUrlHost, isRecord} from '../Utils';
+import {isAllowedUrlHost} from '../Utils';
 
 const interrupted = (): Error =>
   Object.assign(new Error('WebSocket connection interrupted'), {name: 'AbortError'});
-
-const isPostauthCatalogAuthError = (error: unknown): boolean =>
-  isRecord(error) &&
-  ((error.statusCode === 401 && error.reason === 'invalid_access_token') ||
-    (error.statusCode === 403 && error.reason === 'access_denied'));
 
 /**
  * WebSocketManager handles the WebSocket connection for Contact Center operations.
@@ -116,11 +111,8 @@ export class WebSocketManager extends EventEmitter {
   ) {
     try {
       const services = this.webex.internal?.services;
-      const checkPostauthCatalog = Boolean(
-        reportPostauthCatalogAuthFailure &&
-          resource === SUBSCRIBE_API &&
-          services?.waitForPostauthService
-      );
+      const scopedRegistration =
+        reportPostauthCatalogAuthFailure === true && resource === SUBSCRIBE_API;
       // X-ORGANIZATION-ID header is only required for INT environments
       const isIntEnv = services?.isIntegrationEnvironment() || false;
       let orgId: string;
@@ -128,14 +120,11 @@ export class WebSocketManager extends EventEmitter {
         orgId = this.webex.credentials.getOrgId();
       } catch (error) {
         // An invalid grant can clear the credential before organization ID extraction.
-        if (checkPostauthCatalog) {
-          try {
-            await services.waitForPostauthService(WCC_API_GATEWAY);
-          } catch (catalogError) {
-            if (isPostauthCatalogAuthError(catalogError)) throw catalogError;
-          }
-        }
-        throw error;
+        const catalogError = scopedRegistration
+          ? await services?.getPostauthCatalogAuthError?.()
+          : undefined;
+
+        throw catalogError ?? error;
       }
 
       if (isIntEnv && orgId) {
@@ -152,7 +141,8 @@ export class WebSocketManager extends EventEmitter {
         body: connectionConfig,
         headers: isIntEnv && orgId ? {'X-ORGANIZATION-ID': orgId} : undefined,
         timeout: TIMEOUT_REQ,
-        ...(checkPostauthCatalog && {reportPostauthCatalogAuthFailure: true}),
+        ...(scopedRegistration &&
+          services?.waitForPostauthService && {reportPostauthCatalogAuthFailure: true}),
       });
       const {webSocketUrl} = subscribeResponse.body;
 

@@ -227,7 +227,7 @@ are no feature flags.
 | `MOD-037` | `scheduleRefresh` refreshes immediately when the time has passed, otherwise sets one timer for a random 60 to 90 percent of the remaining lifetime | The source documents a 60 to 90 percent window ahead of expiry; the reason for the randomization is not stated in code or tests | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | WHY for randomization not stated in code or tests. The result of the immediate or timed `refresh()` is not observed | Weak |
 | `MOD-038` | `invalidate` clears the refresh timer, unsets the supertoken, and removes every user token, logging and continuing on individual failures; it makes no network call | The code logs and continues on each failure, so invalidate does not stop part-way | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | none | Present |
 | `MOD-039` | `getClientToken` POSTs a `client_credentials` grant, default scope `webexsquare:admin`, with Basic client credentials and `shouldRefreshAccessToken: false`, returns a `Token`, and does not cache it; 400 responses map to grant errors | The source comment says such tokens have limited use and are deliberately not cached | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | The 400 branch is untested | Present |
-| `MOD-040` | The whole `Credentials` state is persisted through the storage decorator on every change and restored at startup into the parent's `credentials` slot | Not stated in code or tests; the decorator persists and restores the state | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | WHY not stated in code or tests. The test asserts the write and the delete; restore at startup is not asserted here | Weak |
+| `MOD-040` | The storage decorator persists the supertoken and the child tokens it owns after changes settle, then restores them at startup into the parent's `credentials` slot | A reload must use child tokens that belong to the current credential | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | Tests cover persisted writes, replacement followed by hydration, and deletion | Present |
 | `MOD-041` | `ready` becomes true when the SDK emits `loaded` | The session-flag comment says it becomes true once the loaded event fires | `src/lib/credentials/credentials.js` | none found | Gap: untested | Present |
 | `MOD-042` | `CredentialsConfig` derives broker URLs uncached from `idbroker.url` and `identity.url`, with environment overrides for `tokenUrl` and `revokeUrl` | The in-source comment says URLs are updated when the identity broker changes | `src/credentials-config.js` | `test/unit/spec/credentials/credentials.js` | Gap: no direct test of the derived properties or the environment fallbacks | Present |
 | `MOD-043` | `CredentialsConfig` allows extra properties | The in-source comment cites dynamic keys such as `jwtRefreshCallback` | `src/credentials-config.js` | `test/integration/spec/credentials/credentials.js` | The integration test sets a declared key only | Present |
@@ -256,9 +256,9 @@ a token flips to expired, which is why `getUserToken` waits on `isRefreshing`.
 revoke is logged; a failed removal during invalidate is logged. The one failure not absorbed is an
 OAuth error on the supertoken refresh, which wipes all tokens and signals the application.
 
-**Persistence is declarative.** `@persist('@')` on `initialize` writes the whole object after
-changes settle and `@waitForValue('@')` holds token-dependent methods until the restore attempt has
-finished. See Data, schema, and migration discipline.
+**Persistence is declarative.** `@persist('@')` on `initialize` writes the supertoken and child tokens
+it owns after changes settle. `@waitForValue('@')` holds token-dependent methods until the restore
+attempt has finished. See Data, schema, and migration discipline.
 
 ## Data flow and sequence coverage
 
@@ -560,7 +560,7 @@ accessors. A `Token` finds its SDK object through its parent or its collection, 
 | State or slice | Owner | Initial state | Transition triggers | Reset or persistence boundary |
 | --- | --- | --- | --- | --- |
 | `supertoken` | `Credentials` | Unset, or the token passed at construction or restored from storage | Constructor input, authorization plugins calling `set`, successful `refresh`, `invalidate`, OAuth refresh failure | Persisted; cleared by `invalidate` and by OAuth refresh failure |
-| `userTokens` | `Credentials` | Empty | `getUserToken` adds, `refresh` replaces, `invalidate` and OAuth refresh failure empty it | Persisted; the collection is keyed by sorted scope |
+| `userTokens` | `Credentials` | Empty | `getUserToken` adds, `refresh` replaces, `invalidate` and OAuth refresh failure empty it | The collection is keyed by sorted scope. Only children owned by the current supertoken are persisted |
 | `refreshTimer` | `Credentials` | Undefined | `scheduleRefresh` sets; `refresh` and `invalidate` clear | Session only; never persisted |
 | `isRefreshing` | `Credentials` | `false` | Set by the refresh flight for its duration | Session only |
 | `ready` | `Credentials` | `false` | SDK `loaded` event | Session only |
@@ -592,13 +592,15 @@ accessors. A `Token` finds its SDK object through its parent or its collection, 
   completes after the refresh flag falls, so it observes the post-refresh state. The persisted write
   is debounced to the next tick, so it reflects the state after one `set` has finished.
 - **Idempotency and retry:** `Credentials.refresh`, `Credentials.invalidate`, `Token.refresh`, and
-  `Token.revoke` return the in-progress promise to concurrent callers; `Token.downscope` and
-  `getUserToken` do so per scope. There is no retry anywhere; a failed refresh is retried only by the
-  next 401 replay or the next timer.
+  `Token.revoke` return the in-progress promise to concurrent callers. `Token.downscope` shares work
+  per scope. After storage loads, `getUserToken` shares selection work per active supertoken and
+  requested scope. If the supertoken changes during downscoping, a new caller can select a token
+  immediately. The older selection repeats with its original requested scope when it resumes.
+  A failed refresh is retried only by the next 401 replay or the next timer.
 - **Shared-state protection:** the single-flight decorators and `isRefreshing` serialize refresh;
-  nothing locks `userTokens`, so a `getUserToken` running before a refresh began can still add a token
-  after it. The `refreshTimer` is a single slot; `scheduleRefresh` does not cancel a handle already
-  in it.
+  `getUserToken` checks the source credential before adding a downscoped token and replaces known
+  stale cached tokens before reuse. The `refreshTimer` is a single slot; `scheduleRefresh` does not
+  cancel a handle already in it.
 - **Blocking restrictions:** the host `refreshCallback` and `jwtRefreshCallback` run inside the
   refresh flight, so a slow callback holds `getUserToken` for every scope. Nothing times them out.
 
@@ -606,7 +608,7 @@ accessors. A `Token` finds its SDK object through its parent or its collection, 
 
 | Store or schema | Owned entities or keys | Source of truth | Migration and compatibility rule |
 | --- | --- | --- | --- |
-| Bounded plugin store, namespace `Credentials`, key `@` | The serialized plugin: `supertoken` and each user token with every stored `Token` property, including `access_token` and `refresh_token` | `src/lib/credentials/credentials.js`, `src/lib/storage/make-webex-plugin-store.js` | None. Restore feeds the stored object to the parent's `credentials` slot, so the persisted shape is the current prop set and must stay readable by `initialize` |
+| Bounded plugin store, namespace `Credentials`, key `@` | The serialized supertoken and its child tokens with every stored `Token` property, including `access_token` and `refresh_token` | `src/lib/credentials/credentials.js`, `src/lib/storage/make-webex-plugin-store.js` | Restore feeds the stored object to the parent's `credentials` slot. The record format stays the same and does not store ownership markers |
 
 Session properties (`isRefreshing`, `ready`, `refreshTimer`, `Token._isExpired`, `previousToken`) are
 not serialized. The store walks the serialized object and drops empty arrays, and an entirely empty object

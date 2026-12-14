@@ -9,6 +9,8 @@ import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
 import {
+  assertPostauthCatalogAttemptActive,
+  getPostauthCatalogAuthError,
   startPostauthCatalogAttempt,
   trackPostauthCatalogRequest,
   trackPostauthCatalogUpdate,
@@ -382,11 +384,13 @@ const Services = WebexPlugin.extend({
     }
 
     // confirm catalog update for group is not in progress.
-    if (catalog.status[serviceGroup].collecting) {
+    const status = catalog.status[serviceGroup];
+
+    if (status.collecting) {
       return this.waitForCatalog(serviceGroup);
     }
 
-    catalog.status[serviceGroup].collecting = true;
+    status.collecting = true;
 
     if (serviceGroup === 'preauth') {
       const queryKey = query && Object.keys(query)[0];
@@ -410,39 +414,37 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    const postauthAttempt = !from ? startPostauthCatalogAttempt(this) : undefined;
+    const postauthAttempt = !from ? startPostauthCatalogAttempt(this, status) : undefined;
     const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
       ...(postauthAttempt && {postauthAttempt}),
-    })
-      .then((serviceHostMap) => {
-        const formattedServiceHostMap = this._formatReceivedHostmap(serviceHostMap);
-        // Build selection metadata for caching discrimination
-        let selectionMeta;
-        if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
-          const key = formattedQuery && Object.keys(formattedQuery || {})[0];
-          if (key) {
-            selectionMeta = {
-              selectionType: key,
-              selectionValue: formattedQuery[key],
-            };
-          }
+    }).then((serviceHostMap) => {
+      assertPostauthCatalogAttemptActive(postauthAttempt);
+      const formattedServiceHostMap = this._formatReceivedHostmap(serviceHostMap);
+      // Build selection metadata for caching discrimination
+      let selectionMeta;
+      if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
+        const key = formattedQuery && Object.keys(formattedQuery || {})[0];
+        if (key) {
+          selectionMeta = {
+            selectionType: key,
+            selectionValue: formattedQuery[key],
+          };
         }
-        this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
-        catalog.updateServiceUrls(serviceGroup, formattedServiceHostMap);
-        this.updateCredentialsConfig();
-        catalog.status[serviceGroup].collecting = false;
-      })
-      .catch((error) => {
-        catalog.status[serviceGroup].collecting = false;
+      }
+      this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
+      catalog.updateServiceUrls(serviceGroup, formattedServiceHostMap);
+      this.updateCredentialsConfig();
+    });
 
-        return Promise.reject(error);
-      });
-
-    return postauthAttempt ? trackPostauthCatalogUpdate(postauthAttempt, update) : update;
+    return postauthAttempt
+      ? trackPostauthCatalogUpdate(postauthAttempt, update)
+      : update.finally(() => {
+          status.collecting = false;
+        });
   },
 
   /**
@@ -891,6 +893,14 @@ const Services = WebexPlugin.extend({
    */
   waitForPostauthService(name) {
     return waitForPostauthService(this, name);
+  },
+
+  /**
+   * Read the auth outcome of the current postauth catalog attempt.
+   * @returns {Promise<Error | undefined>}
+   */
+  getPostauthCatalogAuthError() {
+    return getPostauthCatalogAuthError(this);
   },
 
   /**

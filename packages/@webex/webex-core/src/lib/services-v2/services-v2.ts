@@ -9,6 +9,8 @@ import fedRampServices from './service-fed-ramp';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 import {matchesCatalogUrl} from '../services/service-catalog';
 import {
+  assertPostauthCatalogAttemptActive,
+  getPostauthCatalogAuthError,
   startPostauthCatalogAttempt,
   trackPostauthCatalogRequest,
   trackPostauthCatalogUpdate,
@@ -323,11 +325,13 @@ const Services = WebexPlugin.extend({
         break;
     }
     // confirm catalog update for group is not in progress.
-    if (catalog.status?.[serviceGroup]?.collecting) {
+    const status = catalog.status[serviceGroup];
+
+    if (status.collecting) {
       return this.waitForCatalog(serviceGroup);
     }
 
-    catalog.status[serviceGroup].collecting = true;
+    status.collecting = true;
 
     if (serviceGroup === 'preauth') {
       const queryKey = query && Object.keys(query)[0];
@@ -351,42 +355,40 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    const postauthAttempt = !from ? startPostauthCatalogAttempt(this) : undefined;
+    const postauthAttempt = !from ? startPostauthCatalogAttempt(this, status) : undefined;
     const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
       ...(postauthAttempt && {postauthAttempt}),
-    })
-      .then((serviceHostMap: ServiceHostmap) => {
-        catalog.updateServiceGroups(
-          serviceGroup,
-          serviceHostMap?.services,
-          serviceHostMap?.timestamp
-        );
-        // Build selection metadata for caching discrimination (preauth/signin)
-        let selectionMeta: SelectionMeta | undefined;
-        if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
-          const key = formattedQuery && Object.keys(formattedQuery || {})[0];
-          if (key) {
-            selectionMeta = {
-              selectionType: key,
-              selectionValue: formattedQuery[key],
-            };
-          }
+    }).then((serviceHostMap: ServiceHostmap) => {
+      assertPostauthCatalogAttemptActive(postauthAttempt);
+      catalog.updateServiceGroups(
+        serviceGroup,
+        serviceHostMap?.services,
+        serviceHostMap?.timestamp
+      );
+      // Build selection metadata for caching discrimination (preauth/signin)
+      let selectionMeta: SelectionMeta | undefined;
+      if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
+        const key = formattedQuery && Object.keys(formattedQuery || {})[0];
+        if (key) {
+          selectionMeta = {
+            selectionType: key,
+            selectionValue: formattedQuery[key],
+          };
         }
-        this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
-        this.updateCredentialsConfig();
-        catalog.status[serviceGroup].collecting = false;
-      })
-      .catch((error) => {
-        catalog.status[serviceGroup].collecting = false;
+      }
+      this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
+      this.updateCredentialsConfig();
+    });
 
-        return Promise.reject(error);
-      });
-
-    return postauthAttempt ? trackPostauthCatalogUpdate(postauthAttempt, update) : update;
+    return postauthAttempt
+      ? trackPostauthCatalogUpdate(postauthAttempt, update)
+      : update.finally(() => {
+          status.collecting = false;
+        });
   },
 
   /**
@@ -902,6 +904,14 @@ const Services = WebexPlugin.extend({
   },
 
   /**
+   * Read the auth outcome of the current postauth catalog attempt.
+   * @returns {Promise<Error | undefined>}
+   */
+  getPostauthCatalogAuthError(): Promise<Error | undefined> {
+    return getPostauthCatalogAuthError(this);
+  },
+
+  /**
    * Looks up the hostname in the host catalog
    * and replaces it with the first host if it finds it
    * @param {string} uri
@@ -1326,7 +1336,11 @@ const Services = WebexPlugin.extend({
         )
       : fetchCatalog();
 
-    return responsePromise.then(({body}) => this._formatReceivedHostmap(body || {}));
+    return responsePromise.then(({body}) => {
+      assertPostauthCatalogAttemptActive(postauthAttempt);
+
+      return this._formatReceivedHostmap(body || {});
+    });
   },
 
   /**

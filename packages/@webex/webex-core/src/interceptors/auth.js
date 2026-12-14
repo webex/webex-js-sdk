@@ -45,12 +45,21 @@ export default class AuthInterceptor extends Interceptor {
         return options;
       }
 
-      return this.webex.credentials.getUserToken().then((token) => {
-        bindPostauthCatalogCredentials(options);
-        options.headers.authorization = token.toString();
+      const attachToken = (retry = true) =>
+        this.webex.credentials.getUserToken().then((token) => {
+          if (!bindPostauthCatalogCredentials(options, token)) {
+            // Sign-in can replace the credential after token selection has completed.
+            if (retry) return attachToken(false);
 
-        return options;
-      });
+            throw new Error('credentials: catalog token no longer belongs to the current session');
+          }
+
+          options.headers.authorization = token.toString();
+
+          return options;
+        });
+
+      return attachToken();
     });
   }
 

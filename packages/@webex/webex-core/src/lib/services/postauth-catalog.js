@@ -11,6 +11,32 @@ const LOOKUP_TIMEOUT_SECONDS = 5;
 // A refresh rotation can continue the same catalog request. A token supplied
 // by the application starts a new credential context.
 export const CATALOG_REFRESH_CREDENTIAL = Symbol('catalogRefreshCredential');
+// Ampersand's unset copies its options and retains only string keys.
+export const CATALOG_REFRESH_DENIAL = 'postauthCatalogRefreshDenial';
+
+/**
+ * Clear the catalog context on explicit credential invalidation, even if an
+ * earlier refresh failure has already unset the credential.
+ * @param {object} services
+ * @returns {void}
+ */
+export function invalidatePostauthCatalogContext(services) {
+  const state = catalogStates.get(services);
+
+  if (state) {
+    state.credentialRevision += 1;
+    const {attempt} = state;
+
+    if (attempt && !attempt.settled) {
+      attempt.canceled = true;
+      attempt.status.collecting = false;
+      state.restartCanceledCollection = true;
+    }
+
+    delete state.attempt;
+    state.waiters.clear();
+  }
+}
 
 /**
  * Set up per-instance catalog outcome tracking.
@@ -27,21 +53,20 @@ function getCatalogState(services) {
     catalogStates.set(services, state);
     if (webex.credentials?.on) {
       services.listenTo(webex.credentials, 'change:supertoken', (model, token, options) => {
-        // An OAuth denial can clear the token belonging to this attempt. A
-        // replacement token, by contrast, supersedes any earlier request.
-        if (token) {
-          state.credentialRevision += 1;
-          if (options?.[CATALOG_REFRESH_CREDENTIAL]) {
-            state.refreshRevision = state.credentialRevision;
-          }
+        // A denial can clear the credential that a pending catalog request used.
+        if (!token && options?.[CATALOG_REFRESH_DENIAL]) {
+          state.deniedRevision = state.credentialRevision;
+
+          return;
+        }
+
+        state.credentialRevision += 1;
+        if (token && options?.[CATALOG_REFRESH_CREDENTIAL]) {
+          state.refreshRevision = state.credentialRevision;
         }
       });
     }
-    services.listenTo(webex, 'client:logout', () => {
-      state.credentialRevision += 1;
-      delete state.attempt;
-      state.waiters.clear();
-    });
+    services.listenTo(webex, 'client:logout', () => invalidatePostauthCatalogContext(services));
   }
 
   return state;
@@ -50,25 +75,39 @@ function getCatalogState(services) {
 /**
  * Start tracking a postauth catalog update before its request is dispatched.
  * @param {object} services
+ * @param {{collecting: boolean}} status Status of the postauth catalog group.
  * @returns {object}
  */
-export function startPostauthCatalogAttempt(services) {
+export function startPostauthCatalogAttempt(services, status) {
   const state = getCatalogState(services);
   const {credentials} = services.webex;
   const attempt = {
     state,
+    status,
     credentials,
     credentialRevision: state.credentialRevision,
     token: credentials?.supertoken,
   };
 
   state.attempt = attempt;
+  state.restartCanceledCollection = false;
   state.waiters.forEach((waiter) => {
     waiter.attempt = attempt;
   });
   state.waiters.clear();
 
   return attempt;
+}
+
+/**
+ * Stop work from a catalog request canceled by explicit session invalidation.
+ * @param {object} [attempt]
+ * @returns {void}
+ */
+export function assertPostauthCatalogAttemptActive(attempt) {
+  if (attempt?.canceled) {
+    throw new Error('credentials: catalog request no longer belongs to the current session');
+  }
 }
 
 /**
@@ -82,6 +121,8 @@ export async function trackPostauthCatalogRequest(attempt, options, sendRequest)
   catalogRequests.set(options, attempt);
 
   try {
+    assertPostauthCatalogAttemptActive(attempt);
+
     return await sendRequest();
   } catch (error) {
     if (attempt.authFailure?.error === error) {
@@ -105,7 +146,11 @@ export async function trackPostauthCatalogRequest(attempt, options, sendRequest)
  * @returns {Promise}
  */
 export function trackPostauthCatalogUpdate(attempt, update) {
-  attempt.completion = update.then(
+  const collection = update.finally(() => {
+    if (attempt.state.attempt === attempt) attempt.status.collecting = false;
+  });
+
+  attempt.completion = collection.then(
     () => {
       attempt.settled = true;
     },
@@ -115,21 +160,27 @@ export function trackPostauthCatalogUpdate(attempt, update) {
     }
   );
 
-  return update;
+  return collection;
 }
 
 /**
  * Bind the catalog request (or its replay) to the credential it uses.
  * @param {object} options
- * @returns {void}
+ * @param {object} [userToken] Token selected for this request.
+ * @returns {boolean} Whether the request and selected token can be bound to the active session.
  */
-export function bindPostauthCatalogCredentials(options) {
+export function bindPostauthCatalogCredentials(options, userToken) {
   const attempt = catalogRequests.get(options);
 
   if (attempt) {
+    assertPostauthCatalogAttemptActive(attempt);
+    if (userToken && attempt.credentials?.isCurrentUserToken?.(userToken) === false) return false;
+
     attempt.credentialRevision = attempt.state.credentialRevision;
     attempt.token = attempt.credentials?.supertoken;
   }
+
+  return true;
 }
 
 /**
@@ -152,7 +203,7 @@ export function recordPostauthCatalogFailure(options, error, {afterRefresh = fal
     attempt.authFailure = {
       error,
       statusCode: afterRefresh ? 401 : status,
-      hasToken: Boolean(oauthDenial ? attempt.credentials?.supertoken : attempt.token),
+      hasToken: Boolean(attempt.token),
     };
   }
 }
@@ -166,6 +217,8 @@ export function recordPostauthCatalogFailure(options, error, {afterRefresh = fal
  */
 export function followPostauthCatalogRefresh(options, refresh) {
   const attempt = catalogRequests.get(options);
+
+  assertPostauthCatalogAttemptActive(attempt);
 
   if (
     !attempt ||
@@ -219,6 +272,49 @@ async function preparePostauthCatalog(collectCatalog) {
 }
 
 /**
+ * Return the confirmed auth error for an attempt still owned by this session.
+ * @param {object} state
+ * @param {object} [attempt]
+ * @returns {Error | undefined}
+ */
+function getAuthErrorForAttempt(state, attempt) {
+  const failure = attempt?.failure;
+
+  if (!failure || attempt.credentialRevision !== state.credentialRevision) return undefined;
+
+  const {statusCode, hasToken} = failure;
+  const hasCurrentToken = Boolean(attempt.credentials?.supertoken);
+  const rejectedCredentialCleared =
+    statusCode === 401 &&
+    hasToken &&
+    !hasCurrentToken &&
+    state.deniedRevision === state.credentialRevision;
+
+  if (hasToken !== hasCurrentToken && !rejectedCredentialCleared) return undefined;
+
+  const reason = statusCode === 401 ? 'invalid_access_token' : 'access_denied';
+
+  return Object.assign(new Error(reason), {reason, statusCode});
+}
+
+/**
+ * Read an existing postauth outcome. A caller whose credentials were cleared
+ * can join the pending attempt, but does not start a service lookup or fetch.
+ * @param {object} services
+ * @returns {Promise<Error | undefined>}
+ */
+export async function getPostauthCatalogAuthError(services) {
+  const state = catalogStates.get(services);
+  const attempt = state?.attempt;
+
+  if (!attempt || attempt.credentialRevision !== state.credentialRevision) return undefined;
+
+  if (!attempt.settled) await preparePostauthCatalog(() => attempt.completion);
+
+  return getAuthErrorForAttempt(state, attempt);
+}
+
+/**
  * Resolve a required authenticated service and surface the terminal auth
  * result of its catalog attempt if the service is absent.
  * @param {object} services
@@ -240,14 +336,19 @@ export async function waitForPostauthService(services, name) {
     if (!services.get(name)) {
       if (currentAttempt && !currentAttempt.settled) {
         await preparePostauthCatalog(() => currentAttempt.completion);
+        assertPostauthCatalogAttemptActive(currentAttempt);
 
         return await services.waitForService({name, timeout: 0});
       }
 
       if (!currentAttempt && services.webex.credentials?.canAuthorize) {
+        // A previously collected catalog can still be marked ready after cancellation.
         await preparePostauthCatalog(() =>
-          services.waitForCatalog('postauth', LOOKUP_TIMEOUT_SECONDS)
+          state.restartCanceledCollection
+            ? services.updateServices()
+            : services.waitForCatalog('postauth', LOOKUP_TIMEOUT_SECONDS)
         );
+        assertPostauthCatalogAttemptActive(waiter.attempt);
 
         return await services.waitForService({name, timeout: 0});
       }
@@ -255,21 +356,10 @@ export async function waitForPostauthService(services, name) {
 
     return await services.waitForService({name});
   } catch {
-    const {attempt} = waiter;
-    const failure = attempt?.failure;
-
-    if (
-      failure &&
-      attempt.credentialRevision === state.credentialRevision &&
-      failure.hasToken === Boolean(attempt.credentials?.supertoken)
-    ) {
-      const {statusCode} = failure;
-      const reason = statusCode === 401 ? 'invalid_access_token' : 'access_denied';
-
-      throw Object.assign(new Error(reason), {reason, statusCode});
-    }
-
-    throw new Error(`service-interceptor: '${name}' is not a known service`);
+    throw (
+      getAuthErrorForAttempt(state, waiter.attempt) ??
+      new Error(`service-interceptor: '${name}' is not a known service`)
+    );
   } finally {
     state.waiters.delete(waiter);
   }

@@ -26,8 +26,8 @@ const gatewayCatalog = {
   ],
 };
 
-const httpError = (statusCode, options) =>
-  Object.assign(new Error(`HTTP ${statusCode}`), {statusCode, options});
+const httpError = (statusCode, options, body) =>
+  Object.assign(new Error(`HTTP ${statusCode}`), {statusCode, options, body});
 
 describe.each([
   ['v1', Services],
@@ -44,6 +44,18 @@ describe.each([
 
   const lookupError = (lookup = services.waitForPostauthService(gateway)) =>
     Promise.all([assert.isRejected(lookup), clock.tickAsync(5001)]).then(([error]) => error);
+
+  const holdCatalogResponse = () => {
+    let respond;
+
+    transport.withArgs(sinon.match({service: 'u2c', resource: '/catalog'})).returns(
+      new Promise((resolve) => {
+        respond = resolve;
+      })
+    );
+
+    return respond;
+  };
 
   beforeEach(async () => {
     clock = sinon.useFakeTimers();
@@ -63,7 +75,7 @@ describe.each([
       const {statusCode, body} = await transport(options);
 
       return statusCode >= 400
-        ? auth.onResponseError(options, httpError(statusCode, options))
+        ? auth.onResponseError(options, httpError(statusCode, options, body))
         : {body};
     });
     await services.updateCatalog('preauth', {hostCatalog: {}, serviceLinks: {}, services: []});
@@ -205,6 +217,131 @@ describe.each([
     assert.calledTwice(transport);
   });
 
+  describe('when an independent OAuth refresh clears the token before the catalog returns 401', () => {
+    let respond;
+    let catalogRejection;
+
+    beforeEach(async () => {
+      const otherRequest = {headers: {}};
+
+      webex.credentials.supertoken = makeToken('existing-access-token', 'refresh-token');
+      respond = holdCatalogResponse();
+      const refreshRequest = transport.withArgs(
+        sinon.match.hasNested('form.grant_type', 'refresh_token')
+      );
+
+      refreshRequest.resolves({
+        statusCode: 400,
+        body: {error: 'invalid_grant', error_description: 'revoked'},
+      });
+      catalogRejection = assert.isRejected(services.updateServices(), 'HTTP 401');
+      await clock.tickAsync(0);
+      assert.calledOnceWithMatch(transport, {service: 'u2c', resource: '/catalog'});
+
+      await assert.isRejected(
+        auth.onResponseError(otherRequest, httpError(401, otherRequest)),
+        grantErrors.InvalidGrantError,
+        'revoked'
+      );
+      assert.calledOnce(refreshRequest);
+      assert.isUndefined(webex.credentials.supertoken);
+    });
+
+    it('preserves the in-flight catalog denial as invalid_access_token', async () => {
+      const lookup = services.getPostauthCatalogAuthError();
+
+      respond({statusCode: 401});
+      await catalogRejection;
+
+      assert.include(await lookup, {statusCode: 401, reason: 'invalid_access_token'});
+      assert.include(await lookupError(), {statusCode: 401, reason: 'invalid_access_token'});
+      assert.calledTwice(transport);
+    });
+
+    it.each([
+      ['explicit invalidation', () => webex.credentials.invalidate()],
+      ['logout', () => webex.trigger('client:logout')],
+      [
+        'replacement credentials',
+        () => {
+          webex.credentials.supertoken = makeToken('new-session');
+        },
+      ],
+    ])('ignores the delayed catalog denial after %s', async (_scenario, endSession) => {
+      await endSession();
+      respond({statusCode: 401});
+      await catalogRejection;
+
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.calledTwice(transport);
+    });
+  });
+
+  describe('#getPostauthCatalogAuthError()', () => {
+    const readSettledOutcome = async () => {
+      const settled = sinon.spy();
+      const result = services.getPostauthCatalogAuthError();
+
+      result.then(settled, settled);
+      await clock.tickAsync(0);
+      assert.calledOnce(settled);
+
+      return result;
+    };
+
+    it.each([false, true])(
+      'reads a settled denial without starting lookup or waiting (catalog ready: %s)',
+      async (isReady) => {
+        const waitForCatalog = sinon.spy(services, 'waitForCatalog');
+        const waitForService = sinon.spy(services, 'waitForService');
+
+        services._getCatalog().isReady = isReady;
+        assert.isUndefined(await readSettledOutcome());
+        assert.notCalled(transport);
+
+        transport.resolves({statusCode: 403});
+        await assert.isRejected(services.updateServices());
+
+        assert.include(await readSettledOutcome(), {
+          message: 'access_denied',
+          reason: 'access_denied',
+          statusCode: 403,
+        });
+        assert.notCalled(waitForCatalog);
+        assert.notCalled(waitForService);
+        assert.calledOnceWithMatch(transport, {service: 'u2c', resource: '/catalog'});
+      }
+    );
+
+    it('returns no auth error when an in-flight catalog request fails with 503', async () => {
+      const respond = holdCatalogResponse();
+      const failed = assert.isRejected(services.updateServices());
+      const settled = sinon.spy();
+      const outcome = services.getPostauthCatalogAuthError();
+
+      outcome.then(settled, settled);
+      await clock.tickAsync(0);
+      assert.notCalled(settled);
+
+      respond({statusCode: 503});
+      await failed;
+
+      assert.isUndefined(await outcome);
+      assert.calledOnceWithMatch(transport, {service: 'u2c', resource: '/catalog'});
+    });
+
+    it('bounds the wait for an existing catalog request without starting another', async () => {
+      holdCatalogResponse();
+      services.updateServices();
+
+      const outcome = services.getPostauthCatalogAuthError();
+      const [result] = await Promise.all([outcome, clock.tickAsync(5001)]);
+
+      assert.isUndefined(result);
+      assert.calledOnceWithMatch(transport, {service: 'u2c', resource: '/catalog'});
+    });
+  });
+
   it('ignores a late catalog failure after credentials are replaced', async () => {
     let respond;
     transport.callsFake(
@@ -243,6 +380,168 @@ describe.each([
 
     assert.include(await lookupError(), {statusCode: 403, reason: 'access_denied'});
   });
+
+  it('discards an old downscope result and resolves the gateway under replacement credentials', async () => {
+    const userScope = 'spark:widgets';
+    const superScope = `spark:kms ${userScope}`;
+    const oldSupertoken = makeToken('old-session');
+    const replacement = makeToken('replacement-session');
+    const oldChild = makeToken('old-child');
+    const replacementChild = makeToken('replacement-child');
+    let resolveOldToken;
+
+    oldSupertoken.scope = superScope;
+    replacement.scope = superScope;
+    oldChild.scope = userScope;
+    replacementChild.scope = userScope;
+    webex.credentials.getUserToken.restore();
+    webex.credentials.supertoken = oldSupertoken;
+    const oldDownscope = sinon.stub(oldSupertoken, 'downscope').returns(
+      new Promise((resolve) => {
+        resolveOldToken = resolve;
+      })
+    );
+    const newDownscope = sinon.stub(replacement, 'downscope').resolves(replacementChild);
+    transport.withArgs(sinon.match({headers: {authorization: oldChild.toString()}})).resolves({
+      statusCode: 403,
+    });
+    transport
+      .withArgs(sinon.match({headers: {authorization: replacementChild.toString()}}))
+      .resolves({
+        statusCode: 200,
+        body: gatewayCatalog,
+      });
+
+    const lookup = services.waitForPostauthService(gateway);
+    await clock.tickAsync(0);
+    assert.calledOnceWithExactly(oldDownscope, userScope);
+    webex.credentials.supertoken = replacement;
+    resolveOldToken(oldChild);
+
+    assert.strictEqual(await lookup, gatewayUrl);
+    assert.calledOnceWithExactly(newDownscope, userScope);
+    assert.calledOnce(transport);
+    assert.strictEqual(webex.credentials.userTokens.get(userScope), replacementChild);
+  });
+
+  it('reselects a catalog token if credentials change between selection and header attachment', async () => {
+    const oldSupertoken = webex.credentials.supertoken;
+    const replacement = makeToken('replacement-session');
+    const getUserToken = webex.credentials.getUserToken.callsFake(async () => replacement);
+
+    getUserToken.onFirstCall().callsFake(async () => {
+      webex.credentials.supertoken = replacement;
+
+      return oldSupertoken;
+    });
+    transport.resolves({statusCode: 200, body: gatewayCatalog});
+
+    await services.updateServices();
+
+    assert.calledTwice(getUserToken);
+    assert.calledOnceWithMatch(transport, {headers: {authorization: replacement.toString()}});
+  });
+
+  it('discovers the gateway for re-login while the canceled session is still downscoping', async () => {
+    const userScope = 'spark:widgets';
+    const superScope = `spark:kms ${userScope}`;
+    const original = makeToken('old-session');
+    const replacement = makeToken('replacement-session');
+    const originalChild = makeToken('old-child');
+    const replacementChild = makeToken('replacement-child');
+    let resolveOriginalChild;
+
+    original.scope = superScope;
+    replacement.scope = superScope;
+    originalChild.scope = userScope;
+    replacementChild.scope = userScope;
+    webex.credentials.getUserToken.restore();
+    webex.credentials.supertoken = original;
+    const originalDownscope = sinon.stub(original, 'downscope').returns(
+      new Promise((resolve) => {
+        resolveOriginalChild = resolve;
+      })
+    );
+    const replacementDownscope = sinon.stub(replacement, 'downscope').resolves(replacementChild);
+    transport.resolves({statusCode: 200, body: gatewayCatalog});
+    const canceledUpdate = assert.isRejected(
+      services.updateServices(),
+      'catalog request no longer belongs to the current session'
+    );
+    await clock.tickAsync(0);
+    assert.calledOnceWithExactly(originalDownscope, userScope);
+    const canceledLookup = assert.isRejected(
+      services.waitForPostauthService(gateway),
+      unknownGateway
+    );
+    const pendingOutcome = services.getPostauthCatalogAuthError();
+
+    await webex.credentials.invalidate();
+    webex.credentials.supertoken = replacement;
+    const lookup = services.waitForPostauthService(gateway);
+    const [url] = await Promise.all([lookup, clock.tickAsync(0)]);
+    assert.strictEqual(url, gatewayUrl);
+    assert.calledOnceWithExactly(replacementDownscope, userScope);
+
+    resolveOriginalChild(originalChild);
+    await Promise.all([canceledUpdate, canceledLookup]);
+    assert.isUndefined(await pendingOutcome);
+    assert.calledOnceWithMatch(transport, {
+      headers: {authorization: replacementChild.toString()},
+    });
+  });
+
+  it.each([200, 401])(
+    'replaces a warm catalog with no gateway and ignores a late canceled %s',
+    async (statusCode) => {
+      let respondOriginal;
+      let respondReplacement;
+
+      await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+      assert.isTrue(services._getCatalog().status.postauth.ready);
+      transport.onFirstCall().returns(
+        new Promise((resolve) => {
+          respondOriginal = resolve;
+        })
+      );
+      transport.onSecondCall().returns(
+        new Promise((resolve) => {
+          respondReplacement = resolve;
+        })
+      );
+      const formatHostmap = sinon.spy(services, '_formatReceivedHostmap');
+      const refresh = sinon
+        .stub(webex.credentials, 'refresh')
+        .rejects(new Error('unexpected refresh'));
+      const canceledUpdate = assert.isRejected(
+        services.updateServices(),
+        'catalog request no longer belongs to the current session'
+      );
+      await clock.tickAsync(0);
+      assert.calledOnce(transport);
+
+      await webex.credentials.invalidate();
+      const replacement = makeToken('replacement-session', 'replacement-refresh');
+
+      webex.credentials.supertoken = replacement;
+      assert.isTrue(webex.credentials.canRefresh);
+      const lookup = services.waitForPostauthService(gateway).catch((error) => error);
+      await clock.tickAsync(0);
+      assert.calledTwice(transport);
+
+      respondOriginal({statusCode, body: gatewayCatalog});
+      await canceledUpdate;
+      assert.notCalled(formatHostmap);
+      assert.notCalled(refresh);
+      assert.isTrue(services._getCatalog().status.postauth.collecting);
+      assert.isUndefined(services.get(gateway));
+
+      respondReplacement({statusCode: 200, body: gatewayCatalog});
+      assert.strictEqual(await lookup, gatewayUrl);
+      assert.isFalse(services._getCatalog().status.postauth.collecting);
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+    }
+  );
 
   it('drops the recorded failure after logout', async () => {
     transport.resolves({statusCode: 403});
