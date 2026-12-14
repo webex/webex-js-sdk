@@ -12127,6 +12127,52 @@ describe('plugin-meetings', () => {
         sandbox = null;
       });
 
+      describe('#requestAutomaticMediaReconnect', () => {
+        for (const {description, media, hasConnection, requested} of [
+          {description: 'missing media status', media: null, hasConnection: true, requested: false},
+          {description: 'empty media status', media: {}, hasConnection: true, requested: false},
+          {
+            description: 'a media session without a WebRTC connection',
+            media: {audio: true},
+            hasConnection: false,
+            requested: false,
+          },
+          {description: 'audio media', media: {audio: true}, hasConnection: true, requested: true},
+          {description: 'video media', media: {video: true}, hasConnection: true, requested: true},
+          {description: 'share media', media: {share: true}, hasConnection: true, requested: true},
+        ]) {
+          it(`${requested ? 'starts' : 'skips'} automatic recovery with ${description}`, () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+            const options = {networkDisconnect: true};
+
+            meeting.currentMediaStatus = media;
+            meeting.mediaProperties.webrtcMediaConnection = hasConnection ? {} : undefined;
+
+            assert.strictEqual(meeting.requestAutomaticMediaReconnect(options), requested);
+            if (requested) assert.calledOnceWithExactly(reconnect, options);
+            else assert.notCalled(reconnect);
+          });
+        }
+
+        it('handles an automatic reconnect rejection without exposing its service error', async () => {
+          const reconnect = sinon.stub(meeting, 'reconnect').rejects(new Error('fixture failure'));
+          const {warn} = LoggerProxy.logger;
+          const options = {networkDisconnect: true};
+
+          meeting.currentMediaStatus = {audio: true};
+          meeting.mediaProperties.webrtcMediaConnection = {};
+
+          assert.isTrue(meeting.requestAutomaticMediaReconnect(options));
+          await fakeClock.tickAsync(0);
+
+          assert.calledOnceWithExactly(reconnect, options);
+          assert.calledWithExactly(
+            warn,
+            'Meeting:index#requestAutomaticMediaReconnect --> Automatic media recovery did not complete'
+          );
+        });
+      });
+
       describe('#reconnect', () => {
         it('should have #reconnect', () => {
           assert.exists(meeting.reconnect);
@@ -12656,6 +12702,17 @@ describe('plugin-meetings', () => {
 
             assert.notCalled(webex.internal.newMetrics.submitClientEvent);
             checkBehavioralMetricSent(true);
+          });
+
+          it('does not reconnect missing media after a previously connected ICE session fails', async () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+            meeting.hasMediaConnectionConnectedAtLeastOnce = true;
+            meeting.currentMediaStatus = null;
+
+            await mockFailedEvent();
+
+            assert.notCalled(reconnect);
           });
 
           it('stop stats analyzer during reconnection ', async () => {
@@ -13259,6 +13316,24 @@ describe('plugin-meetings', () => {
       });
 
       describe('#setUpLocusInfoSelfListener', () => {
+        for (const hasMedia of [false, true]) {
+          it(`${hasMedia ? 'recovers media' : 'preserves a signaling-only meeting'} on media inactivity`, () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+            meeting.currentMediaStatus = hasMedia ? {audio: true} : null;
+            meeting.mediaProperties.webrtcMediaConnection = {};
+            TriggerProxy.trigger.resetHistory();
+            meeting.locusInfo.emit(
+              {function: 'test', file: 'test'},
+              LOCUSINFO.EVENTS.MEDIA_INACTIVITY
+            );
+
+            if (hasMedia) assert.calledOnceWithExactly(reconnect, undefined);
+            else assert.notCalled(reconnect);
+            assert.notCalled(TriggerProxy.trigger);
+          });
+        }
+
         it('listens to the self unadmitted guest event', (done) => {
           meeting.startKeepAlive = sinon.stub();
           meeting.updateLLMConnection = sinon.stub();
@@ -14152,9 +14227,11 @@ describe('plugin-meetings', () => {
 
         it('listens to disconnect due to in activity and rejoin', (done) => {
           TriggerProxy.trigger.reset();
-          sinon.stub(meeting, 'reconnect');
+          sinon.stub(meeting, 'reconnect').resolves();
 
           meeting.config.reconnection.autoRejoin = true;
+          meeting.currentMediaStatus = {audio: true};
+          meeting.mediaProperties.webrtcMediaConnection = {};
           meeting.locusInfo.emit(
             {function: 'test', file: 'test'},
             EVENTS.DISCONNECT_DUE_TO_INACTIVITY,
@@ -14175,6 +14252,28 @@ describe('plugin-meetings', () => {
           meeting.reconnect.restore();
 
           done();
+        });
+
+        it('emits self-left instead of reconnecting when a signaling-only participant is disconnected', () => {
+          const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+          meeting.config.reconnection.autoRejoin = true;
+          meeting.currentMediaStatus = null;
+          TriggerProxy.trigger.resetHistory();
+          meeting.locusInfo.emit(
+            {function: 'test', file: 'test'},
+            EVENTS.DISCONNECT_DUE_TO_INACTIVITY,
+            {reason: 'inactive'}
+          );
+
+          assert.notCalled(reconnect);
+          assert.calledWithExactly(
+            TriggerProxy.trigger,
+            meeting,
+            {file: 'meeting/index', function: 'setUpLocusInfoMediaInactiveListener'},
+            EVENT_TRIGGERS.MEETING_SELF_LEFT,
+            'inactive'
+          );
         });
       });
 

@@ -299,6 +299,7 @@ export default class Socket extends EventEmitter {
     this.logger.info(`socket,${this._domain}: closed`, event.code, event.reason);
     clearTimeout(this.pongTimer);
     clearTimeout(this.pingTimer);
+    this._cleanupPing?.();
 
     event = this._fixCloseCode(event);
     this.emit('close', event);
@@ -407,8 +408,25 @@ export default class Socket extends EventEmitter {
    * @returns {Promise}
    */
   _authorize() {
-    return new Promise((resolve) => {
-      this.logger.info(`socket,${this._domain}: authorizing`);
+    let waitForBufferState;
+    const registered = new Promise((resolve, reject) => {
+      waitForBufferState = (event) => {
+        if (
+          !event.data.type &&
+          (event.data.data?.eventType === 'mercury.buffer_state' ||
+            event.data.data?.eventType === 'mercury.registration_status')
+        ) {
+          this.removeListener('message', waitForBufferState);
+          this._ping().then(resolve, reject);
+        }
+      };
+
+      this.on('message', waitForBufferState);
+    });
+
+    this.logger.info(`socket,${this._domain}: authorizing`);
+
+    return Promise.all([
       this.send({
         id: uuid.v4(),
         type: 'authorization',
@@ -417,22 +435,15 @@ export default class Socket extends EventEmitter {
         },
         trackingId: this.trackingId,
         logLevelToken: this.logLevelToken,
-      });
-
-      const waitForBufferState = (event) => {
-        if (
-          !event.data.type &&
-          (event.data.data.eventType === 'mercury.buffer_state' ||
-            event.data.data.eventType === 'mercury.registration_status')
-        ) {
-          this.removeListener('message', waitForBufferState);
-          this._ping();
-          resolve();
-        }
-      };
-
-      this.once('message', waitForBufferState);
-    });
+      }),
+      registered,
+    ])
+      .then(() => undefined)
+      .catch((error) => {
+        this._cleanupPing?.();
+        throw error;
+      })
+      .finally(() => this.removeListener('message', waitForBufferState));
   }
 
   /**
@@ -475,6 +486,14 @@ export default class Socket extends EventEmitter {
    * @returns {[type]}
    */
   _ping(id) {
+    clearTimeout(this.pingTimer);
+    this._cleanupPing?.();
+    if (this.readyState !== SOCKET_READY_STATE.OPEN) {
+      return Promise.resolve();
+    }
+
+    let pongTimer;
+    let cleanup;
     const confirmPongId = (event) => {
       try {
         this.logger.debug(`socket,${this._domain}: pong`, event.data.id);
@@ -497,6 +516,7 @@ export default class Socket extends EventEmitter {
     };
 
     const onPongNotReceived = () => {
+      cleanup();
       try {
         this.logger.info(
           `socket,${this._domain}: pong not receive in expected period, closing socket`
@@ -519,9 +539,14 @@ export default class Socket extends EventEmitter {
     };
 
     const scheduleNextPingAndCancelPongTimer = () => {
+      cleanup();
       try {
-        clearTimeout(this.pongTimer);
-        this.pingTimer = safeSetTimeout(() => this._ping(), this.pingInterval);
+        this.pingTimer = safeSetTimeout(() => {
+          this._ping().catch((error) => {
+            this.logger.warn(`socket,${this._domain}: failed to send ping`, error);
+            onPongNotReceived();
+          });
+        }, this.pingInterval);
       } catch (error) {
         // This try/catch block was added as a debugging step; to the best of my
         // knowledge, the above can never throw.
@@ -543,16 +568,31 @@ export default class Socket extends EventEmitter {
 
     id = id || uuid.v4();
     const pingTimestamp = performance.now();
+    const onLatency = () => calculateLatency(pingTimestamp);
+    cleanup = () => {
+      clearTimeout(pongTimer);
+      this.removeListener('pong', scheduleNextPingAndCancelPongTimer);
+      this.removeListener('pong', confirmPongId);
+      this.removeListener('pong', onLatency);
+      if (this._cleanupPing === cleanup) this._cleanupPing = undefined;
+    };
 
-    this.pongTimer = safeSetTimeout(onPongNotReceived, this.pongTimeout);
+    this._cleanupPing = cleanup;
+    pongTimer = safeSetTimeout(onPongNotReceived, this.pongTimeout);
+    this.pongTimer = pongTimer;
     this.once('pong', scheduleNextPingAndCancelPongTimer);
     this.once('pong', confirmPongId);
-    this.once('pong', () => calculateLatency(pingTimestamp));
+    this.once('pong', onLatency);
     this.logger.debug(`socket,${this._domain}: ping ${id}`);
 
     return this.send({
       id,
       type: 'ping',
+    }).catch((error) => {
+      cleanup();
+      if (error.message === 'INVALID_STATE_ERROR') return undefined;
+
+      throw error;
     });
   }
 }

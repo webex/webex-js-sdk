@@ -366,6 +366,7 @@ const MeetingUtil = {
   },
 
   cleanUp: (meeting, {preserveVoiceaChannel = true}: {preserveVoiceaChannel?: boolean} = {}) => {
+    meeting.resetWhiteboard?.();
     meeting.getWebexObject().internal.device.meetingEnded();
     meeting.stopPeriodicLogUpload();
 

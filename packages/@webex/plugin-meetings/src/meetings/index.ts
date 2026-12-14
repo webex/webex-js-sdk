@@ -1233,6 +1233,7 @@ export default class Meetings extends WebexPlugin {
       return Promise.resolve();
     }
 
+    Object.values<Meeting>(this.getAllMeetings()).forEach((meeting) => meeting.resetWhiteboard());
     this.stopListeningForEvents();
 
     this.unregistrationPromise =

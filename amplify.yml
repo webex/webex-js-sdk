@@ -3,13 +3,32 @@ frontend:
   phases:
     preBuild:
       commands:
-        - yarn install --immutable
+        - nvm install 22.14.0
+        - nvm use 22.14.0
+        - node --version
+        - node .yarn/releases/yarn-3.4.1.cjs install --immutable
     build:
       commands:
-        - yarn workspaces foreach --from '@webex/*-tools' --topological-dev --parallel --verbose run build:src
-        - yarn package-tools sync --tag next
-        - yarn run build:local
-        - yarn run build:docs
+        - node .yarn/releases/yarn-3.4.1.cjs workspaces foreach --from '@webex/*-tools' --topological-dev --parallel --verbose run build:src
+        - node .yarn/releases/yarn-3.4.1.cjs package-tools sync --tag next
+        - node .yarn/releases/yarn-3.4.1.cjs run build:local
+        - node .yarn/releases/yarn-3.4.1.cjs run build:docs
+    postBuild:
+      commands:
+        - |
+          for sample_artifact in \
+            docs/samples/browser-plugin-meetings/index.html \
+            docs/samples/browser-plugin-meetings/app.js \
+            docs/samples/browser-plugin-meetings/whiteboard.js \
+            docs/samples/browser-plugin-meetings/style.css \
+            docs/samples/webex.min.js \
+            docs/samples/meetings.min.js
+          do
+            if [ ! -f "$sample_artifact" ] || [ ! -s "$sample_artifact" ]; then
+              printf 'Missing or empty sample artifact: %s\n' "$sample_artifact" >&2
+              exit 1
+            fi
+          done
   artifacts:
     baseDirectory: docs/
     files:

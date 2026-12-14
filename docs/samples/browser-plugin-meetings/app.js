@@ -115,18 +115,12 @@ const enableE2ee = document.getElementById('meetings-enable-e2ee');
 const enableTranscript = document.getElementById('meetings-enable-transcription');
 const spokenLangNote = document.getElementById('only-host-spoken-language');
 
-// Store and Grab `access-token` from localstorage
-if (localStorage.getItem('date') > new Date().getTime()) {
-  tokenElm.value = localStorage.getItem('access-token');
-}
-else {
+// Remove tokens saved by earlier versions of this sample.
+try {
   localStorage.removeItem('access-token');
+} catch {
+  // Storage may be unavailable in some browser contexts.
 }
-
-tokenElm.addEventListener('change', (event) => {
-  localStorage.setItem('access-token', event.target.value);
-  localStorage.setItem('date', new Date().getTime() + (12 * 60 * 60 * 1000));
-});
 
 
 const fedRampInput = document.querySelector('#enable-fedramp');
@@ -188,6 +182,8 @@ function generateWebexConfig({credentials}) {
 }
 
 function initOauth() {
+  whiteboardControls.setClient(undefined);
+  tokenElm.value = '';
   let redirectUri = `${window.location.protocol}//${window.location.host}`;
 
   if (window.location.pathname) {
@@ -206,7 +202,12 @@ function initOauth() {
 
   localStorage.setItem('OAuth', true);
 
+  const initializedClient = webex;
   webex.once('ready', () => {
+    if (webex === initializedClient) {
+      whiteboardControls.setClient(webex);
+      whiteboardControls.select();
+    }
     oauthFormElm.addEventListener('submit', (event) => {
       event.preventDefault();
       const isIframe = window !== window.parent;
@@ -244,6 +245,13 @@ if(localStorage.getItem('OAuth')) {
 
 function initWebex(e) {
   e.preventDefault();
+  const accessToken = tokenElm.value.trim();
+  tokenElm.value = '';
+  if (!accessToken) {
+    authStatusElm.innerText = 'Enter an access token.';
+    return;
+  }
+  whiteboardControls.setClient(undefined);
   console.log('Authentication#initWebex()');
 
   integrationEnv.disabled = true;
@@ -256,14 +264,19 @@ function initWebex(e) {
   webex = window.webex = Webex.init({
     config: generateWebexConfig({}),
     credentials: {
-      access_token: tokenElm.value
+      access_token: accessToken
     }
   });
 
+  const initializedClient = webex;
   webex.once('ready', () => {
+    if (webex === initializedClient) {
+      whiteboardControls.setClient(webex);
+      whiteboardControls.select();
+    }
     console.log('Authentication#initWebex() :: Webex Ready');
     registerElm.disabled = false;
-    authStatusElm.innerText = 'Saved access token!';
+    authStatusElm.innerText = 'Initialized with access token.';
     currentMeetingInfoStatus.innerText = webex.meetings.config.experimental.enableUnifiedMeetings ? 'V2' : 'V1';
     registerElm.classList.add('btn--green');
   });
@@ -285,6 +298,8 @@ function register() {
       toggleUnifiedMeetings.removeAttribute('disabled');
       unregisterElm.disabled = false;
       unregisterElm.classList.add('btn--red');
+      whiteboardControls.setClient(webex);
+      whiteboardControls.select();
     })
     .catch((error) => {
       console.warn('Authentication#register() :: error registering', error);
@@ -313,6 +328,7 @@ function register() {
 
 function unregister() {
   console.log('Authentication#unregister()');
+  whiteboardControls.setClient(undefined);
   registerElm.disabled = true;
   unregisterElm.disabled = true;
   registrationStatusElm.innerText = 'Unregistering...';
@@ -325,6 +341,8 @@ function unregister() {
     .catch((error) => {
       console.warn('Authentication#register() :: error unregistering', error);
       unregisterElm.disabled = false;
+      whiteboardControls.setClient(webex);
+      whiteboardControls.select();
     })
     .finally(() => {
       registrationStatusElm.innerText = webex.meetings.regisered ?
@@ -343,10 +361,9 @@ async function getGuestAccessToken() {
       name: guestName.value
     }
   }).then(function (response) {
-    console.log("guest token response", response.data.body.token);
-    tokenElm.value = response.data.body.token
-  }).catch((e) =>{
-    console.error("Error fetching guest", e)
+    tokenElm.value = response.data.body.token;
+  }).catch(() => {
+    console.error('Unable to fetch a guest token.');
   })
 
 }
@@ -382,10 +399,16 @@ const blurVBGVideoUrl = './assets/clouds.5b57454a.mp4'
 
 let selectedMeetingId = null;
 let currentMediaSettings = {};
+const whiteboardControls = window.createMeetingWhiteboardControls(getCurrentMeeting);
+
+function selectSampleMeeting(meetingId) {
+  selectedMeetingId = meetingId;
+  window.meeting = getCurrentMeeting();
+  whiteboardControls.select();
+}
 
 function setSelectedMeetingId(e) {
-  selectedMeetingId = e.target.value;
-  meeting = webex.meetings.getAllMeetings()[selectedMeetingId];
+  selectSampleMeeting(e.target.value);
 }
 
 function generateMeetingsListItem(meeting) {
@@ -511,7 +534,9 @@ function refreshCaptcha() {
 }
 
 meetingsListElm.onclick = (e) => {
-  selectedMeetingId = e.target.value;
+  const selected = e.target.closest('input[name="meeting"]');
+  if (!selected) return;
+  selectSampleMeeting(selected.value);
   const meeting = webex.meetings.getAllMeetings()[selectedMeetingId];
   const selectedMeetingType = createMeetingSelectElm.options[createMeetingSelectElm.selectedIndex].innerText;
 
@@ -670,17 +695,18 @@ function doPostMediaSetup(meeting) {
 async function joinMeeting({withMedia, withDevice} = {withMedia: false, withDevice: false}) {
   const meeting = webex.meetings.getAllMeetings()[selectedMeetingId];
 
-  meeting.on('meeting:transcription:connected', () => {
-    if (enableTranscript.checked) {
-      toggleTranscription(true);
-    }
-  });
-
   let resourceId = null;
 
   if (!meeting) {
     throw new Error(`meeting ${selectedMeetingId} is invalid or no longer exists`);
   }
+
+  whiteboardControls.select();
+  meeting.on('meeting:transcription:connected', () => {
+    if (enableTranscript.checked) {
+      toggleTranscription(true);
+    }
+  });
 
   if (withDevice) {
     resourceId = webex.devicemanager._pairedDevice ?
@@ -750,6 +776,9 @@ async function joinMeeting({withMedia, withDevice} = {withMedia: false, withDevi
     }
 
     enableMeetingDependentButtons(true);
+    if (getCurrentMeeting() === meeting) {
+      whiteboardControls.joined();
+    }
 
     // For meeting controls button onclick handlers
     window.meeting = meeting;
@@ -809,6 +838,7 @@ function leaveMeeting(meetingId) {
     throw new Error(`meeting ${meetingId} is invalid or no longer exists`);
   }
 
+  if (getCurrentMeeting() === meeting) whiteboardControls.reset();
   meeting.leave()
     .then(() => {
       meetingsLeaveElm.classList.remove('btn--red');
@@ -5365,7 +5395,7 @@ function answerMeeting() {
       for (let i = 0; i < meetingIds.length; i += 1) {
         if (meetings[meetingIds[i]].destination.info.locusTags[0] === 'ONE_ON_ONE') {
             meeting = meetings[meetingIds[i]];
-            selectedMeetingId = meetingIds[i];
+            selectSampleMeeting(meetingIds[i]);
             break;
         }
       }
@@ -5402,6 +5432,9 @@ function answerMeeting() {
           meeting.joinWithMedia({joinOptions, mediaOptions})
             .then(() => {
               doPostMediaSetup(meeting);
+              if (getCurrentMeeting() === meeting) {
+                whiteboardControls.joined();
+              }
               meeting.acknowledge('INCOMING')
                 .then(() => {
                   toggleDisplay('incomingsection', false);
@@ -5427,20 +5460,14 @@ function rejectMeeting() {
 
 // Separate logic for Safari enables video playback after previously
 // setting the srcObject to null regardless if autoplay is set.
-window.onload = () => {
-  const params = new URLSearchParams(window.location.search);
-  const meetingSdk = document.createElement('script');
-  meetingSdk.type = 'text/javascript';
-  if(params.get('meetings') !== null){
-    meetingSdk.src = '../meetings.min.js';
-  }
-  else{
-    meetingSdk.src = '../webex.min.js';
-  }
-  document.body.appendChild(meetingSdk);
+function initializeSampleMedia() {
   addPlayIfPausedEvents(htmlMediaElements);
   updateMultistreamUI();
-};
+  whiteboardControls.visibilityChanged();
+}
+
+if (document.readyState === 'complete') initializeSampleMedia();
+else window.addEventListener('load', initializeSampleMedia, {once: true});
 
 const allCollapsibleElements = document.querySelectorAll('.collapsible');
 allCollapsibleElements.forEach((el) => {
@@ -5458,23 +5485,9 @@ allCollapsibleElements.forEach((el) => {
       allCollapsibleElements[1].parentElement.querySelector('.section-content').classList.add('collapsed');
       allCollapsibleElements[1].parentElement.querySelector('.arrow').classList.replace('fa-angle-down', 'fa-angle-up');
     }
+    whiteboardControls.visibilityChanged();
   });
 });
-
-// Get Access Token from URL and put in access token field
-if (window.location.hash) {
-  // hacky way to get access token from hash
-  const urlParams = new URLSearchParams(window.location.hash.replace('#', '?'));
-
-  const accessToken = urlParams.get('access_token');
-  const expiresIn = urlParams.get('expires_in');
-
-  if (accessToken) {
-    localStorage.setItem('access-token', accessToken);
-    localStorage.setItem('date', new Date().getTime() + parseInt(expiresIn, 10));
-    tokenElm.value = accessToken;
-  }
-}
 
 function enableMeetingDependentButtons(enable) {
   const meetingDependentButtons = document.querySelectorAll('.meeting-dependent');
@@ -5640,6 +5653,7 @@ function collapseAll() {
   allArrowElements.forEach((el) => {
     el.classList.replace('fa-angle-down', 'fa-angle-up');
   });
+  whiteboardControls.visibilityChanged();
 }
 
 function expandAll() {
@@ -5650,4 +5664,5 @@ function expandAll() {
   allArrowElements.forEach((el) => {
     el.classList.replace('fa-angle-up', 'fa-angle-down');
   });
+  whiteboardControls.visibilityChanged();
 }

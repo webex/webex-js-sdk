@@ -100,6 +100,7 @@ export type HashTreeParserEntry = {
 
 export type LocusInfoCallbacks = {
   updateMeeting: (object: any) => void;
+  onLocusSyncApplied?: () => void;
   syncLatencyTracker?: SyncLatencyTracker;
 };
 
@@ -356,6 +357,7 @@ export default class LocusInfo extends EventsScope {
     let meetingDestroyed = false;
     // whether the DTO fetch itself failed (as opposed to applying a successfully fetched DTO)
     let fetchFailed = false;
+    let syncApplied = false;
 
     if (isLocusUrlChanged) {
       // for the locus url changed case from breakout to main session, we should always do a full sync, in this case, the url from locus is always on main session,
@@ -448,12 +450,15 @@ export default class LocusInfo extends EventsScope {
             );
           }
 
+          syncApplied = true;
+
           return;
         }
 
         if (isDelta) {
           if (res.body.baseSequence) {
             meeting.locusInfo.handleLocusDelta(res.body, meeting);
+            syncApplied = true;
 
             return;
           }
@@ -463,6 +468,7 @@ export default class LocusInfo extends EventsScope {
           );
         }
         meeting.locusInfo.onFullLocus('classic Locus sync', res.body);
+        syncApplied = true;
       })
       .catch((e) => {
         if (!fetchFailed) {
@@ -497,6 +503,9 @@ export default class LocusInfo extends EventsScope {
           // Notify parser to resume processing delta events.
           // Any deltas in the queue that have now been superseded by this sync will simply be ignored
           this.locusParser.resume();
+          if (syncApplied) {
+            this.callbacks.onLocusSyncApplied?.();
+          }
         }
       });
   }

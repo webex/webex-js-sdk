@@ -8951,6 +8951,7 @@ __metadata:
     "@webex/eslint-config-legacy": "workspace:*"
     "@webex/event-dictionary-ts": ^1.0.2215
     "@webex/internal-media-core": 2.32.4
+    "@webex/internal-plugin-board": "workspace:*"
     "@webex/internal-plugin-conversation": "workspace:*"
     "@webex/internal-plugin-device": "workspace:*"
     "@webex/internal-plugin-identity": "workspace:*"

@@ -37,7 +37,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | Module id         | `internal-plugin-mercury-socket` |
 | Parent spec       | [src/docs/README.md](../../docs/README.md) |
 | Doc kind          | Module spec |
-| Coverage score    | 93.3% assessed 2026-10-06 — 14 of 15 mandatory fields PRESENT, critical 8 of 8; test strategy is WEAK because neither platform hook, the 1005 to `UnknownResponse` mapping, nor a non-readiness first message is tested and no characterization baseline exists |
+| Coverage score    | 93.3% assessed 2026-10-06 — 14 of 15 mandatory fields PRESENT, critical 8 of 8; test strategy remains WEAK because neither platform hook nor the 1005 to `UnknownResponse` mapping is tested and no characterization baseline exists |
 | Validation status | pass-with-warnings; 2026-10-08; validator runtime: current-session |
 
 ## Applicability
@@ -135,11 +135,11 @@ source `src/socket/socket-base.js`. Required: `webex-common-sdk`, `webex-common-
 | `MOD-001` | `open()` rejects without a `url`, rejects a second call on the same instance, and checks the required options `INV-001`. Every option key becomes a non-enumerable property of the instance. | The socket cannot keep alive or authorize without them, and an instance owns one native socket. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `requires a url`, `requires a … option` cases, `cannot be called more than once` | — | Present |
 | `MOD-002` | `open()` creates the native socket with `(url, [], options)`, sets `binaryType` to `arraybuffer`, and uses the URL host name as the log domain. | Node `ws` reads options such as a proxy `agent` from the third argument. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `sets the underlying socket's binary type` | Browsers ignore the third argument | Present |
 | `MOD-003` | A close before authorization completes rejects `open()` with the class mapped under Caller-visible failure modes, after the code fix in `MOD-011`. | The parent needs the class to choose a refresh or to stop. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `when connection fails because …` cases | 1005 mapping has no direct case here | Present |
-| `MOD-004` | On native open the socket sends the authorization frame and resolves `open()` only after a message with no `type` whose `data.eventType` is `mercury.buffer_state` or `mercury.registration_status`. It then starts ping/pong and installs the post-open close handler. | The service accepts traffic only after authorization. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `sends an auth message up the socket`, `includes the logLevelToken …`, `resolves upon successful authorization`, `resolves upon receiving registration status`, `kicks off ping/ping` | See Pitfalls for the single-message wait | Present |
+| `MOD-004` | On native open the socket installs its readiness listener before sending authorization. It waits through unrelated messages for `mercury.buffer_state` or `mercury.registration_status`, starts its first ping synchronously in that readiness callback, and installs the post-open close handler. Authorization-send failures reject `open()`, as do initial-ping failures except the closing-state case in `MOD-008`. Failure retires any heartbeat started by a racing readiness message; the readiness listener is removed on completion or failure. | Preserve readiness-event ordering while ensuring a failed send cannot leave Open pending or create an unhandled rejection. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` authorization, registration-order, unrelated-message, and rejected-send cases | — | Present |
 | `MOD-005` | Each inbound frame is JSON-parsed, checked against `expectedSequenceNumber`, acknowledged, and emitted as `pong` when `type` is `pong`, otherwise as `message`, with payload `{data}`. A frame that fails to parse is logged and dropped. | Lost frames are detectable and the service gets acks. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#onmessage()` cases | — | Present |
 | `MOD-006` | `send()` rejects with `INVALID_STATE_ERROR` unless `readyState` is `OPEN`, and JSON-encodes objects. | Avoid native send errors on closed sockets. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#send()` cases | — | Present |
 | `MOD-007` | `_acknowledge()` rejects without an event or `data.id`, resolves without sending when not open, and swallows `INVALID_STATE_ERROR` from `send()`. | Acks must not fail on a socket that is closing. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_acknowledge` | — | Present |
-| `MOD-008` | After authorization, each ping waits `pongTimeout` for a pong. A pong clears the timer, schedules the next ping after `pingInterval`, emits `ping-pong-latency` in milliseconds, and closes with 1000 `Pong mismatch` when its id differs. No pong closes with 1000 `Pong not received`. | Detect dead connections the native socket does not report. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_ping()` cases | — | Present |
+| `MOD-008` | After authorization, each ping waits `pongTimeout` for a pong. A pong clears the timer, schedules the next ping after `pingInterval`, emits `ping-pong-latency` in milliseconds, and closes with 1000 `Pong mismatch` when its id differs. No pong closes with 1000 `Pong not received`. Starting another ping replaces only the previous ping's timers and listeners. A non-OPEN socket or `INVALID_STATE_ERROR` during send is ignored after cleanup; other send errors reject. The interval driver observes those errors, logs the failure, and uses the existing 1000 `Pong not received` close path for parent recovery. | Detect dead connections without sending into a closing socket or accumulating background promises and listeners. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#_ping()` cases, including closed-state, send-race, listener ownership, and background failure cases | — | Present |
 | `MOD-009` | `close()` resolves at once before `open()` or when already closing or closed, rejects codes outside `INV-002`, defaults to code 1000 and reason `Done`, and resolves on the native close event. A `CONNECTING` socket runs the close handler at once with the requested code. Without a close event within `forceCloseDelay`, the close handler runs with the fallback `INV-003`. | Callers get a settled promise even when the server never answers. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#close()` cases | — | Present |
 | `MOD-010` | The post-open close handler clears both timers, applies `MOD-011`, emits `close`, and removes every listener. | No late pong handling and no retained listeners. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `#onclose()` | — | Present |
 | `MOD-011` | A 1005 close with reason `replaced` becomes 4000; with reason `authentication failed` or `authentication did not happen within the timeout window of 30000 seconds.` it becomes 1008. Reasons are compared lower-cased. | Some browsers drop close codes but keep reasons. | `src/socket/socket-base.js` | `test/unit/spec/socket.js` `when it receives close code 1005` | — | Present |
@@ -189,14 +189,14 @@ sequenceDiagram
     else opened
     WS-->>Socket: onopen
     Socket->>Service: authorization frame
-    alt first message is a readiness message
-      Service-->>Socket: message mercury.buffer_state or registration_status
-      Socket->>Service: ping
-      Socket-->>Mercury: resolve
-    else first message is anything else
+    opt messages before readiness
       Service-->>Socket: other message
-      Note over Socket,Mercury: open() stays pending until the server closes
+      Note over Socket,Mercury: keep the readiness listener installed
     end
+    Service-->>Socket: message mercury.buffer_state or registration_status
+    Socket->>Service: ping when OPEN
+    Socket-->>Mercury: resolve
+    Note over Socket,Mercury: Authorization or non-closing initial-ping send failure rejects Open
     end
   end
 ```
@@ -342,12 +342,12 @@ outside `INV-002`; `send()` outside `Ready`.
 | Any other close before authorization | `ConnectionError` with `code` and `reason` | Classified by the parent | Owned by the parent | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
 | `close()` with an invalid code | Rejects with `` `options.code` must be 1000 or between 3000 and 4999 (inclusive) `` | Fix the code | None | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
 | `send()` when not open | Rejects with `INVALID_STATE_ERROR` | Reconnect first | None | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
+| Authorization or non-closing initial-ping send failure | `open()` rejects with the send error and removes its readiness listener | Classify the failed connection attempt | Owned by the parent | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
+| Ping on a non-OPEN socket or closing-state send race | Resolves without leaving a pong timer or owned listeners | Allow the existing close lifecycle to finish | No ping retry | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
+| Other interval-driven ping send failure | Warns and closes with 1000 `Pong not received`; direct `_ping()` callers receive the rejection | Handle the existing heartbeat-failure close event normally | Owned by the parent | `src/socket/socket-base.js`, `test/unit/spec/socket.js` |
 
 ## Pitfalls and constraints
 
-- `_authorize()` waits with `once('message', …)`. If the first message after authorization is not a
-  readiness message, or has no `data.data`, the listener is consumed and `open()` never resolves.
-  Found by code reading; no test sends a different first message.
 - `onmessage()` calls `_acknowledge()` without handling its promise, and `_acknowledge()` rejects for
   a frame without `data.id`. That frame produces an unhandled promise rejection.
 - The constructor comment says it increases the listener limit, but `setMaxListeners(10)` is Node's
@@ -384,7 +384,7 @@ outside `INV-002`; `send()` outside `Ready`.
 | ------------------------ | ---------- | ----------------- | ----------------------------- | --- |
 | `MOD-001`, `INV-001`, `INV-004` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` missing-option cases | — |
 | `MOD-002`, `MOD-003` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` 4400, 4401, 4403, and generic cases | 1005 to `UnknownResponse` |
-| `MOD-004` | Unit | `test/unit/spec/socket.js` | none found | Non-readiness first message |
+| `MOD-004` | Unit | `test/unit/spec/socket.js` authorization and registration cases | Rejected authorization/initial-ping sends; synchronous readiness and unrelated first message | — |
 | `MOD-005`, `MOD-007` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` missing id case | Unhandled rejection path |
 | `MOD-006` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` not-open case | — |
 | `MOD-008` | Unit | `test/unit/spec/socket.js` | `test/unit/spec/socket.js` timeout and mismatch | — |

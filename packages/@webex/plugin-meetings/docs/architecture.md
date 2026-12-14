@@ -154,6 +154,7 @@ Failure and degraded behavior per external dependency:
 | Locus/meeting/webinar/AI services | external Webex services | Meeting state and mutations | HTTP errors are not converted into success; retry only where explicitly implemented |
 | `jose`, `jwt-decode` | external libraries | `jose` decodes the data-channel token to check its expiry (`isJwtTokenExpired`); `jwt-decode` decodes the Meeting permission token | Expiry is checked with a 30-second buffer; data-channel token refresh retries once (`MAX_RETRY`) |
 | `@webex/internal-plugin-identity` | workspace internal | Imported by `src/index.ts` for its plugin registration side effect | `workspace:*` |
+| `@webex/internal-plugin-board` | workspace internal | Registered by `src/index.ts` for authenticated Board content and realtime traffic in whiteboard host networking | `workspace:*` |
 | `@webex/web-capabilities` | external library | WASM capability checks for E2EE preload and browser capability checks | Unsupported WASM skips the preload |
 | `xxh3-ts` | external library | Hashing for Locus hash-tree datasets in `src/hashTree/hashTree.ts` | Package manifest range |
 
@@ -227,7 +228,7 @@ and request definitions stay in their native source and owning module specificat
 | Contract ID | Surface | Purpose | Compatibility |
 | --- | --- | --- | --- |
 | `meetings-plugin` | default `Meetings` | plugin constructor registered as `webex.meetings` | semver-sensitive |
-| `meeting-api` | `Meeting` | per-meeting lifecycle/control object | semver-sensitive methods/events |
+| `meeting-api` | `Meeting` | per-meeting lifecycle and controls, including `meeting.whiteboard.getState()`, `createAndShare()`, `open()`, `stopSharing()`, and `close()` | Published methods and event payloads are semver-sensitive. The whiteboard facade projects capabilities from committed Locus state and keeps its editor and sharing dependencies private. |
 | `media-helpers-streams` | media-helper stream classes/factories/types re-exported from `@webex/media-helpers` | acquire and represent local/remote media | follows package re-export contract |
 | `plugin-meetings-sdk`, `reactions-catalog` | `CONSTANTS`, `REACTIONS`, `sdkAnnotationTypes`, selected enums/types | stable consumer values and payload typing | never silently change wire values |
 | `plugin-meetings-sdk`, `meeting-info-api` | join, intent-to-join, join-webinar, captcha, password, permission, reclaim-host, SDP timeout errors | actionable consumer failure branches | preserve class identity and relevant fields |
