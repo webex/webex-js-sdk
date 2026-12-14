@@ -76,6 +76,18 @@ describe('plugin-meetings', () => {
       sinon.restore();
     });
 
+    describe('#cleanUpFeatures', () => {
+      it('cleans up the meeting features without ending the meeting', () => {
+        MeetingUtil.cleanUpFeatures(meeting);
+
+        assert.calledOnceWithExactly(meeting.breakouts.cleanUp);
+        assert.calledOnceWithExactly(meeting.webinar.cleanUp);
+        assert.calledOnceWithExactly(meeting.simultaneousInterpretation.cleanUp);
+        assert.notCalled(webex.internal.device.meetingEnded);
+        assert.notCalled(meeting.stopPeriodicLogUpload);
+      });
+    });
+
     describe('#cleanup', () => {
       it('cleans up an LLM-enabled meeting while preserving Voicea by default', async () => {
         meeting.config = {enableAutomaticLLM: true};

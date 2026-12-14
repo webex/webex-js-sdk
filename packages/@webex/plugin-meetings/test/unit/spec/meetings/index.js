@@ -3260,6 +3260,7 @@ describe('plugin-meetings', () => {
           describe('when a meeting was already created from a Locus event for the same meeting', () => {
             const LOCUS_URL = 'https://locus.example.com/locus/api/v1/loci/1';
             const MEETING_NUMBER = '123456789';
+            const GLOBAL_MEETING_ID = '632D9CB5908CF13BE05FC0ABA26';
             const callStateForMetrics = {
               correlationId: 'app-correlation-id',
               joinTrigger: 'calendar',
@@ -3274,6 +3275,7 @@ describe('plugin-meetings', () => {
                 locusUrl: LOCUS_URL,
                 meetingNumber: MEETING_NUMBER,
                 destination: {url: LOCUS_URL, info: {webExMeetingId: MEETING_NUMBER}},
+                locusInfo: {info: {globalMeetingId: GLOBAL_MEETING_ID}},
                 joinedWith: undefined,
                 updateCallStateForMetrics: sinon.stub(),
                 injectMeetingInfo: sinon.stub().resolves(),
@@ -3292,10 +3294,13 @@ describe('plugin-meetings', () => {
 
             // the new meeting exists only while its meeting info is fetched, so stub its cleanup then
             let cleanUpStubs;
+            let newMeetingId;
             const stubNewMeetingCleanUp = () => {
               const newMeeting = Object.values(webex.meetings.meetingCollection.getAll()).find(
                 (meeting) => meeting instanceof Meeting
               );
+
+              newMeetingId = newMeeting.id;
 
               cleanUpStubs = ['breakouts', 'webinar', 'simultaneousInterpretation'].map((key) =>
                 sinon.stub(newMeeting[key], 'cleanUp')
@@ -3323,11 +3328,11 @@ describe('plugin-meetings', () => {
             [
               {
                 description: 'the same Locus URL',
-                meetingInfo: {locusUrl: LOCUS_URL, meetingNumber: MEETING_NUMBER},
+                meetingInfo: {locusUrl: LOCUS_URL, meetingId: GLOBAL_MEETING_ID},
               },
               {
-                description: 'the same meeting number when meeting info has no Locus URL',
-                meetingInfo: {meetingNumber: MEETING_NUMBER},
+                description: 'the same global meeting ID when meeting info has no Locus URL',
+                meetingInfo: {meetingId: GLOBAL_MEETING_ID, meetingNumber: MEETING_NUMBER},
               },
             ].forEach(({description, meetingInfo}) => {
               it(`returns the Locus meeting with ${description} and discards the new meeting`, async () => {
@@ -3351,6 +3356,10 @@ describe('plugin-meetings', () => {
                   'locus-meeting-id',
                 ]);
                 cleanUpStubs.forEach((cleanUp) => assert.calledOnceWithExactly(cleanUp));
+                assert.equal(
+                  webex.meetings.getBasicMeetingInformation(newMeetingId).id,
+                  newMeetingId
+                );
                 assertMeetingAddedNotTriggered();
               });
             });
@@ -3392,15 +3401,30 @@ describe('plugin-meetings', () => {
 
             [
               {
-                description: 'has a different Locus URL with the same meeting number',
+                description: 'has a different Locus URL with the same global meeting ID',
                 locusMeetingOverrides: {},
                 meetingInfo: {
                   locusUrl: 'https://locus.example.com/locus/api/v1/loci/2',
-                  meetingNumber: MEETING_NUMBER,
+                  meetingId: GLOBAL_MEETING_ID,
                 },
               },
               {
-                description: 'is already joined',
+                description: 'has the same meeting number with a different global meeting ID',
+                locusMeetingOverrides: {},
+                meetingInfo: {meetingId: 'other-global-meeting-id', meetingNumber: MEETING_NUMBER},
+              },
+              {
+                description: 'was moved to a new Locus URL',
+                locusMeetingOverrides: {
+                  destination: {
+                    url: 'https://locus.example.com/locus/api/v1/loci/0',
+                    info: {webExMeetingId: MEETING_NUMBER},
+                  },
+                },
+                meetingInfo: {locusUrl: LOCUS_URL},
+              },
+              {
+                description: 'is already joined on this device',
                 locusMeetingOverrides: {joinedWith: {state: 'JOINED'}},
                 meetingInfo: {locusUrl: LOCUS_URL},
               },
@@ -3412,7 +3436,7 @@ describe('plugin-meetings', () => {
               {
                 description: 'has no Locus URL',
                 locusMeetingOverrides: {locusUrl: undefined},
-                meetingInfo: {meetingNumber: MEETING_NUMBER},
+                meetingInfo: {meetingId: GLOBAL_MEETING_ID},
               },
               {
                 description: 'has not finished its initial Locus setup',

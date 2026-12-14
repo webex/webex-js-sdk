@@ -1539,6 +1539,30 @@ export default class Meetings extends WebexPlugin {
     // Tear down hash tree parsers here (and not in MeetingUtil.cleanUp) so they survive
     // leave/endMeetingForAll to consume the final sentinel END message from Locus.
     meeting.locusInfo?.cleanUp();
+    this.keepDeletedMeetingInfo(meeting);
+    this.meetingCollection.delete(meeting.id);
+    Trigger.trigger(
+      this,
+      {
+        file: 'meetings',
+        function: 'destroy',
+      },
+      EVENT_TRIGGERS.MEETING_REMOVED,
+      {
+        meetingId: meeting.id,
+        reason,
+      }
+    );
+  }
+
+  /**
+   * Keeps basic info about a meeting removed from the collection, for getBasicMeetingInformation()
+   * @param {Meeting} meeting
+   * @returns {void}
+   * @private
+   * @memberof Meetings
+   */
+  private keepDeletedMeetingInfo(meeting: Meeting) {
     // keep some basic info about the deleted meeting forever
     this.deletedMeetings.set(meeting.id, {
       id: meeting.id,
@@ -1560,19 +1584,6 @@ export default class Meetings extends WebexPlugin {
       callStateForMetrics: meeting.callStateForMetrics,
       getCurUserType: meeting.getCurUserType,
     });
-    this.meetingCollection.delete(meeting.id);
-    Trigger.trigger(
-      this,
-      {
-        file: 'meetings',
-        function: 'destroy',
-      },
-      EVENT_TRIGGERS.MEETING_REMOVED,
-      {
-        meetingId: meeting.id,
-        reason,
-      }
-    );
   }
 
   /**
@@ -1820,28 +1831,38 @@ export default class Meetings extends WebexPlugin {
    * so both objects end up in the collection, and Locus events keep going to the first one.
    *
    * @param {Meeting} newMeeting meeting created by create() whose meeting info has just been fetched
-   * @returns {Meeting|undefined} the Locus-created meeting for the same Locus URL or meeting number
+   * @returns {Meeting|undefined} the Locus-created meeting for the same Locus URL or global meeting ID
    * @private
    * @memberof Meetings
    */
   private getUnjoinedLocusMeetingForSameMeeting(newMeeting: Meeting): Meeting | undefined {
-    const {locusUrl, meetingNumber} = newMeeting;
+    const {locusUrl} = newMeeting;
+    const globalMeetingId = newMeeting.meetingInfo?.meetingId;
 
-    if (!locusUrl && !meetingNumber) {
+    if (!locusUrl && !globalMeetingId) {
       return undefined;
     }
 
-    return Object.values(this.meetingCollection.getAll()).find(
-      (meeting: Meeting) =>
+    return Object.values(this.meetingCollection.getAll()).find((meeting: Meeting) => {
+      const destination = meeting.destination as LocusDTO;
+
+      return (
         meeting !== newMeeting &&
         meeting.destinationType === DESTINATION_TYPE.LOCUS_ID &&
         !!meeting.locusUrl &&
         // a meeting created from a partial hash-tree Locus has no info until its initial Locus setup finishes,
         // and parseMeetingInfo() needs it
-        !!(meeting.destination as LocusDTO)?.info &&
+        !!destination?.info &&
+        // parseMeetingInfo() takes the Locus URL from the destination, which keeps the original URL when Locus
+        // moves the meeting to a new one
+        destination.url === meeting.locusUrl &&
+        // joinedWith is this device's entry in the Locus; a meeting joined only on other devices has none
         meeting.joinedWith?.state !== _JOINED_ &&
-        (locusUrl ? meeting.locusUrl === locusUrl : meeting.meetingNumber === meetingNumber)
-    ) as Meeting | undefined;
+        (locusUrl
+          ? meeting.locusUrl === locusUrl
+          : meeting.locusInfo?.info?.globalMeetingId === globalMeetingId)
+      );
+    }) as Meeting | undefined;
   }
 
   /**
@@ -1882,10 +1903,10 @@ export default class Meetings extends WebexPlugin {
       locusMeeting.updateCallStateForMetrics(callStateForMetrics);
     }
 
+    // metrics queued for the discarded meeting, for example while client events are delayed, still need its info
+    this.keepDeletedMeetingInfo(newMeeting);
     this.meetingCollection.delete(newMeeting.id);
-    newMeeting.breakouts.cleanUp();
-    newMeeting.webinar.cleanUp();
-    newMeeting.simultaneousInterpretation.cleanUp();
+    MeetingUtil.cleanUpFeatures(newMeeting);
 
     LoggerProxy.logger.info(
       `Meetings:index#replaceWithLocusMeeting --> reusing meeting ${locusMeeting.id} created from a Locus event instead of ${newMeeting.id}`
