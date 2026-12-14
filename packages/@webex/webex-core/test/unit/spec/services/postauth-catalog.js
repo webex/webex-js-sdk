@@ -3,14 +3,17 @@
  */
 
 import sinon from 'sinon';
+import {defaults, HttpStatusInterceptor} from '@webex/http-core';
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import {
   AuthInterceptor,
   Credentials,
+  RedirectInterceptor,
   Services,
   ServicesV2,
   Token,
+  WebexHttpError,
   grantErrors,
 } from '@webex/webex-core';
 
@@ -586,6 +589,251 @@ describe.each([
     assert.include(await lookupError(), {statusCode: 401, reason: 'invalid_access_token'});
     assert.calledTwice(refresh);
     assert.calledTwice(transport);
+  });
+
+  describe('when U2C redirects the catalog request', () => {
+    const catalogUrl = 'https://u2c.example.com/catalog';
+    const redirectedUrl = 'https://redirect.example.com/catalog';
+    const nextRedirectUrl = 'https://second-redirect.example.com/catalog';
+    const redirectTo = (uri) => ({statusCode: 307, headers: {'cisco-location': uri}});
+    const redirectResponse = redirectTo(redirectedUrl);
+    const brokerRefresh = sinon.match.hasNested('form.grant_type', 'refresh_token');
+    let sent;
+
+    beforeEach(() => {
+      sent = [];
+      webex.config.maxAppLevelRedirects = 2;
+      const request = defaults({
+        interceptors: [
+          auth,
+          new RedirectInterceptor({webex}),
+          HttpStatusInterceptor.create({error: WebexHttpError}),
+        ],
+        request: async (options) => {
+          sent.push({uri: options.uri, authorization: options.headers.authorization});
+
+          return {options, headers: {}, body: {}, ...(await transport(options))};
+        },
+      });
+
+      webex.request.callsFake((options) => {
+        options.uri ??= catalogUrl;
+
+        return request(options);
+      });
+    });
+
+    it.each([
+      [403, 'access_denied', 1, [redirectedUrl, nextRedirectUrl]],
+      [401, 'invalid_access_token', 2, [redirectedUrl]],
+    ])(
+      'reports the terminal %i after refresh and replay on the redirected request',
+      async (statusCode, reason, refreshCount, redirects) => {
+        const original = makeToken('session', 'refresh-token');
+        const refreshed = makeToken('refreshed-session', 'refreshed-refresh-token');
+        const rotatedAgain = makeToken('rotated-again');
+
+        webex.credentials.supertoken = original;
+        sinon.stub(original, 'refresh').resolves(refreshed);
+        sinon.stub(refreshed, 'refresh').resolves(rotatedAgain);
+        sinon.stub(webex.credentials, 'scheduleRefresh');
+        const refresh = sinon.spy(webex.credentials, 'refresh');
+        redirects.forEach((uri, index) => transport.onCall(index).resolves(redirectTo(uri)));
+        transport.onCall(redirects.length).resolves({statusCode: 401});
+        transport.onCall(redirects.length + 1).resolves({statusCode});
+
+        const collection = assert.isRejected(services.updateServices());
+        const registration = lookupError();
+
+        assert.include(await collection, {statusCode});
+        assert.include(await registration, {statusCode, reason});
+        assert.include(await services.getPostauthCatalogAuthError(), {statusCode, reason});
+        assert.include(await lookupError(), {statusCode, reason});
+        assert.callCount(refresh, refreshCount);
+        assert.deepEqual(sent, [
+          ...[catalogUrl, ...redirects].map((uri) => ({uri, authorization: original.toString()})),
+          {uri: redirects.at(-1), authorization: refreshed.toString()},
+        ]);
+      }
+    );
+
+    it('publishes the redirected catalog after a successful refresh and replay', async () => {
+      const original = makeToken('session', 'refresh-token');
+      const refreshed = makeToken('refreshed-session');
+
+      webex.credentials.supertoken = original;
+      sinon.stub(webex.credentials, 'scheduleRefresh');
+      sinon.stub(original, 'refresh').resolves(refreshed);
+      transport.onFirstCall().resolves(redirectResponse);
+      transport.onSecondCall().resolves({statusCode: 401});
+      transport.onThirdCall().resolves({statusCode: 200, body: gatewayCatalog});
+      const lookup = services.waitForPostauthService(gateway);
+
+      await clock.tickAsync(0);
+      assert.strictEqual(await lookup, gatewayUrl);
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.deepEqual(sent, [
+        {uri: catalogUrl, authorization: original.toString()},
+        {uri: redirectedUrl, authorization: original.toString()},
+        {uri: redirectedUrl, authorization: refreshed.toString()},
+      ]);
+    });
+
+    it('reports invalid_grant from a redirected request after refresh clears the token', async () => {
+      const original = makeToken('session', 'refresh-token');
+      const denial = new grantErrors.InvalidGrantError({
+        error: 'invalid_grant',
+        error_description: 'revoked',
+      });
+
+      webex.credentials.supertoken = original;
+      const refresh = sinon.stub(original, 'refresh').rejects(denial);
+      transport.onFirstCall().resolves(redirectResponse);
+      transport.onSecondCall().resolves({statusCode: 401});
+      const collection = assert.isRejected(services.updateServices(), 'revoked');
+      const registration = lookupError();
+
+      assert.strictEqual(await collection, denial);
+      assert.isUndefined(webex.credentials.supertoken);
+      assert.include(await registration, {statusCode: 401, reason: 'invalid_access_token'});
+      assert.include(await services.getPostauthCatalogAuthError(), {
+        statusCode: 401,
+        reason: 'invalid_access_token',
+      });
+      assert.calledOnce(refresh);
+      assert.deepEqual(sent, [
+        {uri: catalogUrl, authorization: original.toString()},
+        {uri: redirectedUrl, authorization: original.toString()},
+      ]);
+    });
+
+    it.each([401, 403])(
+      'reports a catalog 401 while preserving the source broker HTTP %i',
+      async (brokerStatus) => {
+        const original = makeToken('session', 'refresh-token');
+        const brokerBody = {message: 'Broker denied the refresh'};
+
+        webex.credentials.supertoken = original;
+        transport.onFirstCall().resolves(redirectResponse);
+        transport.onSecondCall().resolves({statusCode: 401});
+        const broker = transport
+          .withArgs(brokerRefresh)
+          .resolves({statusCode: brokerStatus, body: brokerBody});
+        const collection = assert.isRejected(services.updateServices());
+        const registration = lookupError();
+
+        const raw = await collection;
+
+        assert.calledOnceWithMatch(broker, {
+          method: 'POST',
+          form: {refresh_token: original.refresh_token},
+          shouldRefreshAccessToken: false,
+        });
+        assert.instanceOf(raw, WebexHttpError);
+        assert.strictEqual(raw.options, broker.firstCall.args[0]);
+        assert.strictEqual(raw.statusCode, brokerStatus);
+        assert.strictEqual(raw.body, brokerBody);
+        assert.strictEqual(webex.credentials.supertoken, original);
+        assert.include(await registration, {statusCode: 401, reason: 'invalid_access_token'});
+        assert.include(await services.getPostauthCatalogAuthError(), {
+          statusCode: 401,
+          reason: 'invalid_access_token',
+        });
+        assert.calledThrice(transport);
+      }
+    );
+
+    it('does not refresh replacement credentials installed as the catalog refresh starts', async () => {
+      const credentials = webex.credentials;
+      const original = makeToken('session', 'refresh-token');
+      const replacement = makeToken('replacement-session', 'replacement-refresh-token');
+      const installReplacement = sinon.spy(() => {
+        credentials.supertoken = replacement;
+      });
+
+      credentials.supertoken = original;
+      credentials.once('change:isRefreshing', installReplacement);
+      transport.onFirstCall().resolves(redirectResponse);
+      transport.onSecondCall().resolves({statusCode: 401});
+      const broker = transport.withArgs(brokerRefresh).resolves({statusCode: 403});
+
+      await assert.isRejected(services.updateServices());
+      assert.calledOnce(installReplacement);
+      assert.notCalled(broker);
+      assert.strictEqual(credentials.supertoken, replacement);
+      assert.isTrue(credentials.canRefresh);
+      assert.isFalse(credentials.isRefreshing);
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.deepEqual(sent, [
+        {uri: catalogUrl, authorization: original.toString()},
+        {uri: redirectedUrl, authorization: original.toString()},
+      ]);
+    });
+
+    it('does not dispatch the redirected catalog request after credentials are replaced', async () => {
+      const original = webex.credentials.supertoken;
+      const replacement = makeToken('replacement-session');
+      let respond;
+
+      transport.onFirstCall().returns(
+        new Promise((resolve) => {
+          respond = resolve;
+        })
+      );
+      transport.onSecondCall().resolves({statusCode: 403});
+      const collection = assert.isRejected(services.updateServices());
+      await clock.tickAsync(0);
+      webex.credentials.supertoken = replacement;
+      respond(redirectResponse);
+
+      await collection;
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.strictEqual(webex.credentials.supertoken, replacement);
+      assert.deepEqual(sent, [{uri: catalogUrl, authorization: original.toString()}]);
+    });
+
+    it.each([
+      ['credential replacement', 401, () => {}],
+      ['credential replacement', 200, () => {}],
+      ['credential invalidation', 401, () => webex.credentials.invalidate()],
+      ['client logout', 401, () => webex.trigger('client:logout')],
+      ['client logout', 200, () => webex.trigger('client:logout')],
+    ])(
+      'ignores a redirected response after %s (HTTP %i)',
+      async (_event, statusCode, endSession) => {
+        const original = webex.credentials.supertoken;
+        const replacement = makeToken('replacement-session', 'replacement-refresh-token');
+        let respond;
+
+        transport.onFirstCall().resolves(redirectResponse);
+        transport.onSecondCall().returns(
+          new Promise((resolve) => {
+            respond = resolve;
+          })
+        );
+        const refresh = sinon
+          .stub(webex.credentials, 'refresh')
+          .rejects(new Error('unexpected refresh'));
+        const collection = assert.isRejected(services.updateServices());
+        await clock.tickAsync(0);
+        assert.deepEqual(sent, [
+          {uri: catalogUrl, authorization: original.toString()},
+          {uri: redirectedUrl, authorization: original.toString()},
+        ]);
+
+        await endSession();
+        webex.credentials.supertoken = replacement;
+        assert.isTrue(webex.credentials.canRefresh);
+        respond({statusCode, body: gatewayCatalog});
+
+        await collection;
+        assert.notCalled(refresh);
+        assert.strictEqual(webex.credentials.supertoken, replacement);
+        assert.isUndefined(await services.getPostauthCatalogAuthError());
+        assert.isUndefined(services.get(gateway));
+        assert.calledTwice(transport);
+      }
+    );
   });
 
   it('starts postauth discovery with a preauth-only warm catalog', async () => {

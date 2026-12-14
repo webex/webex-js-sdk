@@ -22,6 +22,7 @@ import {
   CATALOG_REFRESH_CREDENTIAL,
   CATALOG_REFRESH_DENIAL,
   invalidatePostauthCatalogContext,
+  REDIRECTED_CATALOG_REFRESH_GUARD,
 } from '../services/postauth-catalog';
 
 const supertokenContexts = new WeakMap();
@@ -691,9 +692,13 @@ const Credentials = WebexPlugin.extend({
    * the correct number of "previous"es.
    * @instance
    * @memberof Credentials
+   * @param {object} [options] Internal refresh options.
    * @returns {Promise}
    */
-  refresh() {
+  refresh(options = {}) {
+    const validateCatalogCredential = options?.[REDIRECTED_CATALOG_REFRESH_GUARD];
+
+    validateCatalogCredential?.();
     this.logger.info('credentials: refresh requested');
 
     const {supertoken} = this;
@@ -729,6 +734,8 @@ const Credentials = WebexPlugin.extend({
         scope = this.config.scope;
       }
     }
+
+    validateCatalogCredential?.();
 
     return supertoken
       .refresh({scope, upgradeScope})

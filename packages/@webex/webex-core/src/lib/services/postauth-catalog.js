@@ -13,6 +13,7 @@ const LOOKUP_TIMEOUT_SECONDS = 5;
 export const CATALOG_REFRESH_CREDENTIAL = Symbol('catalogRefreshCredential');
 // Ampersand's unset copies its options and retains only string keys.
 export const CATALOG_REFRESH_DENIAL = 'postauthCatalogRefreshDenial';
+export const REDIRECTED_CATALOG_REFRESH_GUARD = Symbol('redirectedCatalogRefreshGuard');
 
 /**
  * Clear the catalog context on explicit credential invalidation, even if an
@@ -100,13 +101,46 @@ export function startPostauthCatalogAttempt(services, status) {
 }
 
 /**
- * Stop work from a catalog request canceled by explicit session invalidation.
+ * Stop canceled catalog work and redirected work whose credential was replaced.
  * @param {object} [attempt]
+ * @param {object} [options]
+ * @param {boolean} [options.requireBoundCredential]
  * @returns {void}
  */
-export function assertPostauthCatalogAttemptActive(attempt) {
-  if (attempt?.canceled) {
+export function assertPostauthCatalogAttemptActive(attempt, {requireBoundCredential = false} = {}) {
+  if (
+    attempt?.canceled ||
+    (attempt?.redirected &&
+      (attempt.credentialRevision !== attempt.state.credentialRevision ||
+        (requireBoundCredential && attempt.token !== attempt.credentials?.supertoken)))
+  ) {
     throw new Error('credentials: catalog request no longer belongs to the current session');
+  }
+}
+
+/**
+ * Track the cloned options for a cisco-location redirect until that hop settles.
+ * @param {object} options
+ * @param {object} redirectedOptions
+ * @param {Function} sendRequest
+ * @returns {Promise<object>}
+ */
+export async function followPostauthCatalogRedirect(options, redirectedOptions, sendRequest) {
+  const attempt = catalogRequests.get(options);
+
+  // JWT callbacks rotate credentials outside the catalog's OAuth tracking.
+  if (!attempt || attempt.credentials?.config?.jwtRefreshCallback) {
+    return sendRequest(redirectedOptions);
+  }
+
+  attempt.redirected = true;
+  assertPostauthCatalogAttemptActive(attempt);
+  catalogRequests.set(redirectedOptions, attempt);
+
+  try {
+    return await sendRequest(redirectedOptions);
+  } finally {
+    catalogRequests.delete(redirectedOptions);
   }
 }
 
@@ -164,6 +198,16 @@ export function trackPostauthCatalogUpdate(attempt, update) {
 }
 
 /**
+ * Associate the attempt with the credential used for token selection or OAuth rotation.
+ * @param {object} attempt
+ * @returns {void}
+ */
+function bindCurrentCredential(attempt) {
+  attempt.credentialRevision = attempt.state.credentialRevision;
+  attempt.token = attempt.credentials?.supertoken;
+}
+
+/**
  * Bind the catalog request (or its replay) to the credential it uses.
  * @param {object} options
  * @param {object} [userToken] Token selected for this request.
@@ -174,10 +218,11 @@ export function bindPostauthCatalogCredentials(options, userToken) {
 
   if (attempt) {
     assertPostauthCatalogAttemptActive(attempt);
+    // The redirect clone inherits its Authorization header and its existing binding.
+    if (attempt.redirected && !userToken) return true;
     if (userToken && attempt.credentials?.isCurrentUserToken?.(userToken) === false) return false;
 
-    attempt.credentialRevision = attempt.state.credentialRevision;
-    attempt.token = attempt.credentials?.supertoken;
+    bindCurrentCredential(attempt);
   }
 
   return true;
@@ -202,10 +247,24 @@ export function recordPostauthCatalogFailure(options, error, {afterRefresh = fal
   if (status === 401 || status === 403 || oauthDenial) {
     attempt.authFailure = {
       error,
+      afterRefresh,
       statusCode: afterRefresh ? 401 : status,
       hasToken: Boolean(attempt.token),
     };
   }
+}
+
+/**
+ * Identify an error already classified by the redirected request's refresh handler.
+ * @param {object} options
+ * @param {Error} error
+ * @returns {boolean}
+ */
+export function isRedirectedPostauthCatalogRefreshFailure(options, error) {
+  const attempt = catalogRequests.get(options);
+  const failure = attempt?.authFailure;
+
+  return Boolean(attempt?.redirected && failure?.afterRefresh && failure.error === error);
 }
 
 /**
@@ -218,7 +277,7 @@ export function recordPostauthCatalogFailure(options, error, {afterRefresh = fal
 export function followPostauthCatalogRefresh(options, refresh) {
   const attempt = catalogRequests.get(options);
 
-  assertPostauthCatalogAttemptActive(attempt);
+  assertPostauthCatalogAttemptActive(attempt, {requireBoundCredential: true});
 
   if (
     !attempt ||
@@ -228,7 +287,14 @@ export function followPostauthCatalogRefresh(options, refresh) {
     return refresh();
   }
 
-  return refresh().then(
+  const operation = attempt.redirected
+    ? refresh({
+        [REDIRECTED_CATALOG_REFRESH_GUARD]: () =>
+          assertPostauthCatalogAttemptActive(attempt, {requireBoundCredential: true}),
+      })
+    : refresh();
+
+  return operation.then(
     (result) => {
       // A refresh can rotate the credential before replay, even when the
       // replay limit prevents another HTTP request.
@@ -236,8 +302,10 @@ export function followPostauthCatalogRefresh(options, refresh) {
         attempt.state.refreshRevision === attempt.state.credentialRevision &&
         attempt.state.credentialRevision === attempt.credentialRevision + 1
       ) {
-        bindPostauthCatalogCredentials(options);
+        bindCurrentCredential(attempt);
       }
+
+      if (attempt.redirected) assertPostauthCatalogAttemptActive(attempt);
 
       return result;
     },

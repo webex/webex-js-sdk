@@ -6,6 +6,7 @@ import {Interceptor} from '@webex/http-core';
 import {
   bindPostauthCatalogCredentials,
   followPostauthCatalogRefresh,
+  isRedirectedPostauthCatalogRefreshFailure,
   recordPostauthCatalogFailure,
 } from '../lib/services/postauth-catalog';
 
@@ -137,6 +138,10 @@ export default class AuthInterceptor extends Interceptor {
    * @returns {Object}
    */
   onResponseError(options, reason) {
+    if (isRedirectedPostauthCatalogRefreshFailure(options, reason)) {
+      return Promise.reject(reason);
+    }
+
     return this.shouldAttemptReauth(reason, options).then((shouldAttemptReauth) => {
       if (shouldAttemptReauth) {
         this.webex.logger.info('auth: received 401, attempting to reauthenticate');
@@ -146,9 +151,9 @@ export default class AuthInterceptor extends Interceptor {
         }
 
         if (this.webex.credentials.canRefresh) {
-          return followPostauthCatalogRefresh(options, () => this.webex.credentials.refresh()).then(
-            () => this.replay(options, reason.statusCode)
-          );
+          return followPostauthCatalogRefresh(options, (...args) =>
+            this.webex.credentials.refresh(...args)
+          ).then(() => this.replay(options, reason.statusCode));
         }
       }
 
