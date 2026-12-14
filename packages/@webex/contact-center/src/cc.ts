@@ -2671,7 +2671,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   private async requestAutoAvailable(): Promise<void> {
     const connection = this.services.connectionService;
     const state = connection.getRecoveryState();
-    const channelType = this.agentConfig?.manageChannelAvailability
+    const channelType = this.usesV2Session()
       ? (Object.keys(this.channelStates) as ChannelType[]).filter(
           (channel) => this.channelStates[channel]?.stateChangeReason === WSS_DISCONNECT_REASON
         )
@@ -2857,14 +2857,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         } else {
           // eslint-disable-next-line no-await-in-loop -- Reloads use a bounded serial budget.
           const reloaded = await this.services.agent.reload({
-            useV2: profile?.manageChannelAvailability,
+            useV2: this.usesV2Session(),
           });
           const data = reloaded.data as ReloginSuccess['data'];
           response = {
             ...reloaded,
-            data: profile?.manageChannelAvailability
-              ? withPrimaryChannelState(data, this.channelStates)
-              : data,
+            data: this.usesV2Session() ? withPrimaryChannelState(data, this.channelStates) : data,
           };
         }
         if (regional)
@@ -2979,7 +2977,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       };
 
       if (
-        this.agentConfig?.manageChannelAvailability
+        this.usesV2Session()
           ? Object.values(this.channelStates).some(
               (channel) => channel.stateChangeReason === WSS_DISCONNECT_REASON
             )
@@ -2988,7 +2986,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       ) {
         this.pendingAutoAvailable = true;
         state.autoAvailable =
-          (!this.agentConfig?.manageChannelAvailability ||
+          (!this.usesV2Session() ||
             this.channelStates.telephony?.stateChangeReason === WSS_DISCONNECT_REASON) &&
           this.webCallingService.isBrowserVoiceRequired() &&
           !this.webCallingService.isVoiceReady()
