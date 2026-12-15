@@ -8,14 +8,14 @@ import {MediaType} from '@webex/internal-media-core';
 import sinon from 'sinon';
 import Metrics from '@webex/plugin-meetings/src/metrics';
 import BEHAVIORAL_METRICS from '@webex/plugin-meetings/src/metrics/constants';
-import MediaKeyController, {
+import MediaKeyManager, {
   MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE,
-} from '@webex/plugin-meetings/src/e2ee/MediaKeyController';
+} from '@webex/plugin-meetings/src/e2ee/MediaKeyManager';
 import type {E2eeKey, SframeParams} from '@webex/plugin-meetings/src/e2ee/types';
 import testUtils from '../../../utils/testUtils';
 
 describe('plugin-meetings', () => {
-  describe('MediaKeyController', () => {
+  describe('MediaKeyManager', () => {
     const EPOCH_BITS = 4;
     const EPOCH_MODULUS = 2 ** EPOCH_BITS;
     const SENDER_BITS = 16;
@@ -71,7 +71,7 @@ describe('plugin-meetings', () => {
     ]);
     const SFRAME_PARAMS: SframeParams = {cipherSuite: CIPHER_SUITE_ID, epochBits: EPOCH_BITS};
 
-    let controller: MediaKeyController;
+    let manager: MediaKeyManager;
     let importKeyStub: sinon.SinonStub;
     let sendBehavioralMetricStub: sinon.SinonStub;
     let cryptoDescriptor: PropertyDescriptor | undefined;
@@ -133,11 +133,11 @@ describe('plugin-meetings', () => {
 
     const settle = async (): Promise<void> => {
       await testUtils.flushPromises();
-      await (controller as any).operations;
+      await (manager as any).operations;
     };
 
     const join = async (key = makeKey(JOIN_EPOCH)): Promise<void> => {
-      controller.handleJoinSuccess(SFRAME_PARAMS, key);
+      manager.handleJoinSuccess(SFRAME_PARAMS, key);
       await settle();
     };
 
@@ -179,7 +179,7 @@ describe('plugin-meetings', () => {
     };
 
     beforeEach(() => {
-      controller = new MediaKeyController();
+      manager = new MediaKeyManager();
       sendBehavioralMetricStub = sinon.stub(Metrics, 'sendBehavioralMetric');
       cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
       importKeyStub = sinon.stub().callsFake(
@@ -207,7 +207,7 @@ describe('plugin-meetings', () => {
     it('registers the unknown-key listener when a connection is attached', () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
 
       assert.calledOnceWithExactly(connection.on, 'sframe-unknown-key-id', sinon.match.func);
     });
@@ -215,8 +215,8 @@ describe('plugin-meetings', () => {
     it('does not register the listener again for the same connection', () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
-      controller.setConnection(connection);
+      manager.setConnection(connection);
+      manager.setConnection(connection);
 
       assert.calledOnceWithExactly(connection.on, 'sframe-unknown-key-id', sinon.match.func);
       assert.notCalled(connection.off);
@@ -226,8 +226,8 @@ describe('plugin-meetings', () => {
       const first = makeConnection();
       const second = makeConnection();
 
-      controller.setConnection(first.connection);
-      controller.setConnection(second.connection);
+      manager.setConnection(first.connection);
+      manager.setConnection(second.connection);
 
       assert.calledOnceWithExactly(
         first.connection.off,
@@ -248,8 +248,8 @@ describe('plugin-meetings', () => {
     it('removes the listener when detaching the connection', () => {
       const {connection, emitUnknownKeyId} = makeConnection();
 
-      controller.setConnection(connection);
-      controller.setConnection(undefined);
+      manager.setConnection(connection);
+      manager.setConnection(undefined);
       emitUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, JOIN_EPOCH)
@@ -266,13 +266,13 @@ describe('plugin-meetings', () => {
     it('restores retained decryption keys and the active encryption key on attachment', async () => {
       const id = encodeKeyId(MediaType.AudioMain, PRESERVED_SENDER_ID, JOIN_EPOCH);
 
-      controller.handleUnknownKeyId(MediaType.AudioMain, id);
+      manager.handleUnknownKeyId(MediaType.AudioMain, id);
       await join(makeKey(JOIN_EPOCH));
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await settle();
 
       assertDecryptionKeyAdded(
@@ -296,8 +296,8 @@ describe('plugin-meetings', () => {
     it('queues new MLS keys received before join success', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.setConnection(connection);
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
       assert.notCalled(connection.setEncryptionKey);
 
@@ -306,7 +306,7 @@ describe('plugin-meetings', () => {
       assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
 
       connection.setEncryptionKey.resetHistory();
-      controller.handleUseKey(NEXT_EPOCH);
+      manager.handleUseKey(NEXT_EPOCH);
       await settle();
 
       assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
@@ -315,7 +315,7 @@ describe('plugin-meetings', () => {
     it('uses the join epoch as active when no active epoch exists', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(LATER_EPOCH));
 
       assertEncryptionKeysSet(connection, LATER_EPOCH, DEFAULT_SENDER_ID);
@@ -324,8 +324,8 @@ describe('plugin-meetings', () => {
     it('does not activate a join key below the purge watermark', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
-      controller.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
+      manager.setConnection(connection);
+      manager.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
       await join(makeKey(EPOCH_BEFORE_PURGE));
 
       assert.notCalled(connection.setEncryptionKey);
@@ -335,7 +335,7 @@ describe('plugin-meetings', () => {
     it('forms one encryption key ID per supported media type', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(LATER_EPOCH, ENCRYPTION_SENDER_ID, KEY_INDEX_BITS));
 
       assertEncryptionKeysSet(connection, LATER_EPOCH, ENCRYPTION_SENDER_ID, KEY_INDEX_BITS);
@@ -345,7 +345,7 @@ describe('plugin-meetings', () => {
       await join(makeKey(JOIN_EPOCH));
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await settle();
 
       assertEncryptionKeysSet(connection, JOIN_EPOCH, DEFAULT_SENDER_ID);
@@ -354,8 +354,8 @@ describe('plugin-meetings', () => {
     it('ignores a key whose epoch has already been purged', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
-      controller.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
+      manager.setConnection(connection);
+      manager.handlePurgeBefore(PURGE_BOUNDARY_EPOCH);
       await join(makeKey(EPOCH_BEFORE_PURGE));
 
       assert.notCalled(connection.addDecryptionKey);
@@ -366,7 +366,7 @@ describe('plugin-meetings', () => {
       const {connection} = makeConnection();
 
       importKeyStub.rejects(new Error('import failed'));
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
 
       assert.notCalled(connection.addDecryptionKey);
@@ -376,7 +376,7 @@ describe('plugin-meetings', () => {
     it('retains an unknown key ID received before join success', async () => {
       const {connection, emitUnknownKeyId} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       const receivedId = encodeKeyId(
         MediaType.AudioMain,
         PRESERVED_SENDER_ID,
@@ -398,9 +398,9 @@ describe('plugin-meetings', () => {
       const {connection} = makeConnection();
       const numericId = Number(encodeKeyId(MediaType.AudioMain, NUMBER_KEY_SENDER_ID, JOIN_EPOCH));
 
-      controller.handleUnknownKeyId(MediaType.AudioMain, numericId);
-      controller.handleUnknownKeyId(MediaType.AudioMain, BigInt(numericId));
-      controller.setConnection(connection);
+      manager.handleUnknownKeyId(MediaType.AudioMain, numericId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, BigInt(numericId));
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
 
       assert.lengthOf(keyIdsAdded(connection), EXPECTED_SINGLE_KEY_ID_COUNT);
@@ -417,12 +417,12 @@ describe('plugin-meetings', () => {
     it('ignores negative, fractional, and unsafe number key IDs', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.addDecryptionKey.resetHistory();
-      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_NEGATIVE_KEY_ID);
-      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_FRACTIONAL_KEY_ID);
-      controller.handleUnknownKeyId(MediaType.AudioMain, INVALID_UNSAFE_KEY_ID);
+      manager.handleUnknownKeyId(MediaType.AudioMain, INVALID_NEGATIVE_KEY_ID);
+      manager.handleUnknownKeyId(MediaType.AudioMain, INVALID_FRACTIONAL_KEY_ID);
+      manager.handleUnknownKeyId(MediaType.AudioMain, INVALID_UNSAFE_KEY_ID);
       await settle();
 
       assert.notCalled(connection.addDecryptionKey);
@@ -431,11 +431,11 @@ describe('plugin-meetings', () => {
     it('preserves sender and context bits while replacing epoch bits for a later MLS key', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       const originalId = encodeKeyId(MediaType.VideoSlides, PRESERVED_SENDER_ID, JOIN_EPOCH);
-      controller.handleUnknownKeyId(MediaType.VideoSlides, originalId);
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleUnknownKeyId(MediaType.VideoSlides, originalId);
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
 
       assertDecryptionKeyAdded(
@@ -450,11 +450,11 @@ describe('plugin-meetings', () => {
     it('adds an unknown ID immediately when its encoded epoch matches a retained key', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(LATER_EPOCH));
       connection.addDecryptionKey.resetHistory();
       const unknownId = encodeKeyId(MediaType.AudioMain, IMMEDIATE_UNKNOWN_SENDER_ID, LATER_EPOCH);
-      controller.handleUnknownKeyId(MediaType.AudioMain, unknownId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, unknownId);
       await settle();
 
       assertDecryptionKeyAdded(
@@ -469,17 +469,17 @@ describe('plugin-meetings', () => {
     it('does not add an unmatched unknown ID immediately but uses its base for a future key', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.addDecryptionKey.resetHistory();
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, UNMATCHED_SENDER_ID, NEXT_EPOCH)
       );
       await settle();
       assert.notCalled(connection.addDecryptionKey);
 
-      controller.handleNewKey(makeKey(LATER_EPOCH));
+      manager.handleNewKey(makeKey(LATER_EPOCH));
       await settle();
 
       assertDecryptionKeyAdded(
@@ -494,12 +494,12 @@ describe('plugin-meetings', () => {
     it('uses the newest retained epoch when encoded epoch bits collide', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
-      controller.handleNewKey(makeKey(JOIN_EPOCH_AFTER_WRAP));
+      manager.handleNewKey(makeKey(JOIN_EPOCH_AFTER_WRAP));
       await settle();
       connection.addDecryptionKey.resetHistory();
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
       );
@@ -516,18 +516,18 @@ describe('plugin-meetings', () => {
     it('keeps unknown IDs isolated by media type', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.addDecryptionKey.resetHistory();
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, AUDIO_SENDER_ID, JOIN_EPOCH)
       );
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.VideoMain,
         encodeKeyId(MediaType.VideoMain, VIDEO_SENDER_ID, JOIN_EPOCH)
       );
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
 
       assertDecryptionKeyAdded(
@@ -558,7 +558,7 @@ describe('plugin-meetings', () => {
     it('evicts only the oldest decryption ID when the per-media epoch set reaches its limit', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       const firstId = encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH);
 
@@ -567,14 +567,14 @@ describe('plugin-meetings', () => {
         senderId <= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE;
         senderId += 1
       ) {
-        controller.handleUnknownKeyId(
+        manager.handleUnknownKeyId(
           MediaType.AudioMain,
           encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
         );
       }
 
       const overflowId = encodeKeyId(MediaType.AudioMain, OVERFLOW_SENDER_ID, JOIN_EPOCH);
-      controller.handleUnknownKeyId(MediaType.AudioMain, overflowId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, overflowId);
       await settle();
 
       assert.calledOnceWithExactly(connection.removeDecryptionKey, firstId);
@@ -612,28 +612,28 @@ describe('plugin-meetings', () => {
     it('keeps IDs in other media types and epochs when one set reaches capacity', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
       const otherMediaId = encodeKeyId(MediaType.VideoMain, OTHER_MEDIA_SENDER_ID, NEXT_EPOCH);
       const otherEpochId = encodeKeyId(MediaType.AudioMain, OTHER_EPOCH_SENDER_ID, NEXT_EPOCH);
-      controller.handleUnknownKeyId(MediaType.VideoMain, otherMediaId);
-      controller.handleUnknownKeyId(MediaType.AudioMain, otherEpochId);
+      manager.handleUnknownKeyId(MediaType.VideoMain, otherMediaId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, otherEpochId);
 
       for (
         let senderId = DEFAULT_SENDER_ID;
         senderId <= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE;
         senderId += 1
       ) {
-        controller.handleUnknownKeyId(
+        manager.handleUnknownKeyId(
           MediaType.AudioMain,
           encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
         );
       }
 
       const overflowId = encodeKeyId(MediaType.AudioMain, OVERFLOW_SENDER_ID, JOIN_EPOCH);
-      controller.handleUnknownKeyId(MediaType.AudioMain, overflowId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, overflowId);
       await settle();
 
       assert.isFalse(
@@ -674,12 +674,12 @@ describe('plugin-meetings', () => {
 
       await join(makeKey(JOIN_EPOCH));
       const id = encodeKeyId(MediaType.AudioMain, ENCRYPTION_SENDER_ID, JOIN_EPOCH);
-      controller.handleUnknownKeyId(MediaType.AudioMain, id);
-      controller.setConnection(first.connection);
+      manager.handleUnknownKeyId(MediaType.AudioMain, id);
+      manager.setConnection(first.connection);
       await settle();
-      controller.setConnection(undefined);
+      manager.setConnection(undefined);
       const second = makeConnection();
-      controller.setConnection(second.connection);
+      manager.setConnection(second.connection);
       await settle();
 
       assertDecryptionKeyAdded(
@@ -699,13 +699,13 @@ describe('plugin-meetings', () => {
         senderId <= PENDING_OVERFLOW_SENDER_ID;
         senderId += 1
       ) {
-        controller.handleUnknownKeyId(
+        manager.handleUnknownKeyId(
           MediaType.AudioMain,
           encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
         );
       }
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
 
       assert.notCalled(connection.addDecryptionKey);
@@ -719,7 +719,7 @@ describe('plugin-meetings', () => {
     it('clears observed key-ID bases after their per-media limit is exceeded', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.addDecryptionKey.resetHistory();
 
@@ -728,13 +728,13 @@ describe('plugin-meetings', () => {
         senderId <= PENDING_OVERFLOW_SENDER_ID;
         senderId += 1
       ) {
-        controller.handleUnknownKeyId(
+        manager.handleUnknownKeyId(
           MediaType.AudioMain,
           encodeKeyId(MediaType.AudioMain, senderId, NEXT_EPOCH)
         );
       }
 
-      controller.handleNewKey(makeKey(LATER_EPOCH));
+      manager.handleNewKey(makeKey(LATER_EPOCH));
       await settle();
 
       assert.notCalled(connection.addDecryptionKey);
@@ -748,12 +748,12 @@ describe('plugin-meetings', () => {
     it('sets encryption keys when an already stored epoch becomes active', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
       connection.setEncryptionKey.resetHistory();
-      controller.handleUseKey(NEXT_EPOCH);
+      manager.handleUseKey(NEXT_EPOCH);
       await settle();
 
       assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
@@ -762,11 +762,11 @@ describe('plugin-meetings', () => {
     it('remembers an active epoch until its key is stored', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.setEncryptionKey.resetHistory();
-      controller.handleUseKey(NEXT_EPOCH);
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleUseKey(NEXT_EPOCH);
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
 
       assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
@@ -775,11 +775,11 @@ describe('plugin-meetings', () => {
     it('ignores use-key events older than the purge watermark', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(PURGE_BOUNDARY_EPOCH));
       connection.setEncryptionKey.resetHistory();
-      controller.handlePurgeBefore(PURGE_WATERMARK_EPOCH);
-      controller.handleUseKey(PURGE_BOUNDARY_EPOCH);
+      manager.handlePurgeBefore(PURGE_WATERMARK_EPOCH);
+      manager.handleUseKey(PURGE_BOUNDARY_EPOCH);
       await settle();
 
       assert.notCalled(connection.setEncryptionKey);
@@ -788,20 +788,20 @@ describe('plugin-meetings', () => {
     it('purges keys strictly below the requested epoch', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
       );
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
-      controller.handleUnknownKeyId(
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, NEXT_EPOCH)
       );
       await settle();
       connection.removeDecryptionKey.resetHistory();
-      controller.handlePurgeBefore(NEXT_EPOCH);
+      manager.handlePurgeBefore(NEXT_EPOCH);
       await settle();
 
       assert.calledOnceWithExactly(
@@ -822,11 +822,11 @@ describe('plugin-meetings', () => {
     it('keeps the purge watermark monotonic', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
-      controller.handlePurgeBefore(HIGH_PURGE_WATERMARK_EPOCH);
-      controller.handlePurgeBefore(LOWER_PURGE_REQUEST_EPOCH);
-      controller.handleNewKey(makeKey(POST_PURGE_KEY_EPOCH));
+      manager.handlePurgeBefore(HIGH_PURGE_WATERMARK_EPOCH);
+      manager.handlePurgeBefore(LOWER_PURGE_REQUEST_EPOCH);
+      manager.handleNewKey(makeKey(POST_PURGE_KEY_EPOCH));
       await settle();
 
       assert.notCalled(connection.addDecryptionKey);
@@ -835,11 +835,11 @@ describe('plugin-meetings', () => {
     it('clears the active epoch when it is purged', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.setEncryptionKey.resetHistory();
-      controller.handlePurgeBefore(NEXT_EPOCH);
-      controller.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handlePurgeBefore(NEXT_EPOCH);
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
       await settle();
 
       assert.notCalled(connection.setEncryptionKey);
@@ -848,14 +848,14 @@ describe('plugin-meetings', () => {
     it('removes tracked IDs and clears session state while preserving the connection', async () => {
       const {connection} = makeConnection();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       const oldId = encodeKeyId(MediaType.AudioMain, THIRD_SENDER_ID, JOIN_EPOCH);
-      controller.handleUnknownKeyId(MediaType.AudioMain, oldId);
+      manager.handleUnknownKeyId(MediaType.AudioMain, oldId);
       await settle();
       connection.addDecryptionKey.resetHistory();
       connection.removeDecryptionKey.resetHistory();
-      controller.clear();
+      manager.clear();
       await settle();
       await join(makeKey(NEXT_EPOCH));
 
@@ -875,21 +875,21 @@ describe('plugin-meetings', () => {
         return {promise, resolve};
       })();
 
-      controller.setConnection(connection);
+      manager.setConnection(connection);
       await join(makeKey(JOIN_EPOCH));
       connection.addDecryptionKey.onFirstCall().returns(deferred.promise);
       connection.setEncryptionKey.resetHistory();
       connection.removeDecryptionKey.resetHistory();
-      controller.handleUnknownKeyId(
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, CLEAR_QUEUE_SENDER_ID, JOIN_EPOCH)
       );
       await testUtils.flushPromises();
       const oldCryptoKey = connection.addDecryptionKey.firstCall.args[1];
-      controller.handleUseKey(JOIN_EPOCH);
+      manager.handleUseKey(JOIN_EPOCH);
       await testUtils.flushPromises();
-      controller.clear();
-      controller.handleJoinSuccess(SFRAME_PARAMS, makeKey(NEXT_EPOCH));
+      manager.clear();
+      manager.handleJoinSuccess(SFRAME_PARAMS, makeKey(NEXT_EPOCH));
       await testUtils.flushPromises();
       deferred.resolve();
       await settle();
@@ -907,8 +907,8 @@ describe('plugin-meetings', () => {
       const {connection} = makeConnection();
 
       connection.addDecryptionKey.onFirstCall().rejects(new Error('add failed'));
-      controller.setConnection(connection);
-      controller.handleUnknownKeyId(
+      manager.setConnection(connection);
+      manager.handleUnknownKeyId(
         MediaType.AudioMain,
         encodeKeyId(MediaType.AudioMain, SECOND_SENDER_ID, JOIN_EPOCH)
       );

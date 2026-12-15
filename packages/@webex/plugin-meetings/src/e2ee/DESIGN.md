@@ -348,7 +348,7 @@ E2EE, it enables SFrame in `sframeOptions` with cipher suite `AES_GCM_256_SHA512
 hardcoded). `Meeting.mediaProperties.webrtcMediaConnection` is the `MultistreamRoapMediaConnection`
 used for key operations and passes through the `MultistreamConnection` SFrame methods.
 
-A per-meeting `MediaKeyController` consumes MLS `joinSuccess`, `newKey`, `useKey` and `purgeKeys`
+A per-meeting `MediaKeyManager` consumes MLS `joinSuccess`, `newKey`, `useKey` and `purgeKeys`
 events. It imports each `baseKey` as the `CryptoKey` expected by the SFrame API, retains keys until a
 media connection is available, and replays retained keys when a multistream connection is created
 after reconnect. The numeric `keyId` follows `MLSContext::form_key_id()`: low epoch bits, sender ID
@@ -362,7 +362,7 @@ key with `setEncryptionKey({key, keyId})`, while keeping its decryption key inst
 These API calls apply across all media types. MLS and LLM remain active across media reconnects, so
 the group is not rejoined.
 
-The controller attaches after `createMediaConnection()` succeeds and detaches during
+The manager attaches after `createMediaConnection()` succeeds and detaches during
 `closePeerConnections()`. SFrame remains enabled when E2EE enters `failed` or `evicted`, so media is
 not sent unencrypted.
 

@@ -17,7 +17,7 @@ import {MEDIA_SERVICE_DEVICE_TYPE} from './constants';
 import MeetingsUtil from '../meetings/util';
 import type WasmLoader from '../common/wasm-loader';
 import {E2eeState} from './types';
-import MediaKeyController from './MediaKeyController';
+import MediaKeyManager from './MediaKeyManager';
 import type {
   E2eeControllerEvent,
   E2eeControllerEventMap,
@@ -61,7 +61,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
 
   private readonly mediaServiceUrls = new Set<string>(); // todo: remove this as part of SPARK-876976 work
 
-  private readonly mediaKeyController = new MediaKeyController();
+  private readonly mediaKeyManager = new MediaKeyManager();
 
   // Incremented by every start() and cleanupSession(); an in-flight start() whose attempt is no
   // longer the latest was cancelled during teardown and must not continue.
@@ -140,12 +140,12 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
-   * Attaches the current multistream media connection to the key controller.
+   * Attaches the current multistream media connection to the key manager.
    * @param {any} connection
    * @returns {void}
    */
   setMediaConnection(connection?: any): void {
-    this.mediaKeyController.setConnection(connection);
+    this.mediaKeyManager.setConnection(connection);
   }
 
   /**
@@ -311,12 +311,12 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
     });
 
     subscribe('joinSuccess', ({sframe, key}) => {
-      this.mediaKeyController.handleJoinSuccess(sframe, key);
+      this.mediaKeyManager.handleJoinSuccess(sframe, key);
     });
 
-    subscribe('newKey', (key) => this.mediaKeyController.handleNewKey(key));
-    subscribe('useKey', ({epoch}) => this.mediaKeyController.handleUseKey(epoch));
-    subscribe('purgeKeys', ({epoch}) => this.mediaKeyController.handlePurgeBefore(epoch));
+    subscribe('newKey', (key) => this.mediaKeyManager.handleNewKey(key));
+    subscribe('useKey', ({epoch}) => this.mediaKeyManager.handleUseKey(epoch));
+    subscribe('purgeKeys', ({epoch}) => this.mediaKeyManager.handlePurgeBefore(epoch));
 
     subscribe('securityCodeChanged', ({code}) => {
       this.securityCode = code;
@@ -443,7 +443,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    */
   private cleanupSession(): void {
     this.startAttempt += 1;
-    this.mediaKeyController.clear();
+    this.mediaKeyManager.clear();
 
     try {
       this.signaling?.stop();

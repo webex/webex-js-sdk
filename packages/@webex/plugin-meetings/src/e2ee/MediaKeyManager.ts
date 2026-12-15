@@ -22,7 +22,7 @@ type SFrameMediaType = (typeof SFRAME_MEDIA_TYPES)[number];
 type KeyIdSetsByMediaType = Record<SFrameMediaType, Set<bigint>>;
 type KeyIdSetName = 'pending_unknown_key_ids' | 'observed_key_id_bases' | 'decryption_key_ids';
 
-/** The subset of the MultistreamRoapMediaConnection SFrame API used by this controller. */
+/** The subset of the MultistreamRoapMediaConnection SFrame API used by this manager. */
 interface SFrameMediaConnection {
   setEncryptionKey(mediaType: MediaType, key: CryptoKey, keyId: number | bigint): Promise<void>;
   addDecryptionKey(mediaType: MediaType, key: CryptoKey, keyId: number | bigint): Promise<void>;
@@ -70,7 +70,7 @@ const createKeyIdSetsByMediaType = (): KeyIdSetsByMediaType => ({
 });
 
 /** Applies MLS SFrame keys to the currently active multistream media connection. */
-export default class MediaKeyController {
+export default class MediaKeyManager {
   private connection?: SFrameMediaConnection;
 
   private epochBits?: number;
@@ -140,7 +140,7 @@ export default class MediaKeyController {
    */
   handleJoinSuccess(sframe: SframeParams, key: E2eeKey): void {
     LoggerProxy.logger.info(
-      `e2ee: MediaKeyController --> join success with key for epoch ${key.epoch}, epochBits ${sframe.epochBits}`
+      `e2ee: MediaKeyManager --> join success with key for epoch ${key.epoch}, epochBits ${sframe.epochBits}`
     );
     this.epochBits = sframe.epochBits;
     SFRAME_MEDIA_TYPES.forEach((mediaType) => {
@@ -193,9 +193,7 @@ export default class MediaKeyController {
     }
 
     if (numericKeyId < BigInt(0)) {
-      LoggerProxy.logger.warn(
-        'e2ee: MediaKeyController --> ignoring invalid unknown SFrame key ID'
-      );
+      LoggerProxy.logger.warn('e2ee: MediaKeyManager --> ignoring invalid unknown SFrame key ID');
 
       return;
     }
@@ -204,11 +202,11 @@ export default class MediaKeyController {
       const pendingUnknownKeyIds = this.pendingUnknownKeyIds[mediaType];
 
       if (
-        !MediaKeyController.addKeyId(pendingUnknownKeyIds, numericKeyId, 'pending_unknown_key_ids')
+        !MediaKeyManager.addKeyId(pendingUnknownKeyIds, numericKeyId, 'pending_unknown_key_ids')
       ) {
         pendingUnknownKeyIds.clear();
         LoggerProxy.logger.warn(
-          'e2ee: MediaKeyController --> too many pending unknown SFrame key IDs'
+          'e2ee: MediaKeyManager --> too many pending unknown SFrame key IDs'
         );
 
         return;
@@ -230,9 +228,7 @@ export default class MediaKeyController {
     const {epochBits} = this;
 
     if (epochBits === undefined) {
-      LoggerProxy.logger.warn(
-        'e2ee: MediaKeyController --> ignoring invalid unknown SFrame key ID'
-      );
+      LoggerProxy.logger.warn('e2ee: MediaKeyManager --> ignoring invalid unknown SFrame key ID');
 
       return;
     }
@@ -241,11 +237,9 @@ export default class MediaKeyController {
     const baseKeyId = numericKeyId & ~epochMask;
     const observedKeyIdBases = this.observedKeyIdBases[mediaType];
 
-    if (!MediaKeyController.addKeyId(observedKeyIdBases, baseKeyId, 'observed_key_id_bases')) {
+    if (!MediaKeyManager.addKeyId(observedKeyIdBases, baseKeyId, 'observed_key_id_bases')) {
       observedKeyIdBases.clear();
-      LoggerProxy.logger.warn(
-        'e2ee: MediaKeyController --> too many observed unknown SFrame key IDs'
-      );
+      LoggerProxy.logger.warn('e2ee: MediaKeyManager --> too many observed unknown SFrame key IDs');
     }
   }
 
@@ -284,7 +278,7 @@ export default class MediaKeyController {
 
     const decryptionKeyIds = keyInfo.decryptionKeyIds[mediaType];
 
-    if (!MediaKeyController.addKeyId(decryptionKeyIds, keyId, 'decryption_key_ids')) {
+    if (!MediaKeyManager.addKeyId(decryptionKeyIds, keyId, 'decryption_key_ids')) {
       const [oldestDecryptionKeyId] = decryptionKeyIds;
 
       if (oldestDecryptionKeyId !== undefined) {
@@ -299,7 +293,7 @@ export default class MediaKeyController {
 
       decryptionKeyIds.add(keyId);
       LoggerProxy.logger.warn(
-        `e2ee: MediaKeyController --> too many decryption key IDs for epoch ${keyInfo.epoch}, had to remove the oldest one`
+        `e2ee: MediaKeyManager --> too many decryption key IDs for epoch ${keyInfo.epoch}, had to remove the oldest one`
       );
     }
 
@@ -341,7 +335,7 @@ export default class MediaKeyController {
    */
   handleUseKey(epoch: number): void {
     LoggerProxy.logger.info(
-      `e2ee: MediaKeyController --> use key for epoch ${epoch} (stored=${this.keysByEpoch.has(
+      `e2ee: MediaKeyManager --> use key for epoch ${epoch} (stored=${this.keysByEpoch.has(
         epoch
       )}, connection=${!!this.connection}, purgedBefore=${this.purgedBefore})`
     );
@@ -364,7 +358,7 @@ export default class MediaKeyController {
    */
   handlePurgeBefore(epoch: number): void {
     LoggerProxy.logger.info(
-      `e2ee: MediaKeyController --> purge keys before epoch ${epoch} (purgedBefore=${this.purgedBefore})`
+      `e2ee: MediaKeyManager --> purge keys before epoch ${epoch} (purgedBefore=${this.purgedBefore})`
     );
     this.purgedBefore = Math.max(this.purgedBefore, epoch);
 
@@ -388,7 +382,7 @@ export default class MediaKeyController {
    * @returns {void}
    */
   clear(): void {
-    LoggerProxy.logger.info(`e2ee: MediaKeyController --> clearing key state`);
+    LoggerProxy.logger.info(`e2ee: MediaKeyManager --> clearing key state`);
     this.sessionGeneration += 1;
 
     const {connection} = this;
@@ -420,9 +414,7 @@ export default class MediaKeyController {
     const {epochBits} = this;
 
     if (epochBits === undefined) {
-      LoggerProxy.logger.warn(
-        'e2ee: MediaKeyController --> cannot store a key before join success'
-      );
+      LoggerProxy.logger.warn('e2ee: MediaKeyManager --> cannot store a key before join success');
 
       return;
     }
@@ -431,7 +423,7 @@ export default class MediaKeyController {
     const encryptionKeyIds = new Map<MediaType, bigint>();
 
     for (const [mediaType, contextId] of SFRAME_CONTEXT_IDS) {
-      const keyId = MediaKeyController.formKeyId(
+      const keyId = MediaKeyManager.formKeyId(
         contextId,
         key.epoch,
         key.index,
@@ -480,13 +472,13 @@ export default class MediaKeyController {
       this.keysByEpoch.set(key.epoch, storedKeyInfo);
       // TEMPORARY DEBUG: logs raw key material in hex; remove before merging
       // LoggerProxy.logger.info(
-      //   `e2ee: MediaKeyController --> epoch ${key.epoch} baseKey (hex): ${Array.from(
+      //   `e2ee: MediaKeyManager --> epoch ${key.epoch} baseKey (hex): ${Array.from(
       //     key.baseKey,
       //     (byte) => byte.toString(16).padStart(2, '0')
       //   ).join('')}`
       // );
       LoggerProxy.logger.info(
-        `e2ee: MediaKeyController --> stored key for epoch ${key.epoch} (active=${
+        `e2ee: MediaKeyManager --> stored key for epoch ${key.epoch} (active=${
           this.activeEpoch === key.epoch
         }, connection=${!!this.connection})`
       );
@@ -502,7 +494,7 @@ export default class MediaKeyController {
       }
     } catch (error) {
       LoggerProxy.logger.error(
-        `e2ee: MediaKeyController --> failed to import epoch ${key.epoch} key: ${error}`
+        `e2ee: MediaKeyManager --> failed to import epoch ${key.epoch} key: ${error}`
       );
     }
   }
@@ -538,7 +530,7 @@ export default class MediaKeyController {
       epochBits < 0 ||
       epochBits > 53
     ) {
-      LoggerProxy.logger.error('e2ee: MediaKeyController --> invalid key ID inputs');
+      LoggerProxy.logger.error('e2ee: MediaKeyManager --> invalid key ID inputs');
 
       return undefined;
     }
@@ -547,7 +539,7 @@ export default class MediaKeyController {
 
     if (senderId >= senderLimit) {
       LoggerProxy.logger.error(
-        `e2ee: MediaKeyController --> sender ID ${senderId} exceeds ${senderBits} bits`
+        `e2ee: MediaKeyManager --> sender ID ${senderId} exceeds ${senderBits} bits`
       );
 
       return undefined;
@@ -559,7 +551,7 @@ export default class MediaKeyController {
 
     if (!Number.isSafeInteger(keyId)) {
       LoggerProxy.logger.error(
-        'e2ee: MediaKeyController --> key ID exceeds JavaScript safe integer range'
+        'e2ee: MediaKeyManager --> key ID exceeds JavaScript safe integer range'
       );
 
       return undefined;
@@ -631,9 +623,7 @@ export default class MediaKeyController {
         return operation(connection);
       })
       .catch((error) => {
-        LoggerProxy.logger.warn(
-          `e2ee: MediaKeyController --> media key operation failed: ${error}`
-        );
+        LoggerProxy.logger.warn(`e2ee: MediaKeyManager --> media key operation failed: ${error}`);
       });
   }
 }
