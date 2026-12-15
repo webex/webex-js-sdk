@@ -40,8 +40,10 @@ caller's reason identifies that cycle. This is the primitive for later S3 invali
 and S5 outage recovery. It does not itself install those triggers or retry failed cycles.
 
 - Existing single-group collections settle before a full refresh starts. A new
-  `updateServices()` call waits behind a pending full refresh. Normal initialization
-  and single-group collection retain their existing behavior.
+  `updateServices()` call waits behind a pending full refresh. Initialization and
+  postauth readiness callers can use a successful in-flight full refresh, including one
+  that starts between the two initialization requests. If it fails in the same cache
+  lifecycle, normal collection can continue.
 - Fetch limited/preauth first, then postauth, with the dedicated cache-buster and no
   timestamp query. Stage both responses without changing live routing, readiness,
   raw service lists, active IDs, credentials configuration or localStorage.
@@ -59,14 +61,16 @@ and S5 outage recovery. It does not itself install those triggers or retry faile
 - On success replace both groups, `_services` and `_activeServices`, clear failed-host
   marks, and preserve discovery, explicit overrides, signin routing and allowed domains.
   The `ServiceCatalog` object keeps its identity so existing readiness waiters can finish.
-  Persist preauth and postauth in one cache write; invalidate stale persisted data if
-  writing the new snapshot fails. Persistence failure does not undo valid in-memory routing.
+  Persist preauth, postauth and retained signin routes in one cache write. Omit superseded
+  signin assignments so warm initialization restores the same route precedence. If the
+  write fails, invalidate the persisted snapshot and keep the validated in-memory routing.
 - Emit `services:catalog-refreshed` on the ServicesV2 instance after commit. Its result
   is `{reason, previousActiveServices, activeServices, previousTimestamp, timestamp}`.
   Assignment maps in the event are copies. Readiness and refresh observers see committed
   routing; an observer exception does not report a successful commit as failed.
-- Reject late responses if credentials, active assignments, the catalog instance or the cache generation
-  changes. `clearCatalogCache()` also cancels this owner's pending refresh timer and
+- Allow OAuth refresh lineage or matching user and organization on token rotation. Reject
+  late responses after a session change, active-assignment change or catalog/cache reset.
+  Logout clears the catalog cache and cancels this owner's pending timer. Clearing the cache
   permits a new refresh without an old finalizer clearing its flight.
 
 `resilience.ts` owns injectable scheduling for future recovery owners: random source,
@@ -76,8 +80,9 @@ wait within 300s and retaining jitter at the cap. Scheduling records reason, att
 base delay, chosen jitter, total delay, schedule time and due time. The ServicesV2-owned
 scheduler logs that record and emits `services:catalog-refresh-scheduled`; S11 can use
 it for metrics/evidence. Invalidation and main-Mercury outage owners must use separate
-scheduler instances; only the actual refresh request flight is shared. No catalog
-refresh is scheduled automatically by S2.
+scheduler instances; only the actual refresh request flight is shared. The scheduler
+uses the active runtime clock and timers when it schedules work. Tests can inject time
+and randomness for deterministic timing. No catalog refresh is scheduled automatically by S2.
 
 Verification: `catalog-refresh.js` and `catalog-refresh-timing.js` exercise real service
 and catalog models with mocked HTTP/storage and injected timers in Node and Chrome.
@@ -445,7 +450,7 @@ sequenceDiagram
       Plugin-->>Caller: url unchanged
     else
       Plugin->>Metrics: submitClientMetrics(JS_SDK_SERVICE_NOT_FOUND)
-      Plugin-->>Caller: reject stored catalog auth reason, else "service '<name>' was not found in any of the catalogs"
+      Plugin-->>Caller: reject "service '<name>' was not found in any of the catalogs"
     end
   else not ready
     par each of preauth, signin, postauth
@@ -456,7 +461,7 @@ sequenceDiagram
       Plugin-->>Caller: resolve priority url
     else all waits settled without a match
       Plugin->>Metrics: submitClientMetrics(JS_SDK_SERVICE_NOT_FOUND)
-      Plugin-->>Caller: reject stored catalog auth reason, else "service '<name>' was not found after waiting"
+      Plugin-->>Caller: reject "service '<name>' was not found after waiting"
     end
   end
 ```
@@ -591,7 +596,7 @@ classDiagram
 | `UC-001` Opt back in to v1 | Integrator or test | Register `Services` as the `services` plugin with `replace: true` and the two interceptors, then construct the webex instance; `webex.internal.services` is v1 | Without `replace` the second registration is refused and v2 stays; without the interceptors, requests that use `service` are not resolved | `src/lib/webex-internal-core-plugin-mixin.js`, `test/integration/spec/services/services.js` |
 | `UC-002` Start up with a token | SDK | Config change seeds discovery; on `ready` (or `loaded` when gated) warm from cache or fetch preauth by org then postauth; `isReady` becomes true; `ready` flips | Postauth failure sets `initFailed`; timeout (gated) finalizes anyway | `src/lib/services-v2/services-v2.ts`, `test/unit/spec/services-v2/services-v2.ts` |
 | `UC-003` Start up unauthenticated | SDK | Preauth catalog by configured email hash or proximity mode; later sign-in triggers postauth | `skipPreauthCatalogOnUnauthenticated` skips the fetch; failure sets `initFailed` | `src/lib/services-v2/services-v2.ts`, `test/unit/spec/services-v2/services-v2.ts` |
-| `UC-004` Send a request by service name | `ServiceInterceptor` | `waitForService` returns the priority URL; the interceptor appends the resource | A stored postauth catalog auth failure rejects with `error.message` and `error.reason` `invalid_access_token` and `error.statusCode` 401, or `access_denied` and `error.statusCode` 403, and the interceptor rethrows that error. Every other missing service rejects with the not-found text, which the interceptor re-wraps as "is not a known service" | `src/lib/interceptors/service.js`, `src/lib/services/catalog-auth.js`, `src/lib/services-v2/services-v2.ts` |
+| `UC-004` Send a request by service name | `ServiceInterceptor` | `waitForService` returns the priority URL; the interceptor appends the resource | Not found rejects; the interceptor re-wraps as "is not a known service" | `src/lib/interceptors/service.js`, `src/lib/services-v2/services-v2.ts` |
 | `UC-005` Decide whether to send a token to a URL | Auth interceptor | `getServiceFromUrl` match, else allowed-domain match when `validateDomains` is on | Similar-looking hosts and prefix paths are rejected by the matcher | `src/interceptors/auth.js`, `test/unit/spec/interceptors/auth.js`, `test/unit/spec/services-v2/service-catalog.ts` |
 | `UC-006` Fail over after a server error | Error interceptor | `markFailedUrl` marks the host and returns the next base URL | Unknown URL returns `undefined`; reset behavior is in the Failover state diagram | `src/lib/interceptors/server-error.js`, `test/unit/spec/services-v2/service-detail.ts`, `test/integration/spec/services-v2/services-v2.js` |
 | `UC-007` React to a cluster move | Mercury | `switchActiveClusterIds` or `invalidateCache` updates the active map or refetches | Missing cluster refetches; older timestamp is ignored | `src/lib/services-v2/services-v2.ts`, `test/unit/spec/services-v2/services-v2.ts` |
@@ -715,7 +720,7 @@ stateDiagram-v2
 | `validateUser` without email or without client credentials | Rejection with the message | Fix input or config | Retry | `src/lib/services-v2/services-v2.ts` |
 | U2C request fails | Rejection with the request error; `collecting` cleared | Inspect error | Call again | `src/lib/services-v2/services-v2.ts` |
 | Catalog wait times out | Rejection `services: timeout occured while waiting for '<group>' catalog to populate` | Treat as unavailable | Retry later | `src/lib/services-v2/service-catalog.ts` |
-| Service not found | Rejection `services: service '<name>' was not found in any of the catalogs` or `... after waiting`, plus a `JS_SDK_SERVICE_NOT_FOUND` metric. A stored postauth catalog auth failure instead rejects with `error.message` and `error.reason` `invalid_access_token` and `error.statusCode` 401, or `access_denied` and `error.statusCode` 403 | Treat a catalog 401 or 403 as an authorization failure; treat every other rejection as an unknown service | Retry after the catalog loads, or after the token is replaced | `src/lib/services-v2/services-v2.ts`, `src/lib/services/catalog-auth.js` |
+| Service not found | Rejection `services: service '<name>' was not found in any of the catalogs` or `... after waiting`, plus a `JS_SDK_SERVICE_NOT_FOUND` metric | Treat as unknown | Retry after the catalog loads | `src/lib/services-v2/services-v2.ts` |
 | `convertUrlToPriorityHostUrl` or `getServiceUrlFromClusterId` on unknown input | Thrown `No service associated with url: [...]` or `Could not find service for cluster [...]` | Guard with lookups; `replaceHostFromHostmap` already swallows | None | `src/lib/services-v2/services-v2.ts` |
 | `markFailedUrl` with an unparsable URL | Thrown `TypeError` from `new URL` | Pass a full URL | None | `src/lib/services-v2/service-detail.ts` |
 | Gated init fails or times out | `ready` still true; `initFailed` true; error logged | Check `initFailed` | Call `updateServices` | `src/lib/services-v2/services-v2.ts` |
