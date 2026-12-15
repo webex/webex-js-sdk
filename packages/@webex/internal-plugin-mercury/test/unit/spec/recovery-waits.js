@@ -3,9 +3,36 @@
  */
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
-import {retryAfterDelay, waitForRecovery} from '../../../dist/recovery';
+import {
+  abortable,
+  createRecoveryBackoff,
+  retryAfterDelay,
+  waitForRecovery,
+} from '../../../dist/recovery';
 
 const TIMER_LIMIT = 2147483647;
+
+describe('Mercury recovery helpers', () => {
+  it('uses the backoff strategy default when no maximum is configured', () => {
+    const strategy = createRecoveryBackoff({backoffTimeReset: 100});
+
+    assert.isAtLeast(strategy.next(), 100);
+    assert.isAtMost(strategy.next(), strategy.getMaxDelay());
+  });
+
+  it('observes an operation rejection even when its signal is already aborted', async () => {
+    const controller = new AbortController();
+    const rejectOperation = sinon.spy((_, reject) => reject(new Error('Operation rejected')));
+
+    controller.abort();
+    const error = await abortable({then: rejectOperation}, controller.signal).catch(
+      (reason) => reason
+    );
+
+    assert.calledOnce(rejectOperation);
+    assert.strictEqual(error.name, 'AbortError');
+  });
+});
 
 describe('Mercury recovery wait deadlines', () => {
   let clock;

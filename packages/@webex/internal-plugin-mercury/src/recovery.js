@@ -17,11 +17,10 @@ class RecoveryBackoff extends backoff.ExponentialStrategy {
       maxDelay: config.backoffTimeMax,
       randomisationFactor: 0.5,
     });
-    this.delayLimit = config.backoffTimeMax;
   }
 
   next() {
-    return Math.min(super.next(), this.delayLimit);
+    return Math.min(super.next(), this.getMaxDelay());
   }
 }
 
@@ -38,7 +37,12 @@ export function abortError() {
 }
 
 export function abortable(operation, signal) {
-  if (signal.aborted) return Promise.reject(abortError());
+  if (signal.aborted) {
+    // Its caller may have started the operation before cancellation arrived.
+    Promise.resolve(operation).catch(() => {});
+
+    return Promise.reject(abortError());
+  }
   let onAbort;
   const cancelled = new Promise((resolve, reject) => {
     onAbort = () => reject(abortError());
@@ -77,7 +81,7 @@ export function waitForRecovery(delay, signal) {
 }
 
 export function retryAfterDelay(error) {
-  const headers = error?.headers;
+  const headers = error?.headers ?? error?.res?.headers ?? error?.response?.headers;
   const value = headers?.['retry-after'] || headers?.['Retry-After'];
   if (!value) return 0;
   const seconds = Number(value);
@@ -87,9 +91,12 @@ export function retryAfterDelay(error) {
 }
 
 export function isRetryableRegistrationError(error) {
-  const status = error?.statusCode ?? error?.status;
+  // The SDK HTTP transports use status 0 for network errors. An error without
+  // a status can instead be a local credential failure that a retry cannot fix.
+  const status =
+    error?.statusCode ?? error?.status ?? error?.res?.statusCode ?? error?.response?.status;
 
-  return status === undefined || status === 0 || status === 429 || (status >= 500 && status < 600);
+  return status === 0 || status === 429 || (status >= 500 && status < 600);
 }
 
 export async function retryRegistration(operation, {signal, config, maxRetries}) {

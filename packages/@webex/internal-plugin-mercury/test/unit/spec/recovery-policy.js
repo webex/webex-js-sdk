@@ -256,6 +256,177 @@ describe('Mercury S8 recovery policy', () => {
     await clock.tickAsync(0);
   });
 
+  [false, true].forEach((reconnecting) => {
+    it(`renews WDM after setup 4404 during ${
+      reconnecting ? 'reconnect' : 'initial connect'
+    }`, async () => {
+      webex.internal.feature.getFeature
+        .withArgs('developer', 'web-high-availability')
+        .resolves(true);
+      webex.internal.device.register.callsFake(async () => {
+        webex.internal.device.registered = true;
+        webex.internal.device.webSocketUrl = nextUrl;
+      });
+      const pending = reconnecting ? connect() : mercury.connect(originalUrl);
+
+      if (reconnecting) {
+        await pending;
+        sockets[0].close(1006, 'Network lost');
+        await clock.tickAsync(delay);
+      } else {
+        await clock.tickAsync(0);
+      }
+
+      const expired = sockets[sockets.length - 1];
+
+      expired.close(4404, 'Registration expired');
+      await clock.tickAsync(delay);
+      assert.calledOnce(webex.internal.device.clear);
+      assert.calledOnce(webex.internal.device.register);
+      assert.notCalled(webex.internal.services.markFailedUrl);
+      assert.include(sockets[sockets.length - 1].url, nextUrl);
+      assert.isUndefined(mercury.connectionWebSocketUrl);
+      sockets[sockets.length - 1].open();
+      await pending;
+      await clock.tickAsync(0);
+      assert.isTrue(mercury.connected);
+    });
+  });
+
+  it('leaves the primary WDM registration alone when secondary setup receives 4404', async () => {
+    const secondary = new Mercury({parent: webex});
+    const pending = secondary.connect(originalUrl);
+
+    try {
+      await clock.tickAsync(0);
+      sockets[0].close(4404, 'Registration expired');
+      await clock.tickAsync(delay);
+      assert.notCalled(webex.internal.device.clear);
+      assert.notCalled(webex.internal.device.register);
+      assert.include(sockets[1].url, originalUrl);
+      sockets[1].open();
+      await pending;
+    } finally {
+      await secondary.disconnect();
+    }
+  });
+
+  it('ends a setup 4404 connection when renewal is forbidden', async () => {
+    const error = Object.assign(new Error('Registration forbidden'), {statusCode: 403});
+    const pending = mercury.connect(originalUrl).catch((reason) => reason);
+
+    webex.internal.device.register.rejects(error);
+    await clock.tickAsync(0);
+    sockets[0].close(4404, 'Registration expired');
+    await clock.tickAsync(delay * 10);
+    assert.calledOnce(webex.internal.device.register);
+    assert.lengthOf(sockets, 1);
+    assert.strictEqual(await pending, error);
+    assert.strictEqual(mercury.lastError, error);
+  });
+
+  [
+    {
+      code: 4401,
+      failCredentialOperation: (credentials, error) => credentials.refresh.rejects(error),
+      error: () =>
+        Object.defineProperty(new Error('Invalid grant'), 'res', {value: {statusCode: 400}}),
+    },
+    {
+      code: 1008,
+      failCredentialOperation: (credentials, error) => credentials.getUserToken.rejects(error),
+      error: () => new Error('Current state cannot produce an access token'),
+    },
+  ].forEach(({code, failCredentialOperation, error: createError}) => {
+    it(`stops recovery on an established ${code} after a terminal credential failure`, async () => {
+      const error = createError();
+      const permanent = sinon.spy();
+
+      await connect();
+      mercury.on('offline.permanent', permanent);
+      webex.credentials.getUserToken.resetHistory();
+      const failingOperation = failCredentialOperation(webex.credentials, error);
+
+      sockets[0].close(code, 'Expired credentials');
+      await clock.tickAsync(delay * 10);
+      assert.calledOnce(failingOperation);
+      assert.calledOnce(permanent);
+      assert.strictEqual(permanent.firstCall.args[0].code, code);
+      assert.strictEqual(mercury.lastError, error);
+      assert.isFalse(mercury.connecting);
+      assert.lengthOf(sockets, 1);
+    });
+  });
+
+  it('reports a terminal WDM failure after an established 4404', async () => {
+    const error = Object.assign(new Error('Registration forbidden'), {statusCode: 403});
+    const transient = sinon.spy();
+    const permanent = sinon.spy();
+
+    await connect();
+    mercury.on('offline.transient', transient);
+    mercury.on('offline.permanent', permanent);
+    webex.internal.device.register.rejects(error);
+    sockets[0].close(4404, 'Registration expired');
+    await clock.tickAsync(delay * 10);
+    assert.calledOnce(transient);
+    assert.calledOnce(permanent);
+    assert.callOrder(transient, permanent);
+    assert.strictEqual(permanent.firstCall.args[0].code, 4404);
+    assert.calledOnceWithExactly(
+      webex.internal.metrics.submitClientMetrics,
+      'JS_SDK_MERCURY_RECOVERY_STOPPED',
+      {fields: {close_code: 4404, close_reason: 'Recovery preparation failed'}}
+    );
+    assert.strictEqual(mercury.lastError, error);
+    assert.isFalse(mercury.connecting);
+    assert.lengthOf(sockets, 1);
+  });
+
+  it('does not report a terminal stop when a transient WDM failure exhausts the retry cap', async () => {
+    const permanent = sinon.spy();
+
+    await connect();
+    mercury.config.maxRetries = 1;
+    mercury.on('offline.permanent', permanent);
+    webex.internal.device.register.rejects({statusCode: 503});
+    sockets[0].close(4404, 'Registration expired');
+    await clock.tickAsync(delay * 10);
+    assert.calledTwice(webex.internal.device.register);
+    assert.notCalled(permanent);
+    assert.notCalled(webex.internal.metrics.submitClientMetrics);
+    assert.isFalse(mercury.connecting);
+  });
+
+  it('does not request a connection token after cancellation', async () => {
+    const controller = new AbortController();
+
+    controller.abort();
+    const pending = mercury._getConnectionToken(controller.signal).catch((error) => error);
+
+    assert.notCalled(webex.credentials.getUserToken);
+    assert.notCalled(webex.credentials.refresh);
+    assert.strictEqual((await pending).name, 'AbortError');
+  });
+
+  it('does not open a socket when route preparation finishes after disconnect', async () => {
+    let finishRoute;
+    const route = new Promise((resolve) => {
+      finishRoute = resolve;
+    });
+
+    sinon.stub(mercury, '_prepareUrl').returns(route);
+    const pending = mercury.connect(originalUrl).catch((error) => error);
+
+    await clock.tickAsync(0);
+    assert.calledOnce(webex.credentials.getUserToken);
+    await mercury.disconnect();
+    assert.instanceOf(await pending, Error);
+    finishRoute(originalUrl);
+    await clock.tickAsync(0);
+    assert.isEmpty(sockets);
+  });
+
   it('adds jitter and retains exponential waits across short-lived authorized sockets', async () => {
     backoff.ExponentialStrategy.prototype.next.restore();
     sinon.stub(Math, 'random').returns(0.5);

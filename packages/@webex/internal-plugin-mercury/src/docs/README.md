@@ -92,10 +92,16 @@ older close-code examples below.
   Credentials are not exposed to hooks or included in diagnostics. An unsuccessful
   refresh cannot start a tight refresh loop inside one setup attempt.
 - Main Mercury `4404` clears the stale WDM registration, registers again, and discovers
-  the new device WebSocket URL. Secondary channels do not clear main WDM state;
-  the LLM owner uses its established-close hook for Data Channel reassignment.
-- WDM operations made by the Mercury connect/recovery lifecycle retry network errors,
-  5xx and 429; other HTTP errors reject. Response `Retry-After` (seconds or HTTP date)
+  the new device WebSocket URL. This applies during initial setup, reconnect setup, and
+  established connections. A setup `4404` does not mark the datacenter host as failed.
+  Secondary channels do not clear main WDM state. The LLM owner uses its established-close
+  hook for Data Channel reassignment.
+- Mercury retries WDM and credential preparation for SDK transport failures (status 0),
+  5xx and 429. Other HTTP errors, including wrapped OAuth errors, and local credential
+  failures stop preparation. A terminal preparation failure during automatic recovery
+  sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric
+  with the close code and a generic reason. Cancellation and exhausted transient retry
+  limits retain their existing behavior. Response `Retry-After` (seconds or HTTP date)
   is a lower bound on the retry time. Waits beyond the platform timer limit use
   cancellable intervals while retaining the full deadline. Failed browser WebSocket handshakes still expose
   only generic errors; Mercury does not invent a status or Retry-After from `1006`.
