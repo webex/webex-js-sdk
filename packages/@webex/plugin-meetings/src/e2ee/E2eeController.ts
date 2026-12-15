@@ -117,6 +117,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * @internal
    * @returns {boolean} whether the MLS roster contains a media service currently considered untrusted.
    */
   get hasUntrustedMediaServices(): boolean {
@@ -133,6 +134,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * @internal
    * @returns {boolean} whether this meeting requires E2EE media encryption.
    */
   get requiresMediaEncryption(): boolean {
@@ -142,6 +144,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   /**
    * Attaches the current multistream media connection to the key manager.
    * @param {any} connection
+   * @internal
    * @returns {void}
    */
   setMediaConnection(connection?: any): void {
@@ -150,6 +153,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
 
   /**
    * Refreshes the LLM channel used for MLS signaling after Meeting changes its channel.
+   * @internal
    * @returns {void}
    */
   llmChannelChanged(): void {
@@ -174,6 +178,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    * meeting requires E2EE, and while a session is already starting or running. Never rejects —
    * failures transition to the `failed` state and emit an E2EE failure event. Calling it again
    * from `failed` or `evicted` retries with a fresh MLS session.
+   * @internal
    * @returns {Promise<void>}
    */
   async start(): Promise<void> {
@@ -278,6 +283,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   /**
    * Tears down the MLS session and resets state, cancelling a start() that is still in progress.
    * Idempotent.
+   * @internal
    * @returns {Promise<void>}
    */
   async stop(): Promise<void> {
