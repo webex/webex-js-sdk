@@ -96,16 +96,16 @@ older close-code examples below.
   established connections. A setup `4404` does not mark the datacenter host as failed.
   Secondary channels do not clear main WDM state. The LLM owner uses its established-close
   hook for Data Channel reassignment.
-- Mercury retries WDM and credential preparation for SDK transport failures (status 0),
-  5xx and 429. Other HTTP errors, including wrapped OAuth errors, and local credential
-  failures stop preparation, including credential lookup before socket setup and refresh
-  after an authorization close during setup. A terminal preparation failure during automatic recovery
-  sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric
-  with the close code and a generic reason. Cancellation and exhausted transient retry
-  limits retain their existing behavior. Response `Retry-After` (seconds or HTTP date)
-  is a lower bound on the retry time. Waits beyond the platform timer limit use
-  cancellable intervals while retaining the full deadline. Failed browser WebSocket handshakes still expose
-  only generic errors; Mercury does not invent a status or Retry-After from `1006`.
+- Mercury retries ambiguous WDM and credential preparation failures with backoff and
+  jitter, including unrecognized HTTP statuses and errors without a status. A final
+  HTTP 401 or 403, an OAuth grant rejection, or the SDK's explicit missing-credentials
+  error stops preparation. On a terminal failure during automatic recovery, Mercury
+  sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric.
+  Protected closes during setup retain their close code. Cancellation and a retry cap
+  on an ambiguous failure do not report a terminal stop. Response `Retry-After` (seconds
+  or HTTP date) is a lower bound on the retry time. Longer waits use cancellable timer
+  intervals. Browser handshakes may expose only a generic error, so Mercury does not
+  infer an HTTP status or Retry-After from `1006`.
 - Post-authorization HA feature checks and WDM refresh retries retain the originating
   connection's cancellation signal, captured before the success callback can emit
   `online`. A retired connection cannot start or retry WDM refresh using a replacement's
@@ -148,11 +148,12 @@ Hook regression coverage is in `test/unit/spec/recovery-hooks.js`.
 
 `MercuryPlugin` owns one catalog-recovery cycle for the primary registration. Independent
 `Mercury` instances (including LLM and Board subclasses) have no outage timer. A failed
-setup attempt, established transient close, or retryable WDM failure starts the cycle
+setup attempt, established transient close, or retryable registration failure starts the cycle
 while connection ownership is retained and the main connection is unavailable. S8 reports
-retryable registration failures through `registration-unavailable`, before waiting for
-another WDM attempt; no socket needs to exist. Protected setup codes 4400/4403/1007 and
-non-retryable WDM responses do not start a cycle.
+retryable registration failures through `registration-unavailable` before waiting for
+another WDM attempt. This includes ambiguous errors without an HTTP status, such as a
+missing WDM route in the current catalog. A socket does not need to exist yet.
+Protected close codes 4400/4403/1007 and explicit terminal preparation failures stop a cycle.
 
 The first catalog refresh occurs after 60 seconds plus a random 0–60 seconds. Following
 refresh completion (success or failure), progressive backoff plus jitter selects a wait
@@ -162,10 +163,10 @@ Concurrent owners share ServicesV2's in-flight refresh, while their timers stay 
 No outage callback calls `connect()` or changes the connection URL. S6 must adopt a new
 WDM assignment; S10 will add positive offline pause.
 
-Connect retry exhaustion and a new application/proxy `connect()` retain the original
-outage deadline. Online recovery, a terminal registration or credential failure,
-disconnect or logout cancels it. Late refresh completion and old connect rejections
-cannot re-arm canceled cycles. A failed speculative
+Registration and socket retry exhaustion and a new application/proxy `connect()` retain
+the original outage deadline. Online recovery, `offline.permanent`, a terminal setup
+rejection, disconnect or logout cancels it. Late refresh completion and old connect
+rejections cannot re-arm canceled cycles. A failed speculative
 replacement while the old socket is healthy does not start catalog recovery.
 HTTP request duration is additional to selected waits; existing transport timeout policy
 is unchanged. Live-service RR-018 validation remains separate.

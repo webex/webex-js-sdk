@@ -1068,16 +1068,43 @@ describe('webex-core', () => {
 
         return credentials
           .invalidate()
-          .then(() =>
-            assert.isRejected(
-              credentials.getUserToken(),
-              /Current state cannot produce an access token/
-            )
-          );
+          .then(() => credentials.getUserToken().catch((error) => error))
+          .then((error) => {
+            assert.instanceOf(error, grantErrors.CredentialsUnavailableError);
+            assert.equal(error.message, 'Current state cannot produce an access token');
+          });
       });
     });
 
     describe('#refresh()', () => {
+      it('reports missing credentials when refreshing without a supertoken', async () => {
+        const webex = new MockWebex();
+        const credentials = new Credentials(undefined, {parent: webex});
+        const error = await credentials.refresh().catch((reason) => reason);
+
+        assert.instanceOf(error, grantErrors.CredentialsUnavailableError);
+        assert.equal(error.message, 'Cannot refresh credentials without a supertoken');
+      });
+
+      it('preserves the original JWT refresh callback rejection without a supertoken', async () => {
+        const webex = new MockWebex();
+        const credentials = new Credentials(undefined, {parent: webex});
+        const original = new Error('Temporary JWT provider failure');
+
+        webex.config.credentials.jwtRefreshCallback = sinon.stub().rejects(original);
+        const error = await credentials.refresh().catch((reason) => reason);
+
+        assert.strictEqual(error, original);
+        assert.calledOnceWithExactly(webex.config.credentials.jwtRefreshCallback, webex);
+      });
+
+      it('keeps local credential errors out of OAuth error selection', () => {
+        assert.strictEqual(
+          grantErrors.select('CredentialsUnavailableError'),
+          grantErrors.OAuthError
+        );
+      });
+
       [
         {
           description: 'requests configured scopes missing from the supertoken',

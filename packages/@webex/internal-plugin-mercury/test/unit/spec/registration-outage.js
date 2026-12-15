@@ -224,6 +224,32 @@ describe('SE-502 primary registration outage recovery', () => {
     await pending;
   });
 
+  it('keeps the first refresh deadline after an ambiguous WDM failure exhausts retries', async () => {
+    const failure = new Error(
+      "device: cannot register, 'wdm' service is not available from the postauth catalog"
+    );
+
+    webex.internal.device.registered = false;
+    webex.internal.device.register.rejects(failure);
+    webex.config.mercury.initialConnectionMaxRetries = 1;
+    const rejected = plugin.connect(url).catch((reason) => reason);
+
+    await clock.tickAsync(0);
+    assert.calledOnce(webex.internal.device.register);
+    assert.calledOnce(scheduled);
+    await clock.tickAsync(99);
+    assert.calledOnce(webex.internal.device.register);
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.internal.device.register);
+    assert.strictEqual(await rejected, failure);
+    assert.lengthOf(sockets, 0);
+
+    await clock.tickAsync(89899);
+    assert.notCalled(refresh);
+    await clock.tickAsync(1);
+    assert.calledOnceWithExactly(refresh, {reason: 'registration-unavailable'});
+  });
+
   it('does not start for a non-retryable WDM failure', async () => {
     webex.internal.device.registered = false;
     webex.internal.device.register.rejects(
@@ -286,6 +312,49 @@ describe('SE-502 primary registration outage recovery', () => {
     await clock.tickAsync(90000);
     assert.calledOnce(refresh);
     assert.lengthOf(sockets, 2);
+  });
+
+  [false, true].forEach((established) => {
+    it(`cancels the outage after a transient close followed by protected ${established ? 'reconnect' : 'setup'}`, async () => {
+      const connection = plugin.connect(url);
+      const result = established ? connection : assert.isRejected(connection);
+
+      await clock.tickAsync(0);
+      if (established) {
+        sockets[0].open();
+        await result;
+      }
+      sockets[0].close(1006, 'network down');
+      await clock.tickAsync(100);
+      assert.calledOnce(scheduled);
+      assert.lengthOf(sockets, 2);
+      sockets[1].close(4403, 'Requires correction');
+      await result;
+      await clock.tickAsync(90000);
+
+      assert.notCalled(refresh);
+      assert.lengthOf(sockets, 2);
+    });
+  });
+
+  it('keeps refreshing after automatic reconnect exhausts its socket retry limit', async () => {
+    webex.config.mercury.maxRetries = 1;
+    const pending = plugin.connect(url);
+
+    await clock.tickAsync(0);
+    sockets[0].open();
+    await pending;
+    sockets[0].close(1006, 'network down');
+    await clock.tickAsync(100);
+    sockets[1].close(1006, 'network down');
+    await clock.tickAsync(100);
+    sockets[2].close(1006, 'network down');
+    await clock.tickAsync(89799);
+    assert.notCalled(refresh);
+    await clock.tickAsync(1);
+
+    assert.calledOnceWithExactly(refresh, {reason: 'registration-unavailable'});
+    assert.lengthOf(sockets, 3);
   });
 
   it('starts on an established transient close and stops after real socket recovery', async () => {

@@ -6,6 +6,7 @@ import Mercury, {config as mercuryConfig, Socket} from '@webex/internal-plugin-m
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import MockWebSocket from '@webex/test-helper-mock-web-socket';
+import {grantErrors} from '@webex/webex-core';
 import sinon from 'sinon';
 import backoff from 'backoff';
 
@@ -326,16 +327,39 @@ describe('Mercury S8 recovery policy', () => {
   });
 
   [
+    {name: 'a missing WDM route with no HTTP response', error: new Error('WDM URL unavailable')},
+    {name: 'a generic HTTP 400 without an OAuth rejection', error: {statusCode: 400}},
+    {name: 'an unclassified HTTP 4xx', error: {statusCode: 409}},
+  ].forEach(({name, error}) => {
+    it(`retries registration after ${name}`, async () => {
+      webex.internal.device.registered = false;
+      webex.internal.device.register.onFirstCall().rejects(error);
+      const pending = mercury.connect(originalUrl).catch((failure) => failure);
+
+      await clock.tickAsync(delay - 1);
+      assert.calledOnce(webex.internal.device.register);
+      assert.isTrue(mercury.connecting);
+      assert.isEmpty(sockets);
+
+      await clock.tickAsync(1);
+      assert.calledTwice(webex.internal.device.register);
+      sockets[0].open();
+      await pending;
+      assert.isTrue(mercury.connected);
+    });
+  });
+
+  [
     {
       code: 4401,
       failCredentialOperation: (credentials, error) => credentials.refresh.rejects(error),
       error: () =>
-        Object.defineProperty(new Error('Invalid grant'), 'res', {value: {statusCode: 400}}),
+        new grantErrors.InvalidGrantError({statusCode: 400, body: {error: 'invalid_grant'}}),
     },
     {
       code: 1008,
       failCredentialOperation: (credentials, error) => credentials.getUserToken.rejects(error),
-      error: () => new Error('Current state cannot produce an access token'),
+      error: () => new grantErrors.CredentialsUnavailableError('Current state cannot produce an access token'),
     },
   ].forEach(({code, failCredentialOperation, error: createError}) => {
     it(`stops recovery on an established ${code} after a terminal credential failure`, async () => {
@@ -383,26 +407,33 @@ describe('Mercury S8 recovery policy', () => {
     assert.lengthOf(sockets, 1);
   });
 
-  it('does not report a terminal stop when a transient WDM failure exhausts the retry cap', async () => {
-    const permanent = sinon.spy();
+  [
+    {name: 'a transient WDM failure', error: {statusCode: 503}},
+    {name: 'an ambiguous WDM failure', error: new Error('WDM lookup failed')},
+  ].forEach(({name, error}) => {
+    it(`does not report a terminal stop when ${name} exhausts the retry cap`, async () => {
+      const permanent = sinon.spy();
 
-    await connect();
-    mercury.config.maxRetries = 1;
-    mercury.on('offline.permanent', permanent);
-    webex.internal.device.register.rejects({statusCode: 503});
-    sockets[0].close(4404, 'Registration expired');
-    await clock.tickAsync(delay * 10);
-    assert.calledTwice(webex.internal.device.register);
-    assert.notCalled(permanent);
-    assert.notCalled(webex.internal.metrics.submitClientMetrics);
-    assert.isFalse(mercury.connecting);
+      await connect();
+      mercury.config.maxRetries = 1;
+      mercury.on('offline.permanent', permanent);
+      webex.internal.device.register.rejects(error);
+      sockets[0].close(4404, 'Registration expired');
+      await clock.tickAsync(delay * 10);
+      assert.calledTwice(webex.internal.device.register);
+      assert.notCalled(permanent);
+      assert.notCalled(webex.internal.metrics.submitClientMetrics);
+      assert.isFalse(mercury.connecting);
+    });
   });
 
   [false, true].forEach((reconnecting) => {
     it(`stops setup when a token cannot be obtained during ${
       reconnecting ? 'reconnect' : 'initial connect'
     }`, async () => {
-      const error = new Error('Current state cannot produce an access token');
+      const error = new grantErrors.CredentialsUnavailableError(
+        'Current state cannot produce an access token'
+      );
       const permanent = sinon.spy();
       let pending;
 
@@ -434,8 +465,9 @@ describe('Mercury S8 recovery policy', () => {
   });
 
   it('ends a setup 4401 when IdBroker rejects the refresh grant', async () => {
-    const error = Object.defineProperty(new Error('Invalid grant'), 'res', {
-      value: {statusCode: 400},
+    const error = new grantErrors.InvalidGrantError({
+      statusCode: 400,
+      body: {error: 'invalid_grant'},
     });
     const pending = mercury.connect(originalUrl).catch((reason) => reason);
 
@@ -462,6 +494,22 @@ describe('Mercury S8 recovery policy', () => {
     assert.calledTwice(webex.credentials.getUserToken);
     sockets[0].open();
     await pending;
+  });
+
+  it('retries an opaque credential provider failure while the connection is needed', async () => {
+    webex.credentials.getUserToken.onFirstCall().rejects(new Error('Credential request failed'));
+    const pending = mercury.connect(originalUrl).catch((error) => error);
+
+    await clock.tickAsync(delay - 1);
+    assert.calledOnce(webex.credentials.getUserToken);
+    assert.isTrue(mercury.connecting);
+    assert.isEmpty(sockets);
+
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.credentials.getUserToken);
+    sockets[0].open();
+    await pending;
+    assert.isTrue(mercury.connected);
   });
 
   it('honors Retry-After on setup 4404 renewal before opening the next socket', async () => {
@@ -685,11 +733,11 @@ describe('Mercury S8 recovery policy', () => {
 
   [4400, 4403, 1007].forEach((code) => {
     it(`stops setup-time ${code} with an observable terminal reason`, async () => {
-      const pending = assert.isRejected(mercury.connect(originalUrl));
+      const pending = mercury.connect(originalUrl).catch((error) => error);
 
       await clock.tickAsync(0);
       sockets[0].close(code, 'Requires correction');
-      await pending;
+      assert.equal((await pending).code, code);
       await clock.tickAsync(delay * 10);
       assert.lengthOf(sockets, 1);
       assert.calledWith(
@@ -700,5 +748,21 @@ describe('Mercury S8 recovery policy', () => {
         }
       );
     });
+  });
+
+  it('reports a protected setup close during automatic reconnect as terminal', async () => {
+    const permanent = sinon.spy();
+
+    await connect();
+    mercury.on('offline.permanent', permanent);
+    sockets[0].close(1006, 'Network lost');
+    await clock.tickAsync(delay);
+    sockets[1].close(4403, 'Access forbidden');
+    await clock.tickAsync(delay * 10);
+
+    assert.calledOnce(permanent);
+    assert.equal(permanent.firstCall.args[0].code, 4403);
+    assert.lengthOf(sockets, 2);
+    assert.isFalse(mercury.connecting);
   });
 });

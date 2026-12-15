@@ -15,17 +15,17 @@ import {
   abortable,
   abortError,
   createRecoveryBackoff,
-  isRetryableRegistrationError,
+  isTerminalRecoveryError,
+  isTerminalCloseCode,
   retryAfterDelay,
   retryRegistration,
   waitForRecovery,
 } from './recovery';
 import {
-  BadRequest,
-  Forbidden,
   NotAuthorized,
   UnknownResponse,
   ConnectionError,
+  ConnectionUrlHookError,
   // NotFound
 } from './errors';
 
@@ -33,8 +33,6 @@ const MERCURY_CLOSE_4000_METRIC = 'JS_SDK_MERCURY_CLOSE_4000';
 const MERCURY_RECOVERY_STOPPED_METRIC = 'JS_SDK_MERCURY_RECOVERY_STOPPED';
 const pendingDisconnects = new WeakMap();
 const URL_SELECTION_TIMEOUT = 30000;
-
-class ConnectionUrlHookError extends Error {}
 
 class RecoveryPreparationError extends Error {
   constructor(error, closeCode) {
@@ -45,7 +43,7 @@ class RecoveryPreparationError extends Error {
 }
 
 function classifyCredentialFailure(error, signal, closeCode) {
-  if (signal.aborted || isRetryableRegistrationError(error)) return error;
+  if (signal.aborted || !isTerminalRecoveryError(error)) return error;
 
   return new RecoveryPreparationError(error, closeCode);
 }
@@ -328,7 +326,7 @@ const Mercury = WebexPlugin.extend({
           try {
             return await operation();
           } catch (error) {
-            if (!signal.aborted && isRetryableRegistrationError(error)) {
+            if (!signal.aborted && !isTerminalRecoveryError(error)) {
               // Only the primary wrapper owns the outage timer; independent channels ignore this.
               try {
                 this._emit('registration-unavailable');
@@ -360,7 +358,7 @@ const Mercury = WebexPlugin.extend({
             preparedUrl = undefined;
           }
         }
-        if (signal.aborted) throw new Error('Mercury Connection Aborted');
+        if (signal.aborted) throw abortError();
         if (!this.webex.internal.device.registered) {
           await retry(() => this.webex.internal.device.register());
         }
@@ -370,7 +368,7 @@ const Mercury = WebexPlugin.extend({
       })
       .then(() => {
         if (this._connectPromise !== connectPromise) {
-          throw new Error('Mercury Connection Aborted');
+          throw abortError();
         }
         this.logger.info(`${this.namespace}: connecting`);
 
@@ -394,14 +392,16 @@ const Mercury = WebexPlugin.extend({
 
         if (!signal.aborted && this._connectionController === controller) {
           this.lastError = error;
-          if (isReconnect && !isRetryableRegistrationError(error)) {
-            const outcome = {
-              code: closeCode ?? recovery?.code,
-              reason: 'Recovery preparation failed',
-            };
+          const stoppedDuringSetup =
+            error instanceof ConnectionError && isTerminalCloseCode(error.code);
+
+          if (stoppedDuringSetup || (isReconnect && isTerminalRecoveryError(error))) {
+            const outcome = stoppedDuringSetup
+              ? error
+              : {code: closeCode ?? recovery?.code, reason: 'Recovery preparation failed'};
 
             this._reportRecoveryStopped(outcome);
-            this._emit('offline.permanent', outcome);
+            if (isReconnect) this._emit('offline.permanent', outcome);
           }
         }
         throw error;
@@ -887,13 +887,8 @@ const Mercury = WebexPlugin.extend({
         //   return this.webex.internal.device.refresh()
         //     .then(() => callback(reason));
         // }
-        // BadRequest implies current credentials are for a Service Account
-        // Forbidden implies current user is not entitle for Webex
-        if (reason instanceof BadRequest || reason instanceof Forbidden || reason.code === 1007) {
-          this._reportRecoveryStopped(reason);
-          this.backoffCall.abort();
-
-          return callback(reason);
+        if (reason instanceof ConnectionError && isTerminalCloseCode(reason.code)) {
+          return callback(new RecoveryPreparationError(reason, reason.code));
         }
         if (reason instanceof ConnectionError && reason.code === 4404 && renewRegistration) {
           return renewRegistration().then(
@@ -1097,7 +1092,7 @@ const Mercury = WebexPlugin.extend({
         const msg = isShutdownSwitchover ? 'Shutdown Switchover' : 'Connection';
 
         this.logger.info(`${this.namespace}: ${msg} aborted`);
-        reject(new Error(`Mercury ${msg} Aborted`));
+        reject(abortError(`Mercury ${msg} Aborted`));
       });
 
       call.on('callback', (err) => {
@@ -1298,7 +1293,7 @@ const Mercury = WebexPlugin.extend({
 
         return;
       }
-      if ([4403, 4400, 1007].includes(event.code)) {
+      if (isTerminalCloseCode(event.code)) {
         this._reportRecoveryStopped(event);
         this._emit('offline.permanent', event);
 
