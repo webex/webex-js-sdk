@@ -39,9 +39,15 @@ class ConnectionUrlHookError extends Error {}
 class RecoveryPreparationError extends Error {
   constructor(error, closeCode) {
     super('Mercury recovery preparation failed');
-    this.error = error;
+    Object.defineProperty(this, 'error', {value: error});
     this.closeCode = closeCode;
   }
+}
+
+function classifyCredentialFailure(error, signal, closeCode) {
+  if (signal.aborted || isRetryableRegistrationError(error)) return error;
+
+  return new RecoveryPreparationError(error, closeCode);
 }
 
 function parseHookUrl(value) {
@@ -803,8 +809,13 @@ const Mercury = WebexPlugin.extend({
         reportOutcome('failed', reason);
         if (!isCurrentAttempt()) return closeSupersededSocket();
 
-        if (reason instanceof ConnectionUrlHookError) {
-          if (!isShutdownSwitchover) this.lastError = reason;
+        if (
+          reason instanceof ConnectionUrlHookError ||
+          reason instanceof RecoveryPreparationError
+        ) {
+          if (!isShutdownSwitchover && reason instanceof ConnectionUrlHookError) {
+            this.lastError = reason;
+          }
           if (this.socket === socket) {
             socket.removeAllListeners();
             this.unset('socket');
@@ -848,7 +859,10 @@ const Mercury = WebexPlugin.extend({
         if (reason instanceof NotAuthorized) {
           this.logger.info(`${this.namespace}: received authorization error, reauthorizing`);
 
-          return this._refreshCredentials(socket.token, signal).then(() => callback(reason));
+          return this._refreshCredentials(socket.token, signal).then(
+            () => callback(reason),
+            (error) => callback(classifyCredentialFailure(error, signal, reason.code))
+          );
         }
         // // NotFound implies expired web socket url
         // else if (reason instanceof NotFound) {
@@ -1357,15 +1371,20 @@ const Mercury = WebexPlugin.extend({
 
   async _getConnectionToken(signal = new AbortController().signal) {
     if (signal.aborted) throw abortError();
-    let token = await abortable(this.webex.credentials.getUserToken(), signal);
+    let token;
 
-    if (token.isExpired) {
+    try {
+      token = await abortable(this.webex.credentials.getUserToken(), signal);
+      if (!token.isExpired) return token;
+
       if (signal.aborted) throw abortError();
       await abortable(this.webex.credentials.refresh(), signal);
       if (signal.aborted) throw abortError();
       token = await abortable(this.webex.credentials.getUserToken(), signal);
-      if (token.isExpired) throw new Error('Mercury credentials remain expired after refresh');
+    } catch (error) {
+      throw classifyCredentialFailure(error, signal);
     }
+    if (token.isExpired) throw new Error('Mercury credentials remain expired after refresh');
 
     return token;
   },

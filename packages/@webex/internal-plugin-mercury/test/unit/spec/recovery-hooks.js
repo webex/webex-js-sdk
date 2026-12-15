@@ -54,6 +54,7 @@ describe('Mercury recovery hooks', () => {
     webex.config.mercury = {...mercuryConfig.mercury, backoffTimeReset: backoffDelay};
     webex.internal.newMetrics.callDiagnosticMetrics.setMercuryConnectedStatus = sinon.stub();
     webex.internal.metrics.submitClientMetrics = sinon.stub();
+    webex.internal.device.clear = sinon.stub();
     webex.internal.device.refresh = sinon.stub().resolves();
     webex.credentials.refresh = sinon.stub().resolves();
     webex.internal.services = {

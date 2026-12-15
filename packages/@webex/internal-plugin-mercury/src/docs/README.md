@@ -98,7 +98,8 @@ older close-code examples below.
   hook for Data Channel reassignment.
 - Mercury retries WDM and credential preparation for SDK transport failures (status 0),
   5xx and 429. Other HTTP errors, including wrapped OAuth errors, and local credential
-  failures stop preparation. A terminal preparation failure during automatic recovery
+  failures stop preparation, including credential lookup before socket setup and refresh
+  after an authorization close during setup. A terminal preparation failure during automatic recovery
   sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric
   with the close code and a generic reason. Cancellation and exhausted transient retry
   limits retain their existing behavior. Response `Retry-After` (seconds or HTTP date)

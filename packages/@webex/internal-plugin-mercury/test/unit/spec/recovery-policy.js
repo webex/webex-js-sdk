@@ -398,6 +398,97 @@ describe('Mercury S8 recovery policy', () => {
     assert.isFalse(mercury.connecting);
   });
 
+  [false, true].forEach((reconnecting) => {
+    it(`stops setup when a token cannot be obtained during ${
+      reconnecting ? 'reconnect' : 'initial connect'
+    }`, async () => {
+      const error = new Error('Current state cannot produce an access token');
+      const permanent = sinon.spy();
+      let pending;
+
+      if (reconnecting) {
+        await connect();
+        mercury.on('offline.permanent', permanent);
+      }
+
+      webex.credentials.getUserToken.resetHistory();
+      webex.credentials.getUserToken.rejects(error);
+      if (reconnecting) {
+        sockets[0].close(1006, 'Network lost');
+      } else {
+        pending = mercury.connect(originalUrl).catch((reason) => reason);
+      }
+
+      await clock.tickAsync(delay * 10);
+      assert.calledOnce(webex.credentials.getUserToken);
+      assert.isFalse(mercury.connecting);
+      assert.strictEqual(mercury.lastError, error);
+      assert.lengthOf(sockets, reconnecting ? 1 : 0);
+      if (reconnecting) {
+        assert.calledOnce(permanent);
+        assert.strictEqual(permanent.firstCall.args[0].code, 1006);
+      } else {
+        assert.strictEqual(await pending, error);
+      }
+    });
+  });
+
+  it('ends a setup 4401 when IdBroker rejects the refresh grant', async () => {
+    const error = Object.defineProperty(new Error('Invalid grant'), 'res', {
+      value: {statusCode: 400},
+    });
+    const pending = mercury.connect(originalUrl).catch((reason) => reason);
+
+    webex.credentials.refresh.rejects(error);
+    await clock.tickAsync(0);
+    sockets[0].close(4401, 'Token revoked');
+    await clock.tickAsync(delay * 10);
+    assert.calledOnce(webex.credentials.refresh);
+    assert.calledTwice(webex.credentials.getUserToken);
+    assert.lengthOf(sockets, 1);
+    assert.isFalse(mercury.connecting);
+    assert.strictEqual(await pending, error);
+    assert.strictEqual(mercury.lastError, error);
+  });
+
+  it('retries a transient credential request failure during setup', async () => {
+    webex.credentials.getUserToken.onFirstCall().rejects({statusCode: 503});
+    const pending = mercury.connect(originalUrl);
+
+    await clock.tickAsync(delay - 1);
+    assert.calledOnce(webex.credentials.getUserToken);
+    assert.isEmpty(sockets);
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.credentials.getUserToken);
+    sockets[0].open();
+    await pending;
+  });
+
+  it('honors Retry-After on setup 4404 renewal before opening the next socket', async () => {
+    webex.internal.device.register
+      .onFirstCall()
+      .rejects({statusCode: 503, headers: {'retry-after': '2'}});
+    webex.internal.device.register.onSecondCall().callsFake(async () => {
+      webex.internal.device.webSocketUrl = nextUrl;
+      webex.internal.device.registered = true;
+    });
+    const pending = mercury.connect(originalUrl);
+
+    await clock.tickAsync(0);
+    sockets[0].close(4404, 'Registration expired');
+    await clock.tickAsync(1999);
+    assert.calledOnce(webex.internal.device.clear);
+    assert.calledOnce(webex.internal.device.register);
+    assert.lengthOf(sockets, 1);
+    await clock.tickAsync(1);
+    assert.calledTwice(webex.internal.device.register);
+    await clock.tickAsync(delay);
+    assert.lengthOf(sockets, 2);
+    assert.include(sockets[1].url, nextUrl);
+    sockets[1].open();
+    await pending;
+  });
+
   it('does not request a connection token after cancellation', async () => {
     const controller = new AbortController();
 
