@@ -7315,17 +7315,21 @@ function handleGranularStateLogout() {
  * (e.g. initWebex / initOauth).
  */
 /**
- * Retires a channel from every in-flight request's pending set. Notifications from the SDK
- * do not carry our request id, so a success/failure for a channel clears that channel wherever
- * it is still pending; non-foreground requests that fully drain are dropped so a late success
- * from a superseded request can never remove a channel still owned by the foreground request.
+ * Retires a channel completion from the oldest request still awaiting it. Notifications from the
+ * SDK do not carry our request id, so a completion is matched to the earliest request that owns
+ * the channel (the Map preserves insertion order). This preserves newer pending ownership: a late
+ * success from an earlier request retires only that request's channel, never the foreground
+ * request's, so a later failure on the foreground request is still surfaced. A drained
+ * non-foreground request is dropped.
  */
 function retireGranularPendingChannel(channelType) {
   if (!channelType) return;
-  granularActiveRequests.forEach((pending, id) => {
+  for (const [id, pending] of granularActiveRequests) {
+    if (!pending.has(channelType)) continue;
     pending.delete(channelType);
     if (pending.size === 0 && id !== granularActiveRequestId) granularActiveRequests.delete(id);
-  });
+    return;
+  }
 }
 
 function registerChannelStateEventListeners() {
