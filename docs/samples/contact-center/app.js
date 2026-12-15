@@ -5012,7 +5012,9 @@ function register() {
           // The profile flag is the next login. This session stays V1 until channel states arrive.
           granularSessionEnabled = agentProfile.manageChannelAvailability === true;
           handleGranularStateLogout();
-        } else restoreGranularStateFromSdk();
+        }
+        // A restored, logged-in session is driven by the agent:reloginSuccess event (which
+        // carries channelStates); no extra restore step is needed here.
         if (agentProfile.isAgentLoggedIn && agentProfile.agentSessionId && !wellnessState.agentSessionId) {
           captureWellnessSession({
             agentSessionId: agentProfile.agentSessionId,
@@ -7157,13 +7159,6 @@ function registerChannelStateEventListeners() {
       handleGranularStateLogout();
     }
   });
-}
-
-/** A restored session: follow the SDK channel map if the relogin event did not already switch the UI. */
-function restoreGranularStateFromSdk() {
-  if (isGranularAgentStateActive) return;
-  if (typeof webex?.cc?.getChannelStates !== 'function') return;
-  handleGranularStateLogin({channelStates: webex.cc.getChannelStates()});
 }
 
 // Close the panel (discarding a manage draft) on any press outside it.

@@ -178,7 +178,7 @@ await cc.stationLogout({
 - `auxCodeId` (string): Auxiliary code ID
 - `lastStateChangeReason` (string, optional): Reason for change
 - `agentId` (string, optional): Agent ID (defaults to current agent)
-- `channelTypes` (`ChannelType[]`, optional): V2 channels to change; omitted or empty targets every known channel.
+- `channelType` (`ChannelType[]`, optional): V2 channels to change; when omitted, targets every known channel. A V2 session with no known channels rejects with an `SDK_VALIDATION_ERROR` instead of sending a V1 request.
 
 **Returns**: `Promise<SetStateResponse>`
 

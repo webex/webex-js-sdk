@@ -1573,14 +1573,26 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_SUCCESS,
         METRIC_EVENT_NAMES.AGENT_STATE_CHANGE_FAILED,
       ]);
-      // V2 sessions target channels; omitting channelType targets every channel with capacity.
-      // An empty list is not a V2 request: the backend rejects channelType: [].
+      // A V2 session always routes to the V2 endpoint and targets channels; omitting
+      // channelType targets every known channel. A V2 session never falls back to the V1
+      // /state request (desktop skips the change when it has no channels), so reject when
+      // none can be targeted rather than silently sending a request the pin does not use.
       let channelType: ChannelType[] | undefined;
       if (this.usesV2Session()) {
         const requested = data.channelType?.length
           ? data.channelType
           : (Object.keys(this.channelStates) as ChannelType[]);
-        channelType = requested.length ? requested : undefined;
+        if (!requested.length) {
+          const validationError = new Error('NO_ACTIVE_CHANNELS') as GenericError;
+          validationError.details = {
+            type: 'SDK_VALIDATION_ERROR',
+            orgId: this.$webex.credentials.getOrgId(),
+            trackingId: EMPTY_STRING,
+            data: {reason: 'NO_ACTIVE_CHANNELS'},
+          };
+          throw validationError;
+        }
+        channelType = requested;
       }
       if (
         data.state === AGENT_STATE_AVAILABLE &&
@@ -1776,8 +1788,13 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
       eventData.data.agentSessionId === this.currentAgentSessionId &&
       eventData.data.orgId === this.agentConfig?.orgId &&
       eventData.data.agentId === this.agentConfig?.agentId
-    )
+    ) {
+      // Reset the routing pin before clearStationSession() clears currentAgentSessionId,
+      // otherwise the later AGENT_LOGOUT_SUCCESS session-id guard can no longer match and
+      // the pin would stay attached to the ended session.
+      this.resetV2Session();
       this.clearStationSession();
+    }
     // Re-emit all the events related to agent except keep-alives. Only event names present in
     // the typed CC_EVENTS allow-list are emitted; unknown/server-injected types are ignored.
     if (
@@ -1887,14 +1904,20 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           eventData.data.type === AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS;
         const {channelsMap, agentChannelStateDetailMap, ...loginData} = eventData.data;
         this.updateWellnessSession(loginData.agentSessionId);
-        if (agentChannelStateDetailMap) {
+        if (!this.routingSessionV2) {
+          // A V1 relogin owns no channel map; drop any stale V2 map so it matches the pin.
+          this.channelStates = {};
+        } else if (agentChannelStateDetailMap) {
           this.channelStates = {...agentChannelStateDetailMap};
         }
+        // Shape the payload from the pinned version (the notification type), not from the
+        // presence of a detail map: a V2 relogin without a detail map still reuses the
+        // existing channel map and keeps channelStates/channelsMap (see AGENT-R-010).
         const stationReLoginData = {
-          ...(agentChannelStateDetailMap
+          ...(this.routingSessionV2
             ? withPrimaryChannelState(loginData, this.channelStates)
             : loginData),
-          ...(agentChannelStateDetailMap
+          ...(this.routingSessionV2
             ? {
                 type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
                 channelStates: {...this.channelStates},
@@ -1925,8 +1948,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         this.handleChannelStateChanged(eventData);
         break;
       case AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE_FAILED:
-        // Supervisor sessions also receive other agents' channel notifications.
-        if (eventData.data.agentId && eventData.data.agentId !== this.agentConfig?.agentId) {
+        // A V1-pinned session ignores V2 channel notifications (as handleChannelStateChanged
+        // does), and supervisor sessions also receive other agents' channel notifications.
+        if (
+          this.routingSessionV2 === false ||
+          (eventData.data.agentId && eventData.data.agentId !== this.agentConfig?.agentId)
+        ) {
           break;
         }
         // @ts-ignore
@@ -2860,9 +2887,14 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
             useV2: this.usesV2Session(),
           });
           const data = reloaded.data as ReloginSuccess['data'];
+          // Use the version from the notification that actually resolved the reload, not the
+          // pin: the backend may answer either URL with either relogin type, and reading the
+          // response keeps normalization correct without relying on the pin being set first.
+          const reloadedV2 =
+            reloaded.data.type === AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS;
           response = {
             ...reloaded,
-            data: this.usesV2Session() ? withPrimaryChannelState(data, this.channelStates) : data,
+            data: reloadedV2 ? withPrimaryChannelState(data, this.channelStates) : data,
           };
         }
         if (regional)
