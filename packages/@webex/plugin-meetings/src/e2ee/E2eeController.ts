@@ -305,12 +305,9 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
       this.sessionUnsubscribers.push(() => session.off(event, listener));
     };
 
-    subscribe('joinSuccess', ({securityCode}) => {
+    subscribe('joinSuccess', ({securityCode, sframe, key}) => {
       this.securityCode = securityCode;
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode});
-    });
-
-    subscribe('joinSuccess', ({sframe, key}) => {
       this.mediaKeyManager.handleJoinSuccess(sframe, key);
     });
 

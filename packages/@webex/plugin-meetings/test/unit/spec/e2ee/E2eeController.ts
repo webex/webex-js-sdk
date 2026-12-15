@@ -63,7 +63,7 @@ describe('plugin-meetings', () => {
         };
       }
 
-      sessionHandlers[event]?.forEach((handler) => handler(payload));
+      sessionHandlers[event]?.(payload);
     };
 
     const makeRosterEntry = ({deviceUrl, deviceType = 'WEB'}) => ({
@@ -113,15 +113,10 @@ describe('plugin-meetings', () => {
       cleanUpStub = sinon.stub(MLS.prototype, 'cleanUp');
       rosterStub = sinon.stub(MLS.prototype, 'getRoster').returns([]);
       onStub = sinon.stub(MLS.prototype, 'on').callsFake((event, handler) => {
-        sessionHandlers[event] = sessionHandlers[event] || [];
-        sessionHandlers[event].push(handler);
+        sessionHandlers[event] = handler;
       });
-      offStub = sinon.stub(MLS.prototype, 'off').callsFake((event, handler) => {
-        sessionHandlers[event] = sessionHandlers[event]?.filter((listener) => listener !== handler);
-
-        if (sessionHandlers[event]?.length === 0) {
-          delete sessionHandlers[event];
-        }
+      offStub = sinon.stub(MLS.prototype, 'off').callsFake((event) => {
+        delete sessionHandlers[event];
       });
       signalingStartStub = sinon.stub(E2eeSignaling.prototype, 'start');
       signalingStopStub = sinon.stub(E2eeSignaling.prototype, 'stop');
@@ -719,9 +714,10 @@ describe('plugin-meetings', () => {
           await e2ee.start();
         });
 
-        it('passes the SFrame params and key from joinSuccess to the key manager', () => {
-          emitSession('joinSuccess', {sframe: SFRAME, key: KEY});
+        it('handles joinSuccess with a single listener: records the security code and passes the SFrame params and key to the key manager', () => {
+          emitSession('joinSuccess', {securityCode: 'SEC-1', sframe: SFRAME, key: KEY});
 
+          assert.equal(e2ee.getSecurityCode(), 'SEC-1');
           assert.calledOnceWithExactly(handleJoinSuccessStub, SFRAME, KEY);
           assert.notCalled(handleNewKeyStub);
           assert.notCalled(handleUseKeyStub);
