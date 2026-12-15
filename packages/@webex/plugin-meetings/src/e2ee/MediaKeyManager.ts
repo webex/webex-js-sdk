@@ -512,6 +512,8 @@ export default class MediaKeyManager {
         return;
       }
 
+      // Create decryption key ids for this new epoch
+      // from observed decryption key ids used in previous epochs
       const decryptionKeyIds = createKeyIdSetsByMediaType();
 
       SFRAME_MEDIA_TYPES.forEach((mediaType) => {
