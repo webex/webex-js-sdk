@@ -4,7 +4,7 @@
 
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
-import {ServicesV2} from '@webex/webex-core';
+import WebexCore, {config as coreConfig, ServicesV2} from '@webex/webex-core';
 import sinon from 'sinon';
 
 const EVENT = 'services:catalog-refreshed';
@@ -312,6 +312,121 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     await pending;
     assert.equal(services.get('wdm'), 'https://wdm-old.example.com/api/v1');
     assert.isFalse(cache.has(CACHE_KEY));
+  });
+
+  ['preauth', 'postauth'].forEach((stage, index) => {
+    it(`commits after OAuth token rotation during ${stage}`, async () => {
+      const token = webex.credentials.supertoken;
+      const response = index === 0 ? preauth() : postauth();
+      request.onCall(index).callsFake(async () => {
+        webex.credentials.supertoken = {access_token: 'rotated-user-token', previousToken: token};
+
+        return {statusCode: 200, body: response};
+      });
+
+      await services.refreshCatalog();
+      assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+      assert.calledOnce(storage.setItem);
+    });
+  });
+
+  [
+    {name: 'the same JWT user and organization', user: 'user-one', org: 'org-one', same: true},
+    {name: 'another JWT user in the same organization', user: 'user-two', org: 'org-one'},
+    {name: 'the same JWT user in another organization', user: 'user-one', org: 'org-two'},
+  ].forEach(({name, user, org, same}) => {
+    it(`validates a replacement token for ${name}`, async () => {
+      webex.credentials.extractUserIdFromToken = sinon.stub();
+      webex.credentials.extractUserIdFromToken.withArgs('synthetic-user-token').returns('user-one');
+      webex.credentials.extractUserIdFromToken.withArgs('rotated-jwt-token').returns(user);
+      request.onSecondCall().callsFake(async () => {
+        webex.credentials.supertoken = {access_token: 'rotated-jwt-token'};
+        webex.credentials.getOrgId.returns(org);
+
+        return {statusCode: 200, body: postauth()};
+      });
+
+      const refresh = services.refreshCatalog();
+
+      if (same) {
+        await refresh;
+        assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+      } else {
+        await assert.isRejected(refresh, 'superseded');
+        assert.equal(services.get('wdm'), 'https://wdm-old.example.com/api/v1');
+        assert.notCalled(storage.setItem);
+      }
+    });
+  });
+
+  it('cancels the services scheduler and invalidates the refresh on Webex logout', async () => {
+    const clock = sinon.useFakeTimers();
+    const scheduled = sinon.spy();
+    let finishPostauth;
+
+    request.onSecondCall().returns(
+      new Promise((resolve) => {
+        finishPostauth = resolve;
+      })
+    );
+    // Exercise the hook registered by Services v2 through the real logout implementation.
+    webex.config.onBeforeLogout = coreConfig.onBeforeLogout.filter(({plugin}) => plugin === 'services');
+    webex.credentials.invalidate = sinon.stub().resolves();
+    services._catalogRefreshScheduler.schedule(scheduled, {reason: 'invalidation', baseDelay: 100});
+    const pending = services.refreshCatalog().then(
+      () => 'committed',
+      (error) => error.message
+    );
+
+    try {
+      await clock.tickAsync(0);
+      await Reflect.apply(WebexCore.prototype.logout, webex, []);
+      finishPostauth({statusCode: 200, body: postauth()});
+      const result = await pending;
+
+      await clock.tickAsync(61000);
+      assert.notCalled(scheduled);
+      assert.include(result, 'superseded');
+      assert.isFalse(cache.has(CACHE_KEY));
+    } finally {
+      services._catalogRefreshScheduler.cancel();
+      clock.restore();
+    }
+  });
+
+  it('restores refreshed assignments and retained sign-in routing from the warm cache', async () => {
+    const signin = {
+      ...preauth(),
+      services: [
+        service('idbroker', 'old-idbroker', 'signin.example.com'),
+        service('signin-only', 'signin-cluster', 'signin-only.example.com'),
+      ],
+      activeServices: {idbroker: 'old-idbroker', 'signin-only': 'signin-cluster'},
+    };
+    const limited = preauth();
+
+    limited.services.push(service('idbroker', 'new-idbroker', 'refreshed.example.com'));
+    limited.activeServices.idbroker = 'new-idbroker';
+    await services.updateCatalog('signin', signin);
+    await services._cacheCatalog('signin', signin);
+    request.onFirstCall().resolves({statusCode: 200, body: limited});
+    await services.refreshCatalog();
+    const warmWebex = new MockWebex({children: {services: ServicesV2}});
+    const warmServices = warmWebex.internal.services;
+
+    warmWebex.config.calling = webex.config.calling;
+    warmWebex.config.services = webex.config.services;
+    warmWebex.credentials.canAuthorize = true;
+    warmWebex.credentials.getOrgId = webex.credentials.getOrgId;
+    warmServices.initConfig();
+    sinon.stub(warmServices, '_getLocalStorageSafe').returns(storage);
+    assert.isTrue(await warmServices._loadCatalogFromCache());
+    assert.equal(warmServices.get('idbroker'), 'https://refreshed.example.com/api/v1');
+    assert.equal(warmServices.get('signin-only'), 'https://signin-only.example.com/api/v1');
+    assert.deepEqual(
+      warmServices.getServiceFromClusterId({clusterId: 'old-idbroker', serviceGroup: 'signin'}),
+      {name: 'idbroker', url: 'https://signin.example.com/api/v1'}
+    );
   });
 
   it('does not convert a committed refresh into a failure when an observer throws', async () => {

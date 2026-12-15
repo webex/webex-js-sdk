@@ -12,4 +12,7 @@ registerInternalPlugin('services', ServicesV2, {
     ServiceInterceptor: ServiceInterceptor.create,
     ServerErrorInterceptor: ServerErrorInterceptor.create,
   },
+  onBeforeLogout() {
+    return this.clearCatalogCache();
+  },
 });
