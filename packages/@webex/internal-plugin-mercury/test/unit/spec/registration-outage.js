@@ -198,7 +198,7 @@ describe('SE-502 primary registration outage recovery', () => {
     assert.isUndefined(secondary._outageCycle);
   });
 
-  [4400, 4403, 1007].forEach((code) => {
+  [4400, 4403].forEach((code) => {
     it(`does not start for a protected setup failure ${code}`, async () => {
       sinon.stub(main, 'connect').rejects(Object.assign(new Error('Requires correction'), {code}));
       await assert.isRejected(plugin.connect(url));
@@ -300,18 +300,27 @@ describe('SE-502 primary registration outage recovery', () => {
     assert.calledOnce(refresh);
   });
 
-  it('keeps refreshing after the real initial socket retry limit rejects connect', async () => {
-    webex.config.mercury.initialConnectionMaxRetries = 1;
-    const pending = assert.isRejected(plugin.connect(url));
-    await clock.tickAsync(0);
-    sockets[0].close(1006, 'network down');
-    await clock.tickAsync(100);
-    sockets[1].close(1006, 'network down');
-    await clock.tickAsync(0);
-    await pending;
-    await clock.tickAsync(90000);
-    assert.calledOnce(refresh);
-    assert.lengthOf(sockets, 2);
+  [
+    {code: 1006, reason: 'Network down'},
+    {code: 1007, reason: 'Invalid data'},
+  ].forEach(({code, reason}) => {
+    it(`retains the original refresh deadline after ${code} exhausts initial socket retries`, async () => {
+      webex.config.mercury.initialConnectionMaxRetries = 1;
+      const pending = assert.isRejected(plugin.connect(url));
+
+      await clock.tickAsync(0);
+      sockets[0].close(code, reason);
+      await clock.tickAsync(100);
+      assert.calledOnce(scheduled);
+      assert.lengthOf(sockets, 2);
+      sockets[1].close(code, reason);
+      await pending;
+      await clock.tickAsync(89899);
+      assert.notCalled(refresh);
+      await clock.tickAsync(1);
+      assert.calledOnceWithExactly(refresh, {reason: 'registration-unavailable'});
+      assert.lengthOf(sockets, 2);
+    });
   });
 
   [false, true].forEach((established) => {
@@ -357,17 +366,24 @@ describe('SE-502 primary registration outage recovery', () => {
     assert.lengthOf(sockets, 3);
   });
 
-  it('starts on an established transient close and stops after real socket recovery', async () => {
-    const pending = plugin.connect(url);
-    await clock.tickAsync(0);
-    sockets[0].open();
-    await pending;
-    sockets[0].close(1001, 'restart');
-    await clock.tickAsync(100);
-    assert.lengthOf(sockets, 2);
-    sockets[1].open();
-    await clock.tickAsync(900000);
-    assert.notCalled(refresh);
-    assert.isTrue(plugin.connected);
+  [
+    {code: 1001, reason: 'Restart'},
+    {code: 1007, reason: 'Invalid data'},
+  ].forEach(({code, reason}) => {
+    it(`schedules on an established ${code} and cancels on successful recovery`, async () => {
+      const pending = plugin.connect(url);
+
+      await clock.tickAsync(0);
+      sockets[0].open();
+      await pending;
+      sockets[0].close(code, reason);
+      await clock.tickAsync(100);
+      assert.calledOnce(scheduled);
+      assert.lengthOf(sockets, 2);
+      sockets[1].open();
+      await clock.tickAsync(900000);
+      assert.notCalled(refresh);
+      assert.isTrue(plugin.connected);
+    });
   });
 });

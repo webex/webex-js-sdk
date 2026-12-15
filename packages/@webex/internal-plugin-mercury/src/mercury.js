@@ -257,7 +257,7 @@ const Mercury = WebexPlugin.extend({
         })
         .catch((err) => {
           this.logger.info(
-            `${this.namespace}: [shutdown] switchover exhausted retries; will fall back to normal reconnection`,
+            `${this.namespace}: [shutdown] switchover failed; normal recovery applies when the active socket closes`,
             err
           );
           this._emit('event:mercury_shutdown_switchover_failed', {reason: err});
@@ -897,6 +897,12 @@ const Mercury = WebexPlugin.extend({
           );
         }
         if (reason instanceof ConnectionError) {
+          if (reason.code === 1007 || reason.code === 1008) {
+            // A data or policy close does not indicate a failed host. The next attempt
+            // checks credentials and retries the current registration with backoff.
+            return callback(reason);
+          }
+
           return this.webex.internal.feature
             .getFeature('developer', 'web-high-availability')
             .then((haMessagingEnabled) => {
@@ -1073,7 +1079,11 @@ const Mercury = WebexPlugin.extend({
       }, onComplete);
 
       const shouldRetry = (error) =>
-        !(error instanceof ConnectionUrlHookError || error instanceof RecoveryPreparationError);
+        !(
+          error instanceof ConnectionUrlHookError ||
+          error instanceof RecoveryPreparationError ||
+          (error instanceof ConnectionError && isTerminalCloseCode(error.code))
+        );
 
       call.setStrategy(strategy);
       call.retryIf(shouldRetry);

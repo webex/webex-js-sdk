@@ -28,6 +28,12 @@ describe('Mercury S8 recovery policy', () => {
     await pending;
   };
 
+  // Upgrade the socket without simulating successful first-message authorization.
+  const beginAuthorization = (socket) => {
+    socket.readyState = 1;
+    socket.emit('open');
+  };
+
   beforeEach(() => {
     clock = sinon.useFakeTimers();
     sinon.stub(backoff.ExponentialStrategy.prototype, 'next').callsFake(function next() {
@@ -80,6 +86,7 @@ describe('Mercury S8 recovery policy', () => {
     {code: 1002, reason: 'Protocol error'},
     {code: 1003, reason: 'Unsupported message'},
     {code: 1006, reason: ''},
+    {code: 1007, reason: 'Invalid data'},
     {code: 1008, reason: 'Rate limit'},
     {code: 1008, reason: ''},
     {code: 1008, reason: 'Unknown policy reason'},
@@ -92,6 +99,9 @@ describe('Mercury S8 recovery policy', () => {
   ].forEach(({code, reason}) => {
     it(`recovers after ${code} (${reason}) with a wait before reconnecting`, async () => {
       await connect();
+      const permanent = sinon.spy();
+
+      mercury.on('offline.permanent', permanent);
       sockets[0].close(code, reason);
       await clock.tickAsync(delay - 1);
       assert.lengthOf(sockets, 1);
@@ -100,10 +110,11 @@ describe('Mercury S8 recovery policy', () => {
       sockets[1].open();
       await clock.tickAsync(0);
       assert.isTrue(mercury.connected);
+      assert.notCalled(permanent);
     });
   });
 
-  [4403, 4400, 1007].forEach((code) => {
+  [4403, 4400].forEach((code) => {
     it(`stops unchanged recovery for ${code} and reports the reason`, async () => {
       await connect();
       const permanent = sinon.spy();
@@ -731,7 +742,40 @@ describe('Mercury S8 recovery policy', () => {
     await pending;
   });
 
-  [4400, 4403, 1007].forEach((code) => {
+  [
+    {code: 1007, expired: false},
+    {code: 1008, expired: false},
+    {code: 1008, expired: true},
+  ].forEach(({code, expired}) => {
+    it(`backs off after setup ${code} with ${expired ? 'expired' : 'current'} credentials`, async () => {
+      webex.internal.feature.getFeature.withArgs('developer', 'web-high-availability').resolves(true);
+      webex.credentials.refresh.callsFake(async () => {
+        token.isExpired = false;
+      });
+      const pending = mercury.connect(originalUrl).catch((error) => error);
+
+      await clock.tickAsync(0);
+      beginAuthorization(sockets[0]);
+      sockets[0].close(code, 'Rejected first message');
+      token.isExpired = expired;
+      await clock.tickAsync(delay - 1);
+      assert.lengthOf(sockets, 1);
+      assert.calledOnce(webex.credentials.getUserToken);
+      assert.notCalled(webex.credentials.refresh);
+      assert.notCalled(webex.internal.services.markFailedUrl);
+
+      await clock.tickAsync(1);
+      assert.lengthOf(sockets, 2);
+      assert.equal(sockets[1].url.split('?')[0], originalUrl);
+      assert.callCount(webex.credentials.getUserToken, expired ? 3 : 2);
+      assert.callCount(webex.credentials.refresh, expired ? 1 : 0);
+      sockets[1].open();
+      await pending;
+      assert.isTrue(mercury.connected);
+    });
+  });
+
+  [4400, 4403].forEach((code) => {
     it(`stops setup-time ${code} with an observable terminal reason`, async () => {
       const pending = mercury.connect(originalUrl).catch((error) => error);
 
@@ -747,6 +791,40 @@ describe('Mercury S8 recovery policy', () => {
           fields: {close_code: code, close_reason: 'Requires correction'},
         }
       );
+    });
+  });
+
+  [4400, 4403].forEach((code) => {
+    it(`stops the speculative ${code} switchover while keeping the authorized socket`, async () => {
+      await connect();
+      const original = mercury.socket;
+      const failed = sinon.spy();
+      const permanent = sinon.spy();
+
+      mercury.on('event:mercury_shutdown_switchover_failed', failed);
+      mercury.on('offline.permanent', permanent);
+      mercury._handleImminentShutdown();
+      await clock.tickAsync(0);
+      beginAuthorization(sockets[1]);
+      sockets[1].close(code, 'Requires correction');
+      await clock.tickAsync(delay * 10);
+
+      assert.lengthOf(sockets, 2);
+      assert.calledOnce(failed);
+      assert.equal(failed.firstCall.args[0].reason.code, code);
+      assert.notCalled(permanent);
+      assert.notCalled(webex.internal.device.clear);
+      assert.notCalled(webex.internal.device.register);
+      assert.notCalled(webex.credentials.refresh);
+      assert.strictEqual(mercury.socket, original);
+      assert.isTrue(mercury.connected);
+
+      sockets[0].close(4001, 'Replaced during shutdown.');
+      await clock.tickAsync(delay);
+      assert.lengthOf(sockets, 3);
+      sockets[2].open();
+      await clock.tickAsync(0);
+      assert.isTrue(mercury.connected);
     });
   });
 

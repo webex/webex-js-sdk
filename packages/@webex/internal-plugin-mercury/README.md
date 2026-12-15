@@ -32,9 +32,10 @@ webex.internal.mercury.WHATEVER;
 ### Automatic recovery
 
 Mercury retries remote closes with backoff and jitter, including unknown close codes.
-Explicit disconnect/logout stays stopped. Forbidden (`4403`) and invalid request/data
-(`4400`, `1007`) require correction before retry. Authentication recovery and main
-Mercury registration renewal run before reconnecting where required.
+Explicit disconnect/logout stays stopped. Forbidden (`4403`) and bad request (`4400`)
+require correction before retry. After invalid data (`1007`), Mercury restores the
+socket and the sender must correct the data before sending it again. Authentication
+recovery and main Mercury registration renewal run before reconnecting where required.
 
 If you configure `initialConnectionMaxRetries` or `maxRetries`, continue retrying
 with backoff/jitter after `connect()` rejects while your application still requires
