@@ -473,6 +473,28 @@ var IMI = IMI || {
     }
     return "none";
   },
+  // The page must be a secure context for the SDK to run. `isSecureContext` is
+  // used where available so that http://localhost development still works, while
+  // every other http:// origin is rejected.
+  _isSecureHostContext: function () {
+    if (typeof window !== "undefined" && typeof window.isSecureContext === "boolean") {
+      return window.isSecureContext;
+    }
+    return typeof location !== "undefined" && location.protocol === "https:";
+  },
+  _isSecureEndpoint: function (url) {
+    return typeof url === "string" && /^https:\/\//i.test(url.trim());
+  },
+  // Broker port and policy for a verifyPolicy/register response. `securedconnection: "0"`
+  // is a rejected policy, not an instruction to fall back to the plaintext broker, so the
+  // returned port is always the WSS one.
+  _resolveBrokerPolicy: function (features, broker) {
+    var advertisedPort = parseInt((broker || {}).wss, 10);
+    return {
+      secure: (features || {}).securedconnection !== "0",
+      port: isNaN(advertisedPort) ? SECURE_BROKER_PORT : advertisedPort,
+    };
+  },
   getbrowserVersion: function () {
     try {
       var ua = navigator.userAgent,
@@ -565,17 +587,11 @@ var IMI = IMI || {
   },
 };
 
-var protocol = location.protocol;
 var webprefix = "v2_web_";
-var isSSL = false;
-if (protocol === "https:") {
-  isSSL = true;
-}
-
-var port = 1884;
-if (isSSL) {
-  port = 8884;
-}
+// The SDK speaks MQTT over WSS only. There is no plaintext broker port: a policy
+// or host that asks for one is rejected rather than downgraded to ws://.
+var SECURE_BROKER_PORT = 8884;
+var port = SECURE_BROKER_PORT;
 
 var reconnectTimeoutConfig = { default: 1000, max: 30000 };//in milliseconds
 var reconnectTimeout = reconnectTimeoutConfig.default;
@@ -1858,6 +1874,7 @@ var timeStampInterval = 30000; //in milliseconds
       isEncryptionEnabled: false,
       isPushEnabled: false,
       isMultiProfileEnabled: false,
+      isInsecurePolicy: false,
       webpush: undefined,
       icConfig: undefined,
       userId: undefined,
@@ -1942,6 +1959,7 @@ var timeStampInterval = 30000; //in milliseconds
             "Missing AppID/ClientKey in target environment. Please check imi-environment.js file");
         }
         _imiconnect.icConfig = config;
+        _imiconnect._assertSecureEndpoints(config);
 
         if (_imiconnect.icConfig.apis) {
           Object.assign(window, _imiconnect.icConfig.apis);
@@ -2244,6 +2262,7 @@ var timeStampInterval = 30000; //in milliseconds
         _imiconnect.isEncryptionEnabled = false;
         _imiconnect.isPushEnabled = false;
         _imiconnect.isMultiProfileEnabled = false;
+        _imiconnect.isInsecurePolicy = false;
         _imiconnect.isFirebaseConfigAvailable = false;
         _imiconnect.enableAuthTokenExchange = false;
         _imiconnect.appName = null;
@@ -3154,6 +3173,68 @@ var timeStampInterval = 30000; //in milliseconds
         if (_imiconnect.serverInboxVersion) return elbZeroRatingURLV4;
         else return elbZeroRatingURL;
       },
+      // Every endpoint the SDK talks to must be https. These come from the integrator's
+      // environment config, so a plaintext one is a configuration error we fail on at
+      // startup rather than a protocol we silently accept.
+      _assertSecureEndpoints: function (config) {
+        var self = this;
+        var apis = config.apis || {};
+        var endpoints = [
+          { name: "imiclient.authdomain", value: apis.authdomain, required: true },
+          { name: "imiclient.safariRegisterURL", value: apis.safariRegisterURL, required: false },
+          {
+            name: "sw.config.serverUrl",
+            value: (config.sw && config.sw.config) ? config.sw.config.serverUrl : undefined,
+            required: false,
+          },
+        ];
+        endpoints.forEach(function (endpoint) {
+          if (!endpoint.required && (endpoint.value === undefined || endpoint.value === null || endpoint.value === "")) {
+            return;
+          }
+          if (!IMI._isSecureEndpoint(endpoint.value)) {
+            throw self._getErrorWithDescription(
+              IMI.ICErrorCodes.InsecureConnection,
+              endpoint.name + " must be an https:// URL, got: " + endpoint.value);
+          }
+        });
+      },
+      // The backend asked the client to use the plaintext broker. The SDK has no plaintext
+      // transport, so the session is torn down and reported instead of downgraded.
+      _rejectInsecurePolicy: function () {
+        var self = this;
+        self.isInsecurePolicy = true;
+        var error = self._getErrorWithDescription(
+          IMI.ICErrorCodes.InsecureConnection,
+          "Server policy requested an insecure connection (securedconnection: \"0\"). This SDK connects over wss:// only; ask your Webex Connect administrator to enable secured connections for this app.");
+        console.error("IMIconnect:", error.description);
+        if (_messagingInstance) {
+          try {
+            _messagingInstance.disconnect();
+          } catch (ex) {
+            IMI.log(ex);
+          }
+          _messagingInstance.connectionStatus = IMI.ICConnectionStatus.Error;
+          if (_messagingInstance.messagecallback
+            && IMI.isFunction(_messagingInstance.messagecallback.onConnectionStatusChanged)) {
+            _messagingInstance.messagecallback.onConnectionStatusChanged(IMI.ICConnectionStatus.Error);
+          }
+        }
+        return error;
+      },
+      _assertSecureTransport: function () {
+        var self = this;
+        if (!IMI._isSecureHostContext()) {
+          throw self._getErrorWithDescription(
+            IMI.ICErrorCodes.InsecureConnection,
+            "The SDK must be loaded from a secure (https://) page; it does not fall back to an insecure connection.");
+        }
+        if (self.isInsecurePolicy) {
+          throw self._getErrorWithDescription(
+            IMI.ICErrorCodes.InsecureConnection,
+            "Server policy disabled secured connections for this app; the SDK connects over wss:// only.");
+        }
+      },
       _changePolicyDetails: function (updatedData) {
         try {
           var policy = updatedData.policy || {};
@@ -3164,10 +3245,7 @@ var timeStampInterval = 30000; //in milliseconds
           //checking rt
           if (features.realtimemessaging === undefined) {
             features.realtimemessaging = "1";
-            if (protocol === "https:") {
-              isSSL = true;
-              features.securedconnection = "1";
-            }
+            features.securedconnection = "1";
           }
           if (features.realtimemessaging === "1") {
             _imiconnect.isRTEnabled = true;
@@ -3204,12 +3282,13 @@ var timeStampInterval = 30000; //in milliseconds
             _imiconnect.isPushEnabled = false;
           }
           _imiconnect.isEncryptionEnabled = features.encryption === "1";
-          isSSL = features.securedconnection === "1";
           //check broker details
-          if (isSSL) {
-            port = broker.wss ? parseInt(broker.wss) : 8884;
+          var brokerPolicy = IMI._resolveBrokerPolicy(features, broker);
+          port = brokerPolicy.port;
+          if (brokerPolicy.secure) {
+            _imiconnect.isInsecurePolicy = false;
           } else {
-            port = broker.ws ? parseInt(broker.ws) : 1884;
+            _imiconnect._rejectInsecurePolicy();
           }
           rtmsdomain = broker.ip || rtmsdomain;
           var registerResp = _db.get("regiterResp");
@@ -3660,7 +3739,7 @@ var timeStampInterval = 30000; //in milliseconds
           if (!self.isDisconnected) {
             setTimeout(function () {
               reconnectTimeout = Math.min(reconnectTimeout * 2, reconnectTimeoutConfig.max);
-              self._connect.call(self);
+              try { self._connect.call(self); } catch (e) { IMI.log(e); }
             }, reconnectTimeout);
           }
         },
@@ -3749,6 +3828,7 @@ var timeStampInterval = 30000; //in milliseconds
             if (!_imiconnect.isRTEnabled) {
               throw IMI.ICErrorCodes.FeatureNotSupported;
             }
+            _imiconnect._assertSecureTransport();
             self.connectionStatus = IMI.ICConnectionStatus.Connecting;
             self.messagecallback.onConnectionStatusChanged(
               IMI.ICConnectionStatus.Connecting
@@ -3759,7 +3839,6 @@ var timeStampInterval = 30000; //in milliseconds
               appName: icConfig.getAppID(),
               rtmsdomain: rtmsdomain,
               port: port,
-              isSSL: isSSL,
               password: icConfig.getClientKey(),
               userId: _imiconnect.iCDeviceProfile.userId || _db.get("userId"),
               uniqueClientId: `${icConfig.getAppID()}/${_imiconnect.iCDeviceProfile.userId || _db.get("userId")}`,
@@ -6636,6 +6715,10 @@ var timeStampInterval = 30000; //in milliseconds
     DeviceIdAlreadyRegistered: {
       code: 6033,
       description: "DeviceId already registered",
+    },
+    InsecureConnection: {
+      code: 6034,
+      description: "Insecure connection is not supported",
     },
     Unknown: { code: 6999, description: "Unknown error" },
     SDKVersionNotSupported: { code: '84', description: "SDK version discontinued" },
