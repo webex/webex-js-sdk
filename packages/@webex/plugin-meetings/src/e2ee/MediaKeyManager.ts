@@ -83,6 +83,8 @@ export default class MediaKeyManager {
 
   private pendingUnknownKeyIds = createKeyIdSetsByMediaType();
 
+  private keyIdLimitMetricSent = false;
+
   /**
    * Handles unknown key ID events from the media connection.
    * @param {MediaType} mediaType
@@ -201,9 +203,7 @@ export default class MediaKeyManager {
     if (this.epochBits === undefined) {
       const pendingUnknownKeyIds = this.pendingUnknownKeyIds[mediaType];
 
-      if (
-        !MediaKeyManager.addKeyId(pendingUnknownKeyIds, numericKeyId, 'pending_unknown_key_ids')
-      ) {
+      if (!this.addKeyId(pendingUnknownKeyIds, numericKeyId, 'pending_unknown_key_ids')) {
         pendingUnknownKeyIds.clear();
         LoggerProxy.logger.warn(
           'e2ee: MediaKeyManager --> too many pending unknown SFrame key IDs'
@@ -237,7 +237,7 @@ export default class MediaKeyManager {
     const baseKeyId = numericKeyId & ~epochMask;
     const observedKeyIdBases = this.observedKeyIdBases[mediaType];
 
-    if (!MediaKeyManager.addKeyId(observedKeyIdBases, baseKeyId, 'observed_key_id_bases')) {
+    if (!this.addKeyId(observedKeyIdBases, baseKeyId, 'observed_key_id_bases')) {
       observedKeyIdBases.clear();
       LoggerProxy.logger.warn('e2ee: MediaKeyManager --> too many observed unknown SFrame key IDs');
     }
@@ -278,7 +278,7 @@ export default class MediaKeyManager {
 
     const decryptionKeyIds = keyInfo.decryptionKeyIds[mediaType];
 
-    if (!MediaKeyManager.addKeyId(decryptionKeyIds, keyId, 'decryption_key_ids')) {
+    if (!this.addKeyId(decryptionKeyIds, keyId, 'decryption_key_ids')) {
       const [oldestDecryptionKeyId] = decryptionKeyIds;
 
       if (oldestDecryptionKeyId !== undefined) {
@@ -305,21 +305,25 @@ export default class MediaKeyManager {
   }
 
   /**
-   * Adds a key ID once, unless the per-media-type collection has reached its limit.
+   * Adds a key ID once, unless the per-media-type collection has reached its limit. The limit-reached
+   * metric is sent only for the first limit hit of this manager instance.
    * @param {Set<bigint>} keyIds
    * @param {bigint} keyId
    * @param {KeyIdSetName} keyIdSetName
    * @returns {boolean}
    */
-  private static addKeyId(keyIds: Set<bigint>, keyId: bigint, keyIdSetName: KeyIdSetName): boolean {
+  private addKeyId(keyIds: Set<bigint>, keyId: bigint, keyIdSetName: KeyIdSetName): boolean {
     if (keyIds.has(keyId)) {
       return true;
     }
 
     if (keyIds.size >= MAX_OBSERVED_KEY_IDS_PER_MEDIA_TYPE) {
-      Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED, {
-        key_id_set: keyIdSetName,
-      });
+      if (!this.keyIdLimitMetricSent) {
+        this.keyIdLimitMetricSent = true;
+        Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED, {
+          key_id_set: keyIdSetName,
+        });
+      }
 
       return false;
     }

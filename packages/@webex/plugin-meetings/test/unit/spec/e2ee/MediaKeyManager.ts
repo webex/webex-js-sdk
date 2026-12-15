@@ -596,16 +596,11 @@ describe('plugin-meetings', () => {
         SECOND_SENDER_ID,
         JOIN_EPOCH
       );
-      assert.calledTwice(sendBehavioralMetricStub);
-      assert.calledWithExactly(
+      // both the observed bases and the decryption IDs hit their limit, but only the first one is reported
+      assert.calledOnceWithExactly(
         sendBehavioralMetricStub,
         BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
         {key_id_set: 'observed_key_id_bases'}
-      );
-      assert.calledWithExactly(
-        sendBehavioralMetricStub,
-        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
-        {key_id_set: 'decryption_key_ids'}
       );
     });
 
@@ -742,6 +737,33 @@ describe('plugin-meetings', () => {
         sendBehavioralMetricStub,
         BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
         {key_id_set: 'observed_key_id_bases'}
+      );
+    });
+
+    it('sends the key-ID limit metric only once per manager, even across repeated limit hits and clear()', () => {
+      const overflowPendingIds = () => {
+        for (
+          let senderId = DEFAULT_SENDER_ID;
+          senderId <= PENDING_OVERFLOW_SENDER_ID;
+          senderId += 1
+        ) {
+          manager.handleUnknownKeyId(
+            MediaType.AudioMain,
+            encodeKeyId(MediaType.AudioMain, senderId, JOIN_EPOCH)
+          );
+        }
+      };
+
+      overflowPendingIds();
+      // the overflow cleared the set, so the next batch hits the limit again
+      overflowPendingIds();
+      manager.clear();
+      overflowPendingIds();
+
+      assert.calledOnceWithExactly(
+        sendBehavioralMetricStub,
+        BEHAVIORAL_METRICS.E2EE_KEY_ID_LIMIT_REACHED,
+        {key_id_set: 'pending_unknown_key_ids'}
       );
     });
 
