@@ -3,7 +3,7 @@
  */
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
-import {ServicesV2} from '@webex/webex-core';
+import WebexCore, {config as coreConfig, ServicesV2} from '@webex/webex-core';
 import sinon from 'sinon';
 import {createCatalogRefreshScheduler} from '@webex/webex-core/dist/lib/services-v2/resilience';
 
@@ -138,6 +138,23 @@ describe('SE-502 catalog invalidation', () => {
     await services.clearCatalogCache();
     await clock.tickAsync(300000);
     assert.notCalled(refresh);
+  });
+
+  it('cancels a pending invalidation on logout before a new user authorizes', async () => {
+    webex.config.onBeforeLogout = coreConfig.onBeforeLogout.filter(({plugin}) => plugin === 'services');
+    webex.credentials.invalidate = sinon.stub().callsFake(async () => {
+      webex.credentials.canAuthorize = false;
+    });
+
+    await services.invalidateCache('101');
+    await Reflect.apply(WebexCore.prototype.logout, webex, []);
+    webex.credentials.canAuthorize = true;
+    await clock.tickAsync(30000);
+    assert.notCalled(refresh);
+
+    await services.invalidateCache('102');
+    await clock.tickAsync(30000);
+    assert.calledOnceWithExactly(refresh, {reason: 'invalidation'});
   });
 
   it('does not let a late failed cycle replace a new lifecycle timer', async () => {
