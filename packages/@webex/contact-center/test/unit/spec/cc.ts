@@ -6563,6 +6563,33 @@ describe('webex.cc', () => {
         );
       });
 
+      it('seeds channelStates from channelsMap on a fresh V2 relogin without a detail map', () => {
+        // Fresh instance recovering an existing V2 session: no prior channelStates and the
+        // relogin omits agentChannelStateDetailMap. Seed from channelsMap so the pinned session
+        // still has channels and a later setAgentState is not wrongly rejected NO_ACTIVE_CHANNELS.
+        expect(webex.cc['channelStates']).toEqual({});
+
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin_fresh',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+        // LOGIN_CHANNELS has telephony + chat with capacity; email/social are empty.
+        expect(Object.keys(webex.cc['channelStates'])).toEqual(['telephony', 'chat']);
+        const [event] = emitted(AGENT_EVENTS.AGENT_RELOGIN_SUCCESS);
+        expect(event.channelStates).toEqual(webex.cc['channelStates']);
+        expect(event.channelsMap).toEqual(LOGIN_CHANNELS);
+      });
+
       it('drops a channel failure while the session is pinned to V1', () => {
         sendLogin();
         webex.cc['routingSessionV2'] = false;
