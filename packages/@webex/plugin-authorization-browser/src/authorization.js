@@ -231,6 +231,20 @@ const Authorization = WebexPlugin.extend({
    * @returns {Promise}
    */
   requestAccessTokenFromJwt({jwt}) {
+    return this._exchangeJwtForAccessToken({jwt}).then(() =>
+      this.webex.internal.services.initServiceCatalogs()
+    );
+  },
+
+  @oneFlight
+  /**
+   * Store a JWT exchange result so credential renewal can finish before authenticated requests resume.
+   * @param {Object} options Webex JWT exchange options.
+   * @param {string} options.jwt JWT supplied by the host application.
+   * @private
+   * @returns {Promise<void>} Completion of the exchange and token update.
+   */
+  _exchangeJwtForAccessToken({jwt}) {
     let hydraUri = this.webex.internal.services.get('hydra', true);
 
     if (hydraUri && hydraUri.slice(-1) !== '/') {
@@ -248,6 +262,7 @@ const Authorization = WebexPlugin.extend({
         headers: {
           authorization: jwt,
         },
+        shouldRefreshAccessToken: false,
       })
       .then(({body}) => ({
         access_token: body.token,
@@ -258,8 +273,7 @@ const Authorization = WebexPlugin.extend({
         this.webex.credentials.set({
           supertoken: token,
         });
-      })
-      .then(() => this.webex.internal.services.initServiceCatalogs());
+      });
   },
 
   /**
