@@ -98,7 +98,8 @@ describe('SE-502 primary registration outage recovery', () => {
   });
 
   it('retains the first outage deadline through connect rejection and application proxy fallback', async () => {
-    const connect = sinon.stub(main, 'connect').rejects(new Error('initial retry limit'));
+    const failure = Object.assign(new Error('initial WDM retry limit'), {statusCode: 503});
+    const connect = sinon.stub(main, 'connect').rejects(failure);
     await assert.isRejected(plugin.connect(url));
     await clock.tickAsync(30000);
     connect.resolves();
@@ -232,6 +233,30 @@ describe('SE-502 primary registration outage recovery', () => {
     await clock.tickAsync(900000);
     assert.notCalled(refresh);
     assert.lengthOf(sockets, 0);
+  });
+
+  [false, true].forEach((established) => {
+    it(`stops the outage cycle after a terminal ${established ? 'reconnect' : 'setup'} renewal`, async () => {
+      webex.internal.device.clear = sinon.spy();
+      webex.internal.device.register.rejects(
+        Object.assign(new Error('Registration forbidden'), {statusCode: 403})
+      );
+      const connection = plugin.connect(url);
+      const result = established ? connection : assert.isRejected(connection, 'Registration forbidden');
+
+      await clock.tickAsync(0);
+      if (established) {
+        sockets[0].open();
+        await result;
+      }
+      sockets[0].close(4404, 'Registration expired');
+      await clock.tickAsync(90000);
+      await result;
+
+      assert.calledOnce(webex.internal.device.register);
+      assert.calledOnce(scheduled);
+      assert.notCalled(refresh);
+    });
   });
 
   it('keeps the original WDM error when an availability observer throws', async () => {

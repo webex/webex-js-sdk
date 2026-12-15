@@ -163,8 +163,9 @@ No outage callback calls `connect()` or changes the connection URL. S6 must adop
 WDM assignment; S10 will add positive offline pause.
 
 Connect retry exhaustion and a new application/proxy `connect()` retain the original
-outage deadline. Only online recovery, disconnect or logout cancels it; late refresh
-completion and old connect rejections cannot re-arm canceled cycles. A failed speculative
+outage deadline. Online recovery, a terminal registration or credential failure,
+disconnect or logout cancels it. Late refresh completion and old connect rejections
+cannot re-arm canceled cycles. A failed speculative
 replacement while the old socket is healthy does not start catalog recovery.
 HTTP request duration is additional to selected waits; existing transport timeout policy
 is unchanged. Live-service RR-018 validation remains separate.

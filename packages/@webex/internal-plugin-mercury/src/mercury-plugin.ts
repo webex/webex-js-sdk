@@ -12,6 +12,7 @@ import {
 } from '@webex/webex-core';
 import {isFunction} from 'lodash';
 import {isRetryableRegistrationError} from './recovery';
+import {ConnectionError} from './errors';
 
 import config from './config';
 
@@ -20,6 +21,8 @@ import config from './config';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Mercury = require('./mercury').default;
+
+const TERMINAL_SETUP_CLOSE_CODES = [4400, 4403, 1007];
 
 export class MercuryPlugin extends (WebexPlugin as any) {
   namespace = 'Mercury';
@@ -47,7 +50,7 @@ export class MercuryPlugin extends (WebexPlugin as any) {
     const reportOutcome = this._mercury._onConnectionAttemptOutcome.bind(this._mercury);
     this._mercury._onConnectionAttemptOutcome = (outcome) => {
       reportOutcome(outcome);
-      if (outcome.status === 'failed' && ![4400, 4403, 1007].includes(outcome.code)) {
+      if (outcome.status === 'failed' && !TERMINAL_SETUP_CLOSE_CODES.includes(outcome.code)) {
         this._startCatalogRecovery();
       }
     };
@@ -55,7 +58,7 @@ export class MercuryPlugin extends (WebexPlugin as any) {
       this._startCatalogRecovery()
     );
     this._mercury.on('online', () => this._stopCatalogRecovery());
-    this._mercury.on('disconnected', () => {
+    this._mercury.on('disconnected offline.permanent', () => {
       this._connectionWanted = false;
       this._stopCatalogRecovery();
     });
@@ -100,13 +103,17 @@ export class MercuryPlugin extends (WebexPlugin as any) {
     const generation = this._outageGeneration;
     const promise = this._mercury.connect(webSocketUrl);
     promise.catch((error) => {
-      if (
-        generation === this._outageGeneration &&
-        isRetryableRegistrationError(error) &&
-        ![4400, 4403, 1007].includes(error.code) &&
-        error.name !== 'AbortError'
-      ) {
+      if (generation !== this._outageGeneration || error?.name === 'AbortError') return;
+
+      if (isRetryableRegistrationError(error)) {
         this._startCatalogRecovery();
+      } else if (
+        !(error instanceof ConnectionError) ||
+        TERMINAL_SETUP_CLOSE_CODES.includes(error.code)
+      ) {
+        // A setup outage may have started the timer before a terminal WDM or credential result arrived.
+        this._connectionWanted = false;
+        this._stopCatalogRecovery();
       }
     });
 
