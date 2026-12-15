@@ -841,6 +841,37 @@ describe('plugin-meetings', () => {
       );
     });
 
+    it('does not remove a decryption ID that a retained newer epoch reuses after the epoch bits wrap', async () => {
+      const {connection} = makeConnection();
+
+      assert.notEqual(JOIN_EPOCH, JOIN_EPOCH_AFTER_WRAP);
+      assert.equal(JOIN_EPOCH % EPOCH_MODULUS, JOIN_EPOCH_AFTER_WRAP % EPOCH_MODULUS);
+
+      manager.setConnection(connection);
+      await join(makeKey(JOIN_EPOCH));
+      manager.handleUnknownKeyId(
+        MediaType.AudioMain,
+        encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH)
+      );
+      manager.handleNewKey(makeKey(JOIN_EPOCH_AFTER_WRAP));
+      await settle();
+
+      // the wrapped epoch produces the same key ID as the join epoch
+      assertDecryptionKeyAdded(
+        connection,
+        MediaType.AudioMain,
+        JOIN_EPOCH_AFTER_WRAP,
+        DEFAULT_SENDER_ID,
+        JOIN_EPOCH
+      );
+      connection.removeDecryptionKey.resetHistory();
+
+      manager.handlePurgeBefore(JOIN_EPOCH_AFTER_WRAP);
+      await settle();
+
+      assert.notCalled(connection.removeDecryptionKey);
+    });
+
     it('keeps the purge watermark monotonic', async () => {
       const {connection} = makeConnection();
 

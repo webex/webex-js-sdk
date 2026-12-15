@@ -370,14 +370,52 @@ export default class MediaKeyManager {
       this.activeEpoch = undefined;
     }
 
+    const purgedKeys: StoredKeyInfo[] = [];
+
     this.keysByEpoch.forEach((keyInfo, keyEpoch) => {
       if (keyEpoch < this.purgedBefore) {
         this.keysByEpoch.delete(keyEpoch);
-
-        if (this.connection) {
-          this.removeDecryptionKey(keyInfo, this.connection);
-        }
+        purgedKeys.push(keyInfo);
       }
+    });
+
+    const {connection, epochBits} = this;
+
+    if (!connection || epochBits === undefined || purgedKeys.length === 0) {
+      return;
+    }
+
+    // Key IDs only carry the low epoch bits, so only a retained epoch with the same low bits as a
+    // purged one can share its IDs. removeDecryptionKey() removes by ID only, so such IDs are dropped
+    // from the purged key's set first to keep the retained epoch's key installed.
+    const epochModulus = 2 ** epochBits;
+
+    this.keysByEpoch.forEach((retainedKey) => {
+      purgedKeys.forEach((purgedKey) => {
+        if (retainedKey.epoch % epochModulus === purgedKey.epoch % epochModulus) {
+          MediaKeyManager.removeSharedKeyIds(purgedKey, retainedKey);
+        }
+      });
+    });
+
+    purgedKeys.forEach((keyInfo) => this.removeDecryptionKey(keyInfo, connection));
+  }
+
+  /**
+   * Removes from `keyInfo` the decryption key IDs that `otherKeyInfo` also uses for the same media
+   * type. This assumes that key IDs of different media types are never equal, because clients
+   * encode the media type in the context bits of the key ID.
+   * @param {StoredKeyInfo} keyInfo
+   * @param {StoredKeyInfo} otherKeyInfo
+   * @returns {void}
+   */
+  private static removeSharedKeyIds(keyInfo: StoredKeyInfo, otherKeyInfo: StoredKeyInfo): void {
+    SFRAME_MEDIA_TYPES.forEach((mediaType) => {
+      keyInfo.decryptionKeyIds[mediaType].forEach((keyId) => {
+        if (otherKeyInfo.decryptionKeyIds[mediaType].has(keyId)) {
+          keyInfo.decryptionKeyIds[mediaType].delete(keyId);
+        }
+      });
     });
   }
 
