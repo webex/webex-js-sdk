@@ -3,6 +3,7 @@
  */
 
 import {OAuthError} from '../credentials/grant-errors';
+import {createUnknownServiceError} from './errors';
 
 const catalogStates = new WeakMap();
 const catalogRequests = new WeakMap();
@@ -479,7 +480,7 @@ export async function waitForPostauthService(services, name) {
         ? getAuthErrorForAttempt(state, waiter.attempt)
         : undefined;
 
-    throw catalogError ?? new Error(`service-interceptor: '${name}' is not a known service`);
+    throw catalogError ?? createUnknownServiceError(name);
   } finally {
     state.waiters.delete(waiter);
   }

@@ -4,6 +4,8 @@
 
 import {Interceptor} from '@webex/http-core';
 
+import {createUnknownServiceError} from '../services/errors';
+
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
 
 /**
@@ -53,7 +55,7 @@ export default class ServiceInterceptor extends Interceptor {
       .catch((error) => {
         if (reportCatalogFailure) throw error;
 
-        throw new Error(`service-interceptor: '${service}' is not a known service`);
+        throw createUnknownServiceError(service);
       });
   }
 

@@ -179,10 +179,16 @@ describe('webex-core', () => {
             waitForService.rejects();
           });
 
-          it('should return a rejected promise', () => {
-            const promise = interceptor.onRequest(options);
+          it('rejects with the ordinary unknown-service error', async () => {
+            const error = await assert.isRejected(interceptor.onRequest(options));
 
-            assert.isRejected(promise);
+            assert.strictEqual(error.constructor, Error);
+            assert.strictEqual(
+              error.message,
+              `service-interceptor: '${fixture.service}' is not a known service`
+            );
+            assert.notProperty(error, 'statusCode');
+            assert.notProperty(error, 'reason');
           });
         });
       });
