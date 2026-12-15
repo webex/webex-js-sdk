@@ -352,9 +352,9 @@ A per-meeting `MediaKeyManager` consumes MLS `joinSuccess`, `newKey`, `useKey` a
 events. It imports each `baseKey` as the `CryptoKey` expected by the SFrame API, retains keys until a
 media connection is available, and replays retained keys when a multistream connection is created
 after reconnect. The numeric `keyId` follows `MLSContext::form_key_id()`: low epoch bits, sender ID
-(`index`) shifted by `epochBits`, then context ID shifted by `epochBits + indexBits`. The default
-context ID is zero. Matching this encoding is required for interoperability with UCF senders and
-receivers.
+(`index`) shifted by `epochBits`, then context ID shifted by `epochBits + indexBits`. Each media
+type has its own context ID so that its key ID is distinct: `AudioMain` 0, `VideoMain` 1,
+`VideoSlides` 2, `AudioSlides` 3.
 
 The manager cannot predict every participant's key IDs: UCF and other devices can use context
 values that this client does not know in advance. When the browser reports an `sframe-unknown-key-id`,
@@ -364,14 +364,17 @@ key is stored, the manager combines those remembered bits with the new epoch bit
 resulting ID as a decryption key. This lets the client continue decrypting from the same sender and
 context after an epoch change.
 
-Each key is installed with `addDecryptionKey({key, keyId})`. `useKey(epoch)` activates that epoch's
-key with `setEncryptionKey({key, keyId})`, while keeping its decryption key installed.
-`purgeKeys(epoch)` removes keys older than the supplied epoch with `removeDecryptionKey(keyId)`.
-These API calls apply across all media types. MLS and LLM remain active across media reconnects, so
-the group is not rejoined.
+`setEncryptionKey(mediaType, key, keyId)` and `addDecryptionKey(mediaType, key, keyId)` are per media
+type, so the manager calls them once for each of the four media types with that type's key ID.
+`useKey(epoch)` activates that epoch's key with `setEncryptionKey()` for every media type, while
+keeping its decryption keys installed. `purgeKeys(epoch)` removes the decryption keys of epochs
+older than the supplied one with `removeDecryptionKey(keyId)`, which takes no media type and removes
+the key ID from all receive transceivers. MLS and LLM remain active across media reconnects, so the
+group is not rejoined.
 
-The manager attaches after `createMediaConnection()` succeeds and detaches during
-`closePeerConnections()`. SFrame remains enabled when E2EE enters `failed` or `evicted`, so media is
+The manager attaches after `createMediaConnection()` succeeds (only for multistream connections) and
+detaches wherever `Meeting` discards the connection: `closePeerConnections()`,
+`unsetPeerConnections()`, the multistream-to-transcoded downgrade and the TURN retry cleanup. SFrame remains enabled when E2EE enters `failed` or `evicted`, so media is
 not sent unencrypted.
 
 ## Testing

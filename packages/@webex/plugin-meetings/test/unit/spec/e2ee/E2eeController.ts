@@ -8,6 +8,7 @@ import E2eeController from '@webex/plugin-meetings/src/e2ee/E2eeController';
 import MLS from '@webex/plugin-meetings/src/e2ee/mls';
 import * as MLSModule from '@webex/plugin-meetings/src/e2ee/mls';
 import E2eeSignaling from '@webex/plugin-meetings/src/e2ee/E2eeSignaling';
+import MediaKeyManager from '@webex/plugin-meetings/src/e2ee/MediaKeyManager';
 import MeetingsUtil from '@webex/plugin-meetings/src/meetings/util';
 import * as MemberMLSReconcilerModule from '@webex/plugin-meetings/src/e2ee/MemberMLSReconciler';
 import WasmLoader from '@webex/plugin-meetings/src/common/wasm-loader';
@@ -651,6 +652,135 @@ describe('plugin-meetings', () => {
 
         assert.calledOnce(initializeStub);
         assert.equal(e2ee.state, E2eeState.Joined);
+      });
+    });
+
+    describe('media encryption', () => {
+      const SFRAME = {cipherSuite: 1, epochBits: 4};
+      const KEY = {
+        epoch: 3,
+        baseKey: new Uint8Array([7, 8, 9]),
+        index: 2,
+        indexBits: 8,
+        canEncrypt: false,
+      };
+
+      describe('requiresMediaEncryption', () => {
+        it('is true when the meeting requires E2EE', () => {
+          assert.isTrue(e2ee.requiresMediaEncryption);
+        });
+
+        [
+          {
+            when: 'E2EE is unsupported or disabled',
+            setup: () => sinon.stub(MeetingsUtil, 'isE2eeEnabledAndSupported').returns(false),
+          },
+          {
+            when: 'the meeting is not V2 E2E encrypted',
+            setup: () => (meeting.locusInfo.info.isV2E2EEncrypted = false),
+          },
+          {
+            when: 'there is no media-encryption group url',
+            setup: () => (meeting.locusInfo.info.mediaEncryptionGroupUrl = undefined),
+          },
+        ].forEach(({when, setup}) => {
+          it(`is false when ${when}`, () => {
+            setup();
+
+            assert.isFalse(e2ee.requiresMediaEncryption);
+          });
+        });
+      });
+
+      it('attaches the media connection to the key manager', () => {
+        const setConnectionStub = sinon.stub(MediaKeyManager.prototype, 'setConnection');
+        const connection = {id: 'media connection'};
+
+        e2ee.setMediaConnection(connection);
+        e2ee.setMediaConnection(undefined);
+
+        assert.deepEqual(setConnectionStub.args, [[connection], [undefined]]);
+      });
+
+      describe('MLS key events', () => {
+        let handleJoinSuccessStub;
+        let handleNewKeyStub;
+        let handleUseKeyStub;
+        let handlePurgeBeforeStub;
+        let clearStub;
+
+        beforeEach(async () => {
+          handleJoinSuccessStub = sinon.stub(MediaKeyManager.prototype, 'handleJoinSuccess');
+          handleNewKeyStub = sinon.stub(MediaKeyManager.prototype, 'handleNewKey');
+          handleUseKeyStub = sinon.stub(MediaKeyManager.prototype, 'handleUseKey');
+          handlePurgeBeforeStub = sinon.stub(MediaKeyManager.prototype, 'handlePurgeBefore');
+          clearStub = sinon.stub(MediaKeyManager.prototype, 'clear');
+
+          await e2ee.start();
+        });
+
+        it('passes the SFrame params and key from joinSuccess to the key manager', () => {
+          emitSession('joinSuccess', {sframe: SFRAME, key: KEY});
+
+          assert.calledOnceWithExactly(handleJoinSuccessStub, SFRAME, KEY);
+          assert.notCalled(handleNewKeyStub);
+          assert.notCalled(handleUseKeyStub);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('passes newKey to the key manager', () => {
+          emitSession('newKey', KEY);
+
+          assert.calledOnceWithExactly(handleNewKeyStub, KEY);
+          assert.notCalled(handleJoinSuccessStub);
+        });
+
+        it('passes the useKey epoch to the key manager', () => {
+          emitSession('useKey', {epoch: 5});
+
+          assert.calledOnceWithExactly(handleUseKeyStub, 5);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('passes the purgeKeys epoch to the key manager', () => {
+          emitSession('purgeKeys', {epoch: 6});
+
+          assert.calledOnceWithExactly(handlePurgeBeforeStub, 6);
+          assert.notCalled(handleUseKeyStub);
+        });
+
+        it('stops forwarding key events after the session is stopped', async () => {
+          await e2ee.stop();
+
+          emitSession('newKey', KEY);
+          emitSession('useKey', {epoch: 5});
+          emitSession('purgeKeys', {epoch: 6});
+
+          assert.notCalled(handleNewKeyStub);
+          assert.notCalled(handleUseKeyStub);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('does not clear the key state while the session is running', () => {
+          assert.notCalled(clearStub);
+        });
+
+        it('clears the key state when the session is stopped', async () => {
+          await e2ee.stop();
+
+          assert.calledOnce(clearStub);
+        });
+
+        it('clears the key state when the session fails', async () => {
+          await e2ee.stop();
+          clearStub.resetHistory();
+          initializeStub.throws(new Error('MLS init failed'));
+
+          await e2ee.start();
+
+          assert.equal(e2ee.state, E2eeState.Failed);
+          assert.calledOnce(clearStub);
+        });
       });
     });
 

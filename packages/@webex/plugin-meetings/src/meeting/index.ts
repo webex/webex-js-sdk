@@ -5672,6 +5672,7 @@ export default class Meeting extends StatelessWebexPlugin {
    * @memberof Meeting
    */
   public unsetPeerConnections() {
+    this.e2ee?.setMediaConnection(undefined);
     this.mediaProperties.unsetPeerConnection();
     // @ts-ignore - config coming from registerPlugin
     if (this.config.reconnection.detection) {
@@ -9034,7 +9035,7 @@ export default class Meeting extends StatelessWebexPlugin {
     if (this.mediaProperties.webrtcMediaConnection) {
       // close peer connection, but don't reset mute state information, because we will want to use it on the retry
       this.closePeerConnections(false);
-
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.unsetPeerConnection();
     }
 
@@ -9068,7 +9069,7 @@ export default class Meeting extends StatelessWebexPlugin {
       this.receiveSlotManager.reset();
       this.mediaProperties.webrtcMediaConnection.close();
       this.sendSlotManager.reset();
-
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.unsetPeerConnection();
     }
   }
