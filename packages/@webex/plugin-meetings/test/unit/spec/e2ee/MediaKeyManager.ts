@@ -872,6 +872,59 @@ describe('plugin-meetings', () => {
       assert.notCalled(connection.removeDecryptionKey);
     });
 
+    it('stores keys in the order they were received even if an earlier import finishes later', async () => {
+      const {connection} = makeConnection();
+      const sharedKeyId = encodeKeyId(MediaType.AudioMain, DEFAULT_SENDER_ID, JOIN_EPOCH);
+      let finishOlderImport!: () => void;
+      const olderImportFinished = new Promise<void>((resolve) => {
+        finishOlderImport = resolve;
+      });
+
+      importKeyStub.callsFake(async (_format, keyMaterial) => {
+        if (keyMaterial[0] === (JOIN_EPOCH & BYTE_MASK)) {
+          await olderImportFinished;
+        }
+
+        return {id: keyMaterial[0]} as CryptoKey;
+      });
+      manager.setConnection(connection);
+      manager.handleUnknownKeyId(MediaType.AudioMain, sharedKeyId);
+      manager.handleJoinSuccess(SFRAME_PARAMS, makeKey(JOIN_EPOCH));
+      manager.handleNewKey(makeKey(JOIN_EPOCH_AFTER_WRAP));
+      await testUtils.flushPromises();
+
+      // the newer key must not be imported while the older one is still being imported
+      assert.calledOnce(importKeyStub);
+
+      finishOlderImport();
+      await settle();
+
+      const sharedKeyIdAdditions = (conn: any) =>
+        conn.addDecryptionKey
+          .getCalls()
+          .filter(
+            (call) => call.args[0] === MediaType.AudioMain && BigInt(call.args[2]) === sharedKeyId
+          )
+          .map((call) => call.args[1].id);
+
+      // the key with the shared ID is installed last for the newer epoch
+      assert.deepEqual(sharedKeyIdAdditions(connection), [
+        JOIN_EPOCH & BYTE_MASK,
+        JOIN_EPOCH_AFTER_WRAP & BYTE_MASK,
+      ]);
+
+      // and the keys are replayed in the same order on a new connection
+      const {connection: newConnection} = makeConnection();
+
+      manager.setConnection(newConnection);
+      await settle();
+
+      assert.deepEqual(sharedKeyIdAdditions(newConnection), [
+        JOIN_EPOCH & BYTE_MASK,
+        JOIN_EPOCH_AFTER_WRAP & BYTE_MASK,
+      ]);
+    });
+
     it('keeps the purge watermark monotonic', async () => {
       const {connection} = makeConnection();
 
@@ -954,6 +1007,57 @@ describe('plugin-meetings', () => {
         connection.removeDecryptionKey,
         encodeKeyId(MediaType.AudioMain, CLEAR_QUEUE_SENDER_ID, JOIN_EPOCH)
       );
+    });
+
+    it('drops a key that was still queued when the key state was cleared', async () => {
+      const {connection} = makeConnection();
+      let finishImport!: () => void;
+      const importFinished = new Promise<void>((resolve) => {
+        finishImport = resolve;
+      });
+
+      importKeyStub.callsFake(async (_format, keyMaterial) => {
+        if (keyMaterial[0] === (JOIN_EPOCH & BYTE_MASK)) {
+          await importFinished;
+        }
+
+        return {id: keyMaterial[0]} as CryptoKey;
+      });
+      manager.setConnection(connection);
+      manager.handleJoinSuccess(SFRAME_PARAMS, makeKey(JOIN_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
+      await testUtils.flushPromises();
+
+      // the next epoch's key is still queued behind the join key's import
+      manager.clear();
+      manager.handleJoinSuccess(SFRAME_PARAMS, makeKey(LATER_EPOCH));
+      finishImport();
+      await settle();
+
+      assert.deepEqual(Array.from((manager as any).keysByEpoch.keys()), [LATER_EPOCH]);
+      assert.deepEqual(
+        connection.setEncryptionKey.getCalls().map((call) => call.args[1].id),
+        MEDIA_TYPES.map(() => LATER_EPOCH)
+      );
+    });
+
+    it('stores later keys even if the import of an earlier key fails', async () => {
+      const {connection} = makeConnection();
+
+      importKeyStub.callsFake(async (_format, keyMaterial) => {
+        if (keyMaterial[0] === (JOIN_EPOCH & BYTE_MASK)) {
+          throw new Error('import failed');
+        }
+
+        return {id: keyMaterial[0]} as CryptoKey;
+      });
+      manager.setConnection(connection);
+      manager.handleJoinSuccess(SFRAME_PARAMS, makeKey(JOIN_EPOCH));
+      manager.handleNewKey(makeKey(NEXT_EPOCH));
+      manager.handleUseKey(NEXT_EPOCH);
+      await settle();
+
+      assertEncryptionKeysSet(connection, NEXT_EPOCH, DEFAULT_SENDER_ID);
     });
 
     it('continues queued operations after a connection operation rejects', async () => {

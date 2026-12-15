@@ -14273,7 +14273,7 @@ describe('plugin-meetings', () => {
             const e2eeStop = sinon.stub().resolves();
             const destroyListener = sinon.spy();
 
-            meeting.e2ee = {stop: e2eeStop};
+            meeting.e2ee = {stop: e2eeStop, setMediaConnection: sinon.stub()};
             meeting.locusInfo.parsedLocus = parsedLocus;
             meeting.locusInfo.fullState = parsedLocus.fullState;
             meeting.locusInfo.on(EVENTS.DESTROY_MEETING, destroyListener);

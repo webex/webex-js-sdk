@@ -369,7 +369,9 @@ type, so the manager calls them once for each of the four media types with that 
 `useKey(epoch)` activates that epoch's key with `setEncryptionKey()` for every media type, while
 keeping its decryption keys installed. `purgeKeys(epoch)` removes the decryption keys of epochs
 older than the supplied one with `removeDecryptionKey(keyId)`, which takes no media type and removes
-the key ID from all receive transceivers. MLS and LLM remain active across media reconnects, so the
+the key ID from all receive transceivers. A key ID only carries the low `epochBits` of the epoch, so
+a retained newer epoch can share key IDs with a purged one; those IDs are not removed, because that
+would also remove the newer epoch's key. MLS and LLM remain active across media reconnects, so the
 group is not rejoined.
 
 The manager attaches after `createMediaConnection()` succeeds (only for multistream connections) and

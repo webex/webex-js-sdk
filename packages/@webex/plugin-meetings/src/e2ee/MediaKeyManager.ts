@@ -445,10 +445,21 @@ export default class MediaKeyManager {
   }
 
   /**
+   * Imports and stores keys on the operations queue, in the order they were received. Otherwise imports could
+   * finish out of order, and an older epoch sharing key IDs with a newer one (same low epoch bits)
+   * could be stored last and installed over the newer key.
+   * @param {E2eeKey} key
+   * @returns {void}
+   */
+  private storeKey(key: E2eeKey): void {
+    this.enqueueTask(() => this.importAndStoreKey(key));
+  }
+
+  /**
    * @param {E2eeKey} key
    * @returns {Promise<void>}
    */
-  private async storeKey(key: E2eeKey): Promise<void> {
+  private async importAndStoreKey(key: E2eeKey): Promise<void> {
     if (key.epoch < this.purgedBefore) {
       return;
     }
@@ -646,6 +657,8 @@ export default class MediaKeyManager {
   }
 
   /**
+   * Queues an operation on a connection. It is skipped if the connection was replaced or detached
+   * before it runs.
    * @param {SFrameMediaConnection} connection
    * @param {Function} operation
    * @returns {void}
@@ -654,16 +667,20 @@ export default class MediaKeyManager {
     connection: SFrameMediaConnection,
     operation: (connection: SFrameMediaConnection) => Promise<void>
   ): void {
+    this.enqueueTask(() => (this.connection === connection ? operation(connection) : undefined));
+  }
+
+  /**
+   * Queues a task after all earlier ones. It is skipped if clear() was called after it was queued,
+   * and a failing task does not stop later ones.
+   * @param {Function} task
+   * @returns {void}
+   */
+  private enqueueTask(task: () => Promise<void> | undefined): void {
     const generation = this.sessionGeneration;
 
     this.operations = this.operations
-      .then(() => {
-        if (generation !== this.sessionGeneration || this.connection !== connection) {
-          return Promise.resolve();
-        }
-
-        return operation(connection);
-      })
+      .then(() => (generation === this.sessionGeneration ? task() : undefined))
       .catch((error) => {
         LoggerProxy.logger.warn(`e2ee: MediaKeyManager --> media key operation failed: ${error}`);
       });
