@@ -5,6 +5,7 @@ import {ACD_STATE} from './constants';
 
 export type Dss = NonNullable<WebexSDK['internal']['dss']>;
 export type PendingDssLookup = {lifecycle: object; expired: boolean};
+export type PendingDssLookupState = {active: Set<PendingDssLookup>; expiredBatches: number};
 
 export interface LoggerInterface {
   level: LOGGER;

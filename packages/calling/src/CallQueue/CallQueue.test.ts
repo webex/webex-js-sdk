@@ -1016,6 +1016,50 @@ describe('CallQueue client', () => {
     }
   });
 
+  it('evicts timed-out retries and batches again after the original lookup settles', async () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const originalBatch = deferredValue<{displayName: string}>();
+      const stuckRetry = deferredValue<{displayName: string}>();
+      let batchCount = 0;
+      dss.lookup.mockImplementation(({shouldBatch}: {shouldBatch: boolean}) => {
+        if (!shouldBatch) return stuckRetry.promise;
+        batchCount += 1;
+
+        return batchCount === 1 ? originalBatch.promise : Promise.resolve({displayName: 'Fresh'});
+      });
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}]},
+      }));
+
+      // Each retry must start after the previous one times out.
+      /* eslint-disable no-await-in-loop */
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const pending = other.getCallQueueSettings();
+        await clock.tickAsync(0);
+        await clock.tickAsync(10000);
+        expect((await pending).data.callQueue?.queues[0].name).toBeUndefined();
+      }
+      /* eslint-enable no-await-in-loop */
+      expect(dss.lookup).toHaveBeenCalledTimes(20);
+      expect(batchCount).toBe(1);
+
+      originalBatch.resolve({displayName: 'Old'});
+      await clock.tickAsync(0);
+      const refreshed = await other.getCallQueueSettings();
+      expect(refreshed.data.callQueue?.queues[0].name).toBe('Fresh');
+      expect(batchCount).toBe(2);
+      expect(clock.countTimers()).toBe(0);
+      other.dispose();
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('shares a pending DSS registration across concurrent clients', async () => {
     const otherWebex = getTestUtilsWebex();
     const dss = addDss(otherWebex);

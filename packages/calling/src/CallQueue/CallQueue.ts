@@ -51,13 +51,14 @@ import {
   LoggerInterface,
   Dss,
   PendingDssLookup,
+  PendingDssLookupState,
   UpdateCallQueueSettingsRequest,
 } from './types';
 
 // DSS is shared by SDK clients. Reuse an in-flight registration to avoid adding its
 // Mercury listeners multiple times when queue settings are requested concurrently.
 const dssRegistrations = new WeakMap<Dss, Promise<void>>();
-const pendingDssLookups = new WeakMap<Dss, Map<string, Set<PendingDssLookup>>>();
+const pendingDssLookups = new WeakMap<Dss, Map<string, PendingDssLookupState>>();
 
 /** Avoid reusing an obsolete or timed-out shared batcher promise for the same queue ID. */
 function lookupQueueName(dss: Dss, id: string, lifecycle: object) {
@@ -66,29 +67,44 @@ function lookupQueueName(dss: Dss, id: string, lifecycle: object) {
     lookups = new Map();
     pendingDssLookups.set(dss, lookups);
   }
-  let pending = lookups.get(id);
-  if (!pending) {
-    pending = new Set();
-    lookups.set(id, pending);
+  let state = lookups.get(id);
+  if (!state) {
+    state = {active: new Set<PendingDssLookup>(), expiredBatches: 0};
+    lookups.set(id, state);
   }
-  const shouldBatch = [...pending].every(
-    (lookup) => lookup.lifecycle === lifecycle && !lookup.expired
-  );
+  const shouldBatch =
+    state.expiredBatches === 0 &&
+    [...state.active].every((lookup) => lookup.lifecycle === lifecycle);
   const lookup = {lifecycle, expired: false};
-  pending.add(lookup);
-  const pendingForId = pending;
+  state.active.add(lookup);
+  const lookupState = state;
   const lookupMap = lookups;
+  const cleanup = () => {
+    if (
+      lookupState.active.size === 0 &&
+      lookupState.expiredBatches === 0 &&
+      lookupMap.get(id) === lookupState
+    ) {
+      lookupMap.delete(id);
+    }
+  };
   const promise = Promise.resolve()
     .then(() => dss.lookup({id, shouldBatch}))
     .finally(() => {
-      pendingForId.delete(lookup);
-      if (pendingForId.size === 0) lookupMap.delete(id);
+      if (lookup.expired && shouldBatch) lookupState.expiredBatches -= 1;
+      else lookupState.active.delete(lookup);
+      cleanup();
     });
 
   return {
     promise,
     expire: () => {
+      if (!lookupState.active.delete(lookup)) return;
       lookup.expired = true;
+      // DSS may retain an unsettled batched promise for this ID. Keep one count
+      // rather than the expired request, so a retry avoids joining that promise.
+      if (shouldBatch) lookupState.expiredBatches += 1;
+      cleanup();
     },
   };
 }
