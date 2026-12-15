@@ -712,4 +712,65 @@ describe('ServicesV2 coordinated catalog refresh', () => {
 
     assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
   });
+
+  it('uses a full refresh for the postauth step of an overlapping initialization', async () => {
+    let finishInitialPreauth;
+    request.onFirstCall().callsFake(
+      () =>
+        new Promise((resolve) => {
+          finishInitialPreauth = resolve;
+        })
+    );
+    request.onSecondCall().resolves({statusCode: 200, body: preauth()});
+    request.onThirdCall().resolves({statusCode: 200, body: postauth()});
+    request.onCall(3).resolves({statusCode: 200, body: postauth('wdm-stale.example.com')});
+
+    const initializing = services.initServiceCatalogs();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.calledOnce(request);
+    const refreshing = services.refreshCatalog();
+    finishInitialPreauth({statusCode: 200, body: preauth('identity-old.example.com')});
+    await Promise.all([initializing, refreshing]);
+
+    assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+    assert.notInclude(cache.get(CACHE_KEY), 'wdm-stale.example.com');
+    assert.calledThrice(request);
+    assert.property(request.thirdCall.args[0].qs, '_');
+  });
+
+  [
+    {
+      name: 'initialization before preauth starts',
+      collect: (instance) => instance.initServiceCatalogs(),
+    },
+    {
+      name: 'a postauth readiness waiter',
+      collect: (instance) => instance.waitForCatalog('postauth'),
+    },
+  ].forEach(({name, collect}) => {
+    it(`shares a successful full refresh with ${name}`, async () => {
+      catalog.status.postauth.ready = false;
+      request.onThirdCall().resolves({statusCode: 200, body: postauth('wdm-stale.example.com')});
+      request.onCall(3).resolves({statusCode: 200, body: postauth('wdm-stale.example.com')});
+
+      const refreshing = services.refreshCatalog();
+      await Promise.all([refreshing, collect(services)]);
+
+      assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+      assert.notInclude(cache.get(CACHE_KEY), 'wdm-stale.example.com');
+      assert.calledTwice(request);
+    });
+  });
+
+  it('still collects postauth for a readiness waiter when the refresh fails', async () => {
+    catalog.status.postauth.ready = false;
+    request.onFirstCall().rejects(new Error('Refresh unavailable'));
+    const refreshing = assert.isRejected(services.refreshCatalog(), 'Refresh unavailable');
+    const waiting = services.waitForCatalog('postauth');
+    await Promise.all([refreshing, waiting]);
+
+    assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
+    assert.calledTwice(request);
+    assert.notProperty(request.secondCall.args[0].qs, '_');
+  });
 });

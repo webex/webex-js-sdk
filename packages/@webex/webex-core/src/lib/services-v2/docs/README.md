@@ -40,8 +40,10 @@ caller's reason identifies that cycle. This is the primitive for later S3 invali
 and S5 outage recovery. It does not itself install those triggers or retry failed cycles.
 
 - Existing single-group collections settle before a full refresh starts. A new
-  `updateServices()` call waits behind a pending full refresh. Normal initialization
-  and single-group collection retain their existing behavior.
+  `updateServices()` call waits behind a pending full refresh. Initialization and
+  postauth readiness callers can use a successful in-flight full refresh, including one
+  that starts between the two initialization requests. If it fails in the same cache
+  lifecycle, normal collection can continue.
 - Fetch limited/preauth first, then postauth, with the dedicated cache-buster and no
   timestamp query. Stage both responses without changing live routing, readiness,
   raw service lists, active IDs, credentials configuration or localStorage.

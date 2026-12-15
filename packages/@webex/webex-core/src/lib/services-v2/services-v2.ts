@@ -1035,11 +1035,11 @@ const Services = WebexPlugin.extend({
       !catalog.status.postauth.collecting &&
       !catalog.status.postauth.ready
     ) {
-      if (!catalog.status.preauth.ready) {
-        return this.initServiceCatalogs();
-      }
+      return this._useRefreshOrCollect(() => {
+        if (!catalog.status.preauth.ready) return this.initServiceCatalogs();
 
-      return this.updateServices();
+        return this.updateServices();
+      });
     }
 
     return catalog.waitForCatalog(serviceGroup, timeout);
@@ -1662,6 +1662,28 @@ const Services = WebexPlugin.extend({
   },
 
   /**
+   * Let a full refresh satisfy initialization and readiness collection without
+   * following it with a request that may put a cached route back in service.
+   * @param {Function} collect Existing collection to use when no refresh succeeds.
+   * @returns {Promise<void>} Completion of catalog collection.
+   */
+  _useRefreshOrCollect(collect: () => Promise<unknown>): Promise<void> {
+    const refreshing = this._catalogRefreshPromise;
+    if (!refreshing) return collect().then(() => undefined);
+
+    const generation = this._catalogRefreshGeneration;
+
+    return refreshing.then(
+      () => undefined,
+      (error) => {
+        if (generation !== this._catalogRefreshGeneration) throw error;
+
+        return this._useRefreshOrCollect(collect);
+      }
+    );
+  },
+
+  /**
    * Make the initial requests to collect the root catalogs.
    * @param {boolean} refresh - Is need force update
    * @returns {Promise<void, Error>} - Errors if the token is unavailable.
@@ -1669,38 +1691,26 @@ const Services = WebexPlugin.extend({
   initServiceCatalogs(refresh = false): Promise<void> {
     this.logger.info('services: initializing initial service catalogs');
 
-    // Destructure the credentials plugin.
     const {credentials} = this.webex;
     const catalog = this._getCatalog();
 
-    // Init a promise chain. Must be done as a Promise.resolve() to allow
-    // credentials#getOrgId() to properly throw.
-    return (
-      Promise.resolve()
-        // Get the user's OrgId.
-        .then(() => credentials.getOrgId())
-        // Begin collecting the preauth/limited catalog.
-        .then((orgId) => this.collectPreauthCatalog({orgId}, refresh))
-        .then(() => {
-          // Validate if the token is authorized.
-          if (credentials.canAuthorize) {
-            // Attempt to collect the postauth catalog, then mark the catalog
-            // ready. Setting `isReady` here - rather than only in the init
-            // callers - means a slow postauth fetch that loses the gated-init
-            // timeout race still marks the catalog ready once it completes.
-            return this.updateServices({forceRefresh: refresh})
-              .then(() => {
-                catalog.isReady = true;
-              })
-              .catch(() => {
-                this.initFailed = true;
-                this.logger.warn('services: cannot retrieve postauth catalog');
-              });
-          }
+    // Begin on a promise so a synchronous getOrgId failure is a rejection.
+    return Promise.resolve().then(() =>
+      this._useRefreshOrCollect(async () => {
+        const orgId = credentials.getOrgId();
 
-          // Return a resolved promise for consistent return value.
-          return Promise.resolve();
-        })
+        await this.collectPreauthCatalog({orgId}, refresh);
+        if (!credentials.canAuthorize) return;
+        try {
+          // Check again after preauth: a full refresh may have started while it was pending.
+          await this._useRefreshOrCollect(() => this.updateServices({forceRefresh: refresh}));
+          // A fetch that loses the gated-init timeout race can still mark the catalog ready.
+          catalog.isReady = true;
+        } catch {
+          this.initFailed = true;
+          this.logger.warn('services: cannot retrieve postauth catalog');
+        }
+      })
     );
   },
 
