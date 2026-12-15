@@ -57,6 +57,23 @@ describe('SE-502 catalog refresh timing', () => {
     assert.calledOnce(refresh);
   });
 
+  it('uses the active clock when the scheduler was created before fake timers', async () => {
+    clock.restore();
+    const scheduler = createCatalogRefreshScheduler({random: () => 0});
+    const refresh = sinon.spy();
+
+    clock = sinon.useFakeTimers({now: 1000});
+    try {
+      const schedule = scheduler.schedule(refresh, {reason: 'invalidation', baseDelay: 300});
+
+      await clock.tickAsync(300);
+      assert.calledOnce(refresh);
+      assert.equal(schedule.scheduledAt, 1000);
+    } finally {
+      scheduler.cancel();
+    }
+  });
+
   it('caps progressive waits at five minutes while retaining jitter at the cap', () => {
     assert.deepEqual(
       [0, 1, 2, 3, 10].map(catalogRefreshBackoff),

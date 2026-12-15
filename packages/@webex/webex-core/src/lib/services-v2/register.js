@@ -8,11 +8,11 @@ import ServerErrorInterceptor from '../interceptors/server-error';
 import ServiceInterceptor from '../interceptors/service';
 
 registerInternalPlugin('services', ServicesV2, {
-  onBeforeLogout() {
-    return this.clearCatalogCache();
-  },
   interceptors: {
     ServiceInterceptor: ServiceInterceptor.create,
     ServerErrorInterceptor: ServerErrorInterceptor.create,
+  },
+  onBeforeLogout() {
+    return this.clearCatalogCache();
   },
 });
