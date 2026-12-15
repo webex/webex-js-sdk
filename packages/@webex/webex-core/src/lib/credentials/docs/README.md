@@ -179,7 +179,7 @@ are no feature flags.
 | Storage sibling (`@persist`, `@waitForValue`, bounded store) | Persist state on change, restore at startup, and hold token-dependent methods until restore has been attempted | Restore failures other than not-found are logged and rejected by the decorator; `waitForValue` blocks the decorated methods until then |
 | `webex.internal.metrics` (code only) | Submits `JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED` and `JS_SDK_CREDENTIALS_TOKEN_REFRESH_SCOPE_MISMATCH` | Called without a guard; a missing metrics plugin makes those two paths throw |
 | `webex.internal.services` (code only) | `refresh` calls `updateCredentialsConfig` before refreshing so broker URLs reflect the service catalog | Guarded by an existence check; skipped when services is absent |
-| `webex.authorization.requestAccessTokenFromJwt` (code only) | JWT-mode refresh delegates the token exchange | Unguarded; throws if the authorization plugin is absent |
+| `webex.authorization._exchangeJwtForAccessToken` (internal) | JWT-mode refresh delegates the token exchange without starting catalog initialization | Falls back to `requestAccessTokenFromJwt` for other authorization plugins |
 | `jsonwebtoken` (code only) | `jwt.decode` for the OrgId `realm` claim | Decode only, signature is never verified; a non-JWT yields a thrown error |
 | `lodash`, `querystring`, `url` (code only) | Cloning, string and set helpers, query-string building, authorization-string parsing | Load-time dependency |
 | `ampersand-state`, `ampersand-collection` (code only) | `Token`, `Credentials`, and `CredentialsConfig` are state classes; `TokenCollection` is a collection | Load-time dependency |
