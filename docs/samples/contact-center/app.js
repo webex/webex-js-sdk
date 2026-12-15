@@ -583,6 +583,12 @@ let granularManageTouched = new Set();
 let granularFallbackStateChangeTimestamp;
 // Channels in the latest request that have not reported success yet.
 let granularPendingChannels = new Set();
+// Each overlapping state-change request owns its own pending set, keyed by a monotonic
+// request id, so a late notification from an earlier request cannot retire a channel that
+// belongs to a newer one. granularActiveRequestId is the most recent (foreground) request.
+const granularActiveRequests = new Map();
+let granularRequestCounter = 0;
+let granularActiveRequestId = null;
 let granularPillFocused = false;
 
 function changeEnv() {
@@ -7188,13 +7194,21 @@ async function requestGranularStateChange(state, idleCode, targetChannels) {
 async function runGranularStateChange(requests) {
   if (isSettingAgentState) return;
   isSettingAgentState = true;
+  // Prune any earlier request that has already drained before starting a new one.
+  granularActiveRequests.forEach((pending, id) => {
+    if (pending.size === 0) granularActiveRequests.delete(id);
+  });
+  granularRequestCounter += 1;
+  granularActiveRequestId = granularRequestCounter;
   granularPendingChannels = new Set();
+  granularActiveRequests.set(granularActiveRequestId, granularPendingChannels);
   hasGranularStateChangeError = false;
   granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
   updateGranularUI();
   try {
     await requests();
   } catch (error) {
+    granularActiveRequests.delete(granularActiveRequestId);
     granularPendingChannels = new Set();
     hasGranularStateChangeError = true;
     granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
@@ -7281,6 +7295,8 @@ function handleGranularStateLogin(data) {
 function handleGranularStateLogout() {
   granularAgentState.channelStates = {};
   granularPendingChannels = new Set();
+  granularActiveRequests.clear();
+  granularActiveRequestId = null;
   stopGranularTimer();
   granularPanelView = null;
   resetGranularManageDraft();
@@ -7298,6 +7314,20 @@ function handleGranularStateLogout() {
  * same cc instance while re-attaching when the instance is replaced
  * (e.g. initWebex / initOauth).
  */
+/**
+ * Retires a channel from every in-flight request's pending set. Notifications from the SDK
+ * do not carry our request id, so a success/failure for a channel clears that channel wherever
+ * it is still pending; non-foreground requests that fully drain are dropped so a late success
+ * from a superseded request can never remove a channel still owned by the foreground request.
+ */
+function retireGranularPendingChannel(channelType) {
+  if (!channelType) return;
+  granularActiveRequests.forEach((pending, id) => {
+    pending.delete(channelType);
+    if (pending.size === 0 && id !== granularActiveRequestId) granularActiveRequests.delete(id);
+  });
+}
+
 function registerChannelStateEventListeners() {
   const cc = webex?.cc;
   if (!cc || channelStateListenersClient === cc) return;
@@ -7308,7 +7338,7 @@ function registerChannelStateEventListeners() {
   // A payload with channelStates replaces the map. A V1 payload without it leaves the map.
   const applyChannelStates = (data) => {
     console.log('agent state event', data);
-    if (data?.channelType) granularPendingChannels.delete(data.channelType);
+    retireGranularPendingChannel(data?.channelType);
     const next = GranularAgentStateSampleUtils.applyStateChangeChannelStates(
       granularAgentState.channelStates,
       data
@@ -7338,8 +7368,11 @@ function registerChannelStateEventListeners() {
   // still shows the inline alert, as the widget does.
   cc.on('agent:stateChangeFailed', (data) => {
     console.error('agent:stateChangeFailed', data);
-    const result = GranularAgentStateSampleUtils.noteChannelFailure(granularPendingChannels, data);
-    granularPendingChannels = result.pending;
+    // Only the foreground request's pending set decides whether to surface the alert, so a
+    // failure for a channel that belongs to a superseded request does not raise a false alarm.
+    const activePending = granularActiveRequests.get(granularActiveRequestId);
+    const result = GranularAgentStateSampleUtils.noteChannelFailure(activePending, data);
+    retireGranularPendingChannel(data?.channelType);
     if (!result.failed) return;
     hasGranularStateChangeError = true;
     granularStateErrorMessage = GRANULAR_LABELS.stateChangeError;
