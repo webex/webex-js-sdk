@@ -18,7 +18,6 @@ import {
   isRetryableRegistrationError,
   retryAfterDelay,
   retryRegistration,
-  isRetryableRegistrationError,
   waitForRecovery,
 } from './recovery';
 import {
