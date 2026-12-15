@@ -356,6 +356,14 @@ after reconnect. The numeric `keyId` follows `MLSContext::form_key_id()`: low ep
 context ID is zero. Matching this encoding is required for interoperability with UCF senders and
 receivers.
 
+The manager cannot predict every participant's key IDs: UCF and other devices can use context
+values that this client does not know in advance. When the browser reports an `sframe-unknown-key-id`,
+the media engine adds that ID to its decryptor list for the current epoch. The manager also records
+the ID with its epoch bits removed, preserving the sender and context bits. When a later MLS epoch
+key is stored, the manager combines those remembered bits with the new epoch bits and adds the
+resulting ID as a decryption key. This lets the client continue decrypting from the same sender and
+context after an epoch change.
+
 Each key is installed with `addDecryptionKey({key, keyId})`. `useKey(epoch)` activates that epoch's
 key with `setEncryptionKey({key, keyId})`, while keeping its decryption key installed.
 `purgeKeys(epoch)` removes keys older than the supplied epoch with `removeDecryptionKey(keyId)`.
