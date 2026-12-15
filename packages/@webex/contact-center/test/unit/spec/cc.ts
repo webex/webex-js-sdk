@@ -6590,6 +6590,43 @@ describe('webex.cc', () => {
         expect(event.channelsMap).toEqual(LOGIN_CHANNELS);
       });
 
+      it('preserves existing channel details on a V2 relogin without a detail map and seeds only missing channels', () => {
+        sendLogin();
+
+        // Simulate a populated session carrying per-channel detail (e.g. a disconnect reason
+        // silentRelogin relies on) on a single channel.
+        const existingTelephony = {
+          agentState: 'Available',
+          auxCodeId: '0',
+          pendingIdle: true,
+          stateChangeReason: 'agent-wss-disconnect',
+          lastStateChangeTimestamp: 123,
+        };
+        webex.cc['channelStates'] = {telephony: existingTelephony};
+
+        // A V2 relogin without a detail map must keep the existing telephony detail intact and
+        // only seed the channels that are missing (chat) from channelsMap.
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin_populated',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+        expect(Object.keys(webex.cc['channelStates'])).toEqual(['telephony', 'chat']);
+        // Existing telephony detail is preserved untouched.
+        expect(webex.cc['channelStates'].telephony).toEqual(existingTelephony);
+        // Chat was missing, so it is seeded from channelsMap.
+        expect(webex.cc['channelStates'].chat).toBeDefined();
+      });
+
       it('drops a channel failure while the session is pinned to V1', () => {
         sendLogin();
         webex.cc['routingSessionV2'] = false;

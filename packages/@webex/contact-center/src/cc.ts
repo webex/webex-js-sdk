@@ -1914,12 +1914,15 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           // runtime payload omits it (e.g. a fresh instance recovering an existing V2 session),
           // seed from channelsMap like login so the pinned session still has channels and a later
           // setAgentState is not left with an empty map that would wrongly reject NO_ACTIVE_CHANNELS.
-          this.channelStates = seedChannelStates(
+          // Preserve any existing per-channel details (pendingIdle, timestamps, stateChangeReason
+          // that silentRelogin relies on) and only seed channels that are actually missing.
+          const seededChannelStates = seedChannelStates(
             channelsMap,
             loginData.subStatus ?? EMPTY_STRING,
             loginData.auxCodeId ?? EMPTY_STRING,
             true
           ).channelStates;
+          this.channelStates = {...seededChannelStates, ...this.channelStates};
         }
         // Shape the payload from the pinned version (the notification type), not from the
         // presence of a detail map: a V2 relogin without a detail map still reuses the
