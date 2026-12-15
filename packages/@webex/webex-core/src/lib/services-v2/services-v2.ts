@@ -59,6 +59,36 @@ function hasCatalogSnapshot(response: {statusCode?: number; body?: ServiceHostma
   );
 }
 
+/**
+ * Check a token replacement without falling back to potentially stale scoped tokens.
+ * @param {object} credentials Current credentials plugin.
+ * @param {object} previous Supertoken used before the last catalog request.
+ * @param {string} orgId Organization used for catalog selection.
+ * @returns {boolean} Whether both tokens belong to the same catalog session.
+ */
+function hasSameCatalogAuthorization(credentials, previous, orgId: string): boolean {
+  const current = credentials.supertoken;
+
+  if (current === previous) return true;
+  if (!current?.access_token || !previous?.access_token) return false;
+
+  try {
+    if (credentials.getOrgId() !== orgId) return false;
+    if (current.previousToken === previous) return true;
+    const userId = credentials.extractUserIdFromToken(previous.access_token);
+
+    return !!userId && userId === credentials.extractUserIdFromToken(current.access_token);
+  } catch {
+    return false;
+  }
+}
+
+type CatalogCacheUpdate = {
+  serviceGroup: ServiceGroup;
+  hostMap: ServiceHostmap;
+  meta?: SelectionMeta;
+};
+
 /* eslint-disable no-underscore-dangle */
 /**
  * @class
@@ -451,10 +481,11 @@ const Services = WebexPlugin.extend({
   async _refreshCatalogSnapshot(reason: string, generation: number): Promise<CatalogRefreshResult> {
     const {credentials} = this.webex;
     if (!credentials.canAuthorize) throw new Error('Catalog refresh requires user authorization');
-    const authorization = credentials.supertoken;
+    let authorization = credentials.supertoken;
     const catalog = this._getCatalog();
     const activeAtStart = {...this._activeServices};
-    const selection = this.getIntendedPreauthSelection(credentials.getOrgId());
+    const orgId = credentials.getOrgId();
+    const selection = this.getIntendedPreauthSelection(orgId);
     const assertCurrent = () => {
       if (
         generation !== this._catalogRefreshGeneration ||
@@ -462,10 +493,11 @@ const Services = WebexPlugin.extend({
         !isEqual(this._activeServices, activeAtStart) ||
         this.webex.credentials !== credentials ||
         !credentials.canAuthorize ||
-        credentials.supertoken !== authorization
+        !hasSameCatalogAuthorization(credentials, authorization, orgId)
       ) {
         throw new Error('Catalog refresh superseded by a credential or cache change');
       }
+      authorization = credentials.supertoken;
     };
     assertCurrent();
     const preauth = await this._fetchNewServiceHostmap({
@@ -536,17 +568,32 @@ const Services = WebexPlugin.extend({
       retainedSignin,
       (left, right) => left.id === right.id && left.serviceName === right.serviceName
     );
+    const cacheUpdates: Array<CatalogCacheUpdate> = [
+      {serviceGroup: 'preauth', hostMap: preauth, meta: selection},
+      {serviceGroup: 'postauth', hostMap: postauth},
+    ];
+    if (retainedSignin.length) {
+      // Keep sign-in hosts but omit assignments superseded by the refreshed groups.
+      cacheUpdates.push({
+        serviceGroup: 'signin',
+        hostMap: {
+          ...preauth,
+          services: retainedSignin,
+          activeServices: Object.fromEntries(
+            Object.entries(retainedSigninAssignments).filter(
+              ([name, id]) => activeServices[name] === id
+            )
+          ),
+        },
+      });
+    }
 
     // No await between committing the model and derived maps. No observer sees half a refresh.
     this._activeServices = activeServices;
     this._services = services;
     catalog.replaceSnapshot(staged);
-    clearCatalogAuthFailure(this);
     this.initFailed = false;
-    this._cacheCatalogs([
-      {serviceGroup: 'preauth', hostMap: preauth, meta: selection},
-      {serviceGroup: 'postauth', hostMap: postauth},
-    ]);
+    this._cacheCatalogs(cacheUpdates, {replaceSnapshot: true});
     try {
       this.updateCredentialsConfig();
     } catch {
@@ -988,11 +1035,11 @@ const Services = WebexPlugin.extend({
       !catalog.status.postauth.collecting &&
       !catalog.status.postauth.ready
     ) {
-      if (!catalog.status.preauth.ready) {
-        return this.initServiceCatalogs();
-      }
+      return this._useRefreshOrCollect(() => {
+        if (!catalog.status.preauth.ready) return this.initServiceCatalogs();
 
-      return this.updateServices();
+        return this.updateServices();
+      });
     }
 
     return catalog.waitForCatalog(serviceGroup, timeout);
@@ -1291,10 +1338,12 @@ const Services = WebexPlugin.extend({
   /**
    * Write all committed groups in a single localStorage replacement.
    * @param {Array<object>} updates Catalog snapshots to cache together.
+   * @param {object} options Whether to replace all stored catalog groups.
    * @returns {Promise<void>} Best-effort cache completion.
    */
   async _cacheCatalogs(
-    updates: Array<{serviceGroup: ServiceGroup; hostMap: ServiceHostmap; meta?: SelectionMeta}>
+    updates: Array<CatalogCacheUpdate>,
+    {replaceSnapshot = false} = {}
   ): Promise<void> {
     let current: {orgId?: string; env?: {fedramp?: boolean; u2cDiscoveryUrl?: string}} = {};
     let orgId: string | undefined;
@@ -1328,7 +1377,7 @@ const Services = WebexPlugin.extend({
       env = {fedramp, u2cDiscoveryUrl};
 
       const updated = {
-        ...current,
+        ...(replaceSnapshot ? {} : current),
         orgId: orgId || current.orgId,
         env: env || current.env,
         // When selection meta is provided, store as an object; otherwise keep legacy shape
@@ -1613,6 +1662,28 @@ const Services = WebexPlugin.extend({
   },
 
   /**
+   * Let a full refresh satisfy initialization and readiness collection without
+   * following it with a request that may put a cached route back in service.
+   * @param {Function} collect Existing collection to use when no refresh succeeds.
+   * @returns {Promise<void>} Completion of catalog collection.
+   */
+  _useRefreshOrCollect(collect: () => Promise<unknown>): Promise<void> {
+    const refreshing = this._catalogRefreshPromise;
+    if (!refreshing) return collect().then(() => undefined);
+
+    const generation = this._catalogRefreshGeneration;
+
+    return refreshing.then(
+      () => undefined,
+      (error) => {
+        if (generation !== this._catalogRefreshGeneration) throw error;
+
+        return this._useRefreshOrCollect(collect);
+      }
+    );
+  },
+
+  /**
    * Make the initial requests to collect the root catalogs.
    * @param {boolean} refresh - Is need force update
    * @returns {Promise<void, Error>} - Errors if the token is unavailable.
@@ -1620,38 +1691,26 @@ const Services = WebexPlugin.extend({
   initServiceCatalogs(refresh = false): Promise<void> {
     this.logger.info('services: initializing initial service catalogs');
 
-    // Destructure the credentials plugin.
     const {credentials} = this.webex;
     const catalog = this._getCatalog();
 
-    // Init a promise chain. Must be done as a Promise.resolve() to allow
-    // credentials#getOrgId() to properly throw.
-    return (
-      Promise.resolve()
-        // Get the user's OrgId.
-        .then(() => credentials.getOrgId())
-        // Begin collecting the preauth/limited catalog.
-        .then((orgId) => this.collectPreauthCatalog({orgId}, refresh))
-        .then(() => {
-          // Validate if the token is authorized.
-          if (credentials.canAuthorize) {
-            // Attempt to collect the postauth catalog, then mark the catalog
-            // ready. Setting `isReady` here - rather than only in the init
-            // callers - means a slow postauth fetch that loses the gated-init
-            // timeout race still marks the catalog ready once it completes.
-            return this.updateServices({forceRefresh: refresh})
-              .then(() => {
-                catalog.isReady = true;
-              })
-              .catch(() => {
-                this.initFailed = true;
-                this.logger.warn('services: cannot retrieve postauth catalog');
-              });
-          }
+    // Begin on a promise so a synchronous getOrgId failure is a rejection.
+    return Promise.resolve().then(() =>
+      this._useRefreshOrCollect(async () => {
+        const orgId = credentials.getOrgId();
 
-          // Return a resolved promise for consistent return value.
-          return Promise.resolve();
-        })
+        await this.collectPreauthCatalog({orgId}, refresh);
+        if (!credentials.canAuthorize) return;
+        try {
+          // Check again after preauth: a full refresh may have started while it was pending.
+          await this._useRefreshOrCollect(() => this.updateServices({forceRefresh: refresh}));
+          // A fetch that loses the gated-init timeout race can still mark the catalog ready.
+          catalog.isReady = true;
+        } catch {
+          this.initFailed = true;
+          this.logger.warn('services: cannot retrieve postauth catalog');
+        }
+      })
     );
   },
 

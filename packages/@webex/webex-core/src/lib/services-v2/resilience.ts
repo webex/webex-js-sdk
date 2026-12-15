@@ -21,8 +21,6 @@ export type CatalogRefreshSchedule = {
 type TimingOptions = {
   random?: () => number;
   now?: () => number;
-  setTimer?: typeof setTimeout;
-  clearTimer?: typeof clearTimeout;
   onSchedule?: (schedule: CatalogRefreshSchedule) => void;
 };
 
@@ -42,14 +40,12 @@ export function catalogRefreshBackoff(attempt: number): number {
 
 /**
  * One cancellable timer with observable timing inputs for invalidation/outage owners.
- * @param {TimingOptions} options Injectable randomness, clock, timer and observer.
+ * @param {TimingOptions} options Injectable randomness, clock and observer.
  * @returns {object} Timer scheduling and cancellation methods.
  */
 export function createCatalogRefreshScheduler({
-  random = Math.random,
-  now = Date.now,
-  setTimer = setTimeout,
-  clearTimer = clearTimeout,
+  random = () => Math.random(),
+  now = () => new Date().getTime(),
   onSchedule = () => undefined,
 }: TimingOptions = {}) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,7 +55,7 @@ export function createCatalogRefreshScheduler({
    * @returns {void}
    */
   function cancel(): void {
-    if (timer !== undefined) clearTimer(timer);
+    if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   }
 
@@ -97,7 +93,7 @@ export function createCatalogRefreshScheduler({
     };
 
     onSchedule(result);
-    timer = setTimer(() => {
+    timer = setTimeout(() => {
       timer = undefined;
       callback();
     }, result.delay);

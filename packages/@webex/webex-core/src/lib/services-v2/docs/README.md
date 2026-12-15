@@ -40,8 +40,10 @@ caller's reason identifies that cycle. This is the primitive for later S3 invali
 and S5 outage recovery. It does not itself install those triggers or retry failed cycles.
 
 - Existing single-group collections settle before a full refresh starts. A new
-  `updateServices()` call waits behind a pending full refresh. Normal initialization
-  and single-group collection retain their existing behavior.
+  `updateServices()` call waits behind a pending full refresh. Initialization and
+  postauth readiness callers can use a successful in-flight full refresh, including one
+  that starts between the two initialization requests. If it fails in the same cache
+  lifecycle, normal collection can continue.
 - Fetch limited/preauth first, then postauth, with the dedicated cache-buster and no
   timestamp query. Stage both responses without changing live routing, readiness,
   raw service lists, active IDs, credentials configuration or localStorage.
@@ -59,14 +61,16 @@ and S5 outage recovery. It does not itself install those triggers or retry faile
 - On success replace both groups, `_services` and `_activeServices`, clear failed-host
   marks, and preserve discovery, explicit overrides, signin routing and allowed domains.
   The `ServiceCatalog` object keeps its identity so existing readiness waiters can finish.
-  Persist preauth and postauth in one cache write; invalidate stale persisted data if
-  writing the new snapshot fails. Persistence failure does not undo valid in-memory routing.
+  Persist preauth, postauth and retained signin routes in one cache write. Omit superseded
+  signin assignments so warm initialization restores the same route precedence. If the
+  write fails, invalidate the persisted snapshot and keep the validated in-memory routing.
 - Emit `services:catalog-refreshed` on the ServicesV2 instance after commit. Its result
   is `{reason, previousActiveServices, activeServices, previousTimestamp, timestamp}`.
   Assignment maps in the event are copies. Readiness and refresh observers see committed
   routing; an observer exception does not report a successful commit as failed.
-- Reject late responses if credentials, active assignments, the catalog instance or the cache generation
-  changes. `clearCatalogCache()` also cancels this owner's pending refresh timer and
+- Allow OAuth refresh lineage or matching user and organization on token rotation. Reject
+  late responses after a session change, active-assignment change or catalog/cache reset.
+  Logout clears the catalog cache and cancels this owner's pending timer. Clearing the cache
   permits a new refresh without an old finalizer clearing its flight.
 
 `resilience.ts` owns injectable scheduling for future recovery owners: random source,
@@ -76,8 +80,9 @@ wait within 300s and retaining jitter at the cap. Scheduling records reason, att
 base delay, chosen jitter, total delay, schedule time and due time. The ServicesV2-owned
 scheduler logs that record and emits `services:catalog-refresh-scheduled`; S11 can use
 it for metrics/evidence. Invalidation and main-Mercury outage owners must use separate
-scheduler instances; only the actual refresh request flight is shared. No catalog
-refresh is scheduled automatically by S2.
+scheduler instances; only the actual refresh request flight is shared. The scheduler
+uses the active runtime clock and timers when it schedules work. Tests can inject time
+and randomness for deterministic timing. No catalog refresh is scheduled automatically by S2.
 
 Verification: `catalog-refresh.js` and `catalog-refresh-timing.js` exercise real service
 and catalog models with mocked HTTP/storage and injected timers in Node and Chrome.
