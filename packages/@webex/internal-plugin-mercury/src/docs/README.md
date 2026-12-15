@@ -77,25 +77,38 @@ This section and `INV-002`/`INV-003` describe the current close policy and super
 older close-code examples below.
 
 - The established-close hook has first refusal for active, authorized remote closes.
-  If unhandled, every remote close reconnects except `4403`, `4400` and `1007`.
+  If unhandled, every remote close reconnects except `4403` and `4400`.
   Those stops warn and emit `JS_SDK_MERCURY_RECOVERY_STOPPED` with the close code/reason.
   Explicit local disconnect/logout remains stopped regardless of its close code.
-- Unknown codes, every remote `1000` reason and an active socket's `4000`/`4001`
-  recover. Retired sockets never start recovery or change the active connection.
+- Unknown codes, every remote `1000` reason and invalid data (`1007`) recover. The
+  sender must correct rejected data before sending it again. Mercury opens a fresh
+  socket; recovery does not replay the rejected message.
+- Keep a confirmed healthy replacement when the previous socket closes. This covers
+  the documented replacement signals `1001`, `1011` and `4000` with `Replaced`, and
+  `4001` with `Replaced during shutdown.` Retired sockets never start recovery or
+  change the active socket. If the active socket closes without a confirmed healthy
+  replacement, reconnect with backoff. Replacement ownership comes from the tracked
+  sockets. The close reason alone does not establish a healthy replacement.
 - Reconnection waits before opening a socket. Socket retries and WDM register/refresh
   retries use exponential backoff with 0–50% positive jitter, capped at
   `backoffTimeMax`. Short-lived authorized connections retain the close-retry backoff;
   a connection healthy for `backoffTimeMax` resets it. Explicit disconnect resets it.
 - `4401` reuses credentials that have already rotated since socket authorization;
-  otherwise it refreshes the rejected current credentials before retrying. `1008`
-  uses the same current assignment for every reason and refreshes expired credentials.
-  Credentials are not exposed to hooks or included in diagnostics. An unsuccessful
-  refresh cannot start a tight refresh loop inside one setup attempt.
+  otherwise it refreshes the rejected current credentials before retrying. The SDK
+  checks whether the connection is still wanted and whether usable credentials can
+  be obtained. There is no separate Mercury account-state check. For setup `1007` or
+  `1008`, the next attempt checks credentials, refreshes them if expired, and retries
+  the current registration without marking the host failed. After authorization,
+  every `1008` reason uses the current assignment with stale-token recovery.
+  Credentials are not exposed to hooks or included in diagnostics.
 - Main Mercury `4404` clears the stale WDM registration, registers again, and discovers
   the new device WebSocket URL. This applies during initial setup, reconnect setup, and
   established connections. A setup `4404` does not mark the datacenter host as failed.
   Secondary channels do not clear main WDM state. The LLM owner uses its established-close
   hook for Data Channel reassignment.
+- A speculative shutdown replacement stops on `4400` or `4403`. The healthy active
+  socket and its registration stay in place. If the active socket later closes,
+  normal recovery applies to that close.
 - Mercury retries ambiguous WDM and credential preparation failures with backoff and
   jitter, including unrecognized HTTP statuses and errors without a status. A final
   HTTP 401 or 403, an OAuth grant rejection, or the SDK's explicit missing-credentials
@@ -537,7 +550,7 @@ classDiagram
 | -- | --------- | --- | ------------------ | ------------- |
 | `INV-001` | The default session id is `mercury-default-session`. Its events have no suffix; every other session's events end in `:<sessionId>`. | Existing listeners keep their event names while new sessions stay separate. | `src/mercury.js` `_emit`, `disconnect` | Gap: no unit test listens for a suffixed event |
 | `INV-002` | Recovery does not branch on remote close reason text. Explicit local disconnect/logout is identified by teardown ownership. | New server reasons must not disable recovery. | `src/mercury.js` `_onclose` | `test/unit/spec/recovery-policy.js` |
-| `INV-003` | After the established-close hook declines, active remote closes reconnect with backoff/jitter except `4403`, `4400`, and `1007`, which stop with a warning and metric. `4401` handles credentials, every `1008` retries the current assignment with stale-token recovery, and main Mercury `4404` obtains a fresh WDM registration and URL. Active `4000`/`4001` recover if no usable replacement exists; retired sockets do not reconnect. Local teardown bypasses recovery. A handled hook owns recovery and emits `offline.transient`. | Keep required receive channels alive without overriding owner-specific recovery or local teardown. | `src/mercury.js`, `src/recovery.js` | `recovery-policy.js`, `recovery-hooks.js`, `mercury-events.js` |
+| `INV-003` | After the established-close hook declines, active remote closes reconnect with backoff/jitter except `4403` and `4400`, which stop with a warning and metric. `1007` restores the socket while the sender corrects the rejected data. `4401` handles credentials, every `1008` retries the current assignment with stale-token recovery, and main Mercury `4404` obtains a fresh WDM registration and URL. Keep a confirmed healthy replacement and ignore retired closes. Local teardown bypasses recovery. A handled hook owns recovery and emits `offline.transient`. | Keep required receive channels alive without overriding owner-specific recovery or local teardown. | `src/mercury.js`, `src/recovery.js` | `recovery-policy.js`, `recovery-hooks.js`, `mercury-events.js` |
 | `INV-004` | `connection_failed` is emitted only when the failure code is not 1006 and the backoff call has retried at least once. | Avoid noise for network drops and first attempts. | `src/mercury.js` `_attemptConnection` | Gap: no test asserts the 1006 suppression |
 | `INV-005` | Config defaults: `pingInterval` 15000, `pongTimeout` 14000, `backoffTimeMax` 32000, `backoffTimeReset` 1000, `forceCloseDelay` 2000 (ms), `beforeLogoutOptionsCloseReason` `done (forced)`. Each can be overridden by the environment variable named in `src/config.js`. | Stable keepalive and retry timing. | `src/config.js` | Gap: the unit spec loads these values but asserts none of them |
 | `INV-006` | Explicit logout is terminal because it uses local transport teardown, including when it supplies code 3050 or the default close reason. | Local shutdown must not restart a socket. | `src/mercury.js` `_disconnect`; `src/mercury-plugin.ts` `logout` | `test/unit/spec/mercury.js` and `recovery-policy.js` |
@@ -572,7 +585,7 @@ stateDiagram-v2
   Connecting --> Connecting: retryable failure, backoff delay
   Connecting --> Idle: abort, BadRequest, Forbidden, or retries exhausted / reject
   Connected --> Connecting: retryable or unknown remote close / delayed recovery
-  Connected --> OfflinePermanent: explicit disconnect or 4403, 4400, 1007 / offline.permanent
+  Connected --> OfflinePermanent: explicit disconnect or 4403, 4400 / offline.permanent
   Connected --> Connecting: active 4000 or 4001 with no usable replacement
   Connected --> Switching: shutdown envelope
   Switching --> Connected: new socket open / switchover_complete
