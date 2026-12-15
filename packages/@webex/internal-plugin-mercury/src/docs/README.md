@@ -43,11 +43,22 @@ supersedes the older session-map descriptions below for connection, replacement,
 - Failed candidates retain the active connection. Aborting a shutdown attempt immediately detaches
   the candidate socket listeners and closes the candidate without waiting for authorization.
   Disconnect waits for candidate closure as well as active socket closure. Disconnect and ordinary reconnect cancel
-  speculative shutdown work. An old socket's early 4001 close allows a pending candidate to finish.
+  speculative shutdown work. An old socket's early 4001 close allows a pending candidate to finish
+  when the established-close hook leaves recovery to the default policy.
   Late URL preparation or open completion cannot open or promote a
   superseded attempt. A retained old socket's 4001 close leaves the active connection intact.
 - `_disconnect(options)` stops transport work and awaits socket closure without emitting
-  `disconnected`. Public `disconnect(options)` adds that ownership-release event after teardown.
+  `disconnected`. Overlapping transport shutdowns share the socket's pending close operation,
+  retaining close listeners until closure finishes. Public `disconnect(options)` shares one
+  ownership-release notification among overlapping callers for that socket, after both the
+  active socket and any cancelled shutdown candidate have closed. Active-socket close failures reject all
+  waiting callers and clear the pending entry so a later call can retry.
+  A cancelled replacement's close failure follows the existing warning-and-cleanup path;
+  it does not prevent the public disconnect from finishing.
+  The pending operation is recorded before close can emit synchronously, so an `offline`
+  listener requesting shutdown joins the same operation and notification.
+  Every disconnect call cancels connection/backoff work before reusing a pending shutdown;
+  a connection started after the old socket goes offline cannot survive a later disconnect.
   Connection progress is cleared on terminal error and disconnect; stale connect finalizers cannot
   clear newer attempts. Explicit registration replacement uses a permanent close reason.
   A native network close during local teardown cannot restart that socket's registration.
@@ -59,6 +70,29 @@ supersedes the older session-map descriptions below for connection, replacement,
 Evidence: `src/mercury.js`; `test/unit/spec/mercury.js`, `mercury-events.js`, and
 `../../internal-plugin-llm/test/unit/spec/mercury-lifecycle.js` (real lifecycle with fake socket I/O
 and timers). This change preserves close-code policy, retry defaults, and event payloads.
+
+### Internal recovery hooks
+
+Mercury subclasses can override these hooks to provide channel-specific recovery behavior.
+The defaults preserve existing routing, retry, and close behavior.
+
+| Hook | Contract |
+| --- | --- |
+| `_resolveConnectionAttemptUrl` | Receives `attemptId`, `kind`, the current candidate `webSocketUrl`, and an abort `signal`. It may return a URL or a promise for one. Returning `undefined` keeps the current candidate. Mercury trims surrounding whitespace. A changed URL must use `wss`, omit user information and fragments (including a bare `#`), and resolve through the usual routing to a catalog host in both HA modes. A prepared route is reused only on the first attempt with an unchanged candidate. |
+| `_onConnectionAttemptOutcome` | Receives one synchronous report per attempt with `attemptId`, `kind`, `phase`, `status`, and close code and reason when available. Attempts are identified within the channel. Failure during route or credential preparation is reported in `preparation`. Opening and authorizing the socket make up `setup`. Successful authorization reports `authorized` before promotion of a shutdown replacement and before `online`. Mercury checks ownership again before promotion. Error and close for one setup produce one failure. Cancellation and supersession have their own statuses. |
+| `_onEstablishedSocketClose` | Receives `attemptId`, code, reason, `wasClean`, and the resolved URL when the active, authorized socket closes outside explicit local teardown. Mercury clears the socket and emits `offline`, then calls the hook before applying the default close-code policy. This includes unknown codes, an active socket's `4001`, and `1000` with an unfamiliar reason. Returning `true` gives the owner control of recovery. Mercury cancels the shutdown replacement that was pending at close if it is still current, then emits `offline.transient`. Returning `false` or throwing applies the default policy. Local teardown and retired sockets bypass the hook. See `INV-003`. |
+
+The URL hook has a 30-second deadline for asynchronous selection. Timeout aborts selection,
+reports one preparation failure, and lets backoff continue. Asynchronous rejections also follow
+backoff. Invalid returns, synchronous resolver exceptions, and untrusted destinations fail the
+connection without another attempt. Teardown aborts selection, and a late result cannot open a
+socket. Recovery policy delays such as a Data Channel cooldown belong outside URL selection.
+
+The entry point sets `kind`: `connect()` is `initial`, the normal recovery path is `reconnect`,
+and graceful replacement is `shutdown`. The outcome and close hooks receive no credentials.
+The usual device registration still runs before Mercury starts socket attempts.
+
+Hook regression coverage is in `test/unit/spec/recovery-hooks.js`.
 
 ## Metadata
 
@@ -207,7 +241,7 @@ Contract `mercury-sdk` is published with native artifact `package.json`. Contrac
 | `MOD-008` | A socket `close` is handled by the close-code policy `INV-003` and the state machine below. Only the active socket of a session emits `offline` and reconnects. Every close, active or not, deletes the session's entry from `sockets` (see Pitfalls). | A replaced or old socket closing must not take a healthy session offline. | `src/mercury.js` | `test/unit/spec/mercury-events.js` `when a CloseEvent is received`; `test/unit/spec/mercury.js` `#_onclose() with code 4000`, `#_onclose() with code 4001 (shutdown replacement)` | — | Present |
 | `MOD-009` | Each inbound envelope gets `sessionId`, has `data.headers` applied over `data` by key path, is passed to every autowired handler in sequence, and is then emitted as `event`, `event:<namespace>`, and, when the event type has a dot, `event:<eventType>`. An envelope without `data.eventType` is emitted only as `event`. | Plugins receive events either by handler name or by listening. | `src/mercury.js` | `test/unit/spec/mercury-events.js` `when a MessageEvent is received`; `test/unit/spec/mercury.js` `#_applyOverrides()`, `#_getEventHandlers()`, `#_onmessage() with missing data or eventType` | — | Present |
 | `MOD-010` | The plugin subscribes to its own events: `featureToggle_update` calls `feature.updateFeature`, `ActiveClusterStatusEvent` calls `services.switchActiveClusterIds(activeClusters)`, and `u2c.cache-invalidation` calls `services.invalidateCache(timestamp)`. `mercury.registration_status` reaches `processRegistrationStatusEvent` by autowiring and stores `localClusterServiceUrls`. | Server-pushed toggles, cluster migrations, and catalog invalidations take effect without polling. | `src/mercury.js` | `test/unit/spec/mercury.js` `#connect()` cases for featureToggle_update, ActiveClusterStatusEvent, and u2c.cache-invalidation | No test for `processRegistrationStatusEvent` | Present |
-| `MOD-011` | `disconnect()` aborts the session's backoff and switchover calls, drops its in-flight connect promise, removes the socket's `message` listeners, marks it not connecting or connected, and resolves with the socket's `close(options)` result. `disconnectAll()` disconnects every session, then clears `sockets`, `sessionWebSocketUrls`, `backoffCalls`, and connect promises and sets `connected` false. | Callers can stop one session or all of them, including mid-connect. | `src/mercury.js` | `test/unit/spec/mercury.js` `#disconnect()`, `stops the attempt when disconnect called`, `#disconnectAll()`, `#disconnect() with shutdown switchover in progress` | — | Present |
+| `MOD-011` | `disconnect()` aborts connection and switchover backoff calls and removes the socket's `message` listeners. It awaits `close(options)` and emits `disconnected`, including when an unopened or already-closed socket emits no `offline` event. Any remaining reference and connected state are cleared only if that socket is still current. Overlapping disconnects for the same socket share one close operation and one `disconnected` event; close listeners remain attached until that operation settles. Close failures reject for every waiting caller and permit a later retry. A replacement socket can close independently while the old socket is pending, and is preserved when only the old socket finishes. | Callers can stop a connection without hanging on an event that may never arrive. | `src/mercury.js` | `test/unit/spec/mercury.js` `#disconnect()`, including unopened, failed-open, already-closed, overlapping close/event ordering, shared close rejection/retry and independent replacement cases | — | Present |
 | `MOD-012` | `logout()` calls `disconnectAll({code: 3050, reason})` when `beforeLogoutOptionsCloseReason` is set and is not a normal reconnect reason (`INV-002`), otherwise `disconnectAll()` with no options. | Logout must close sockets with a reason that prevents reconnect. | `src/mercury.js` | `test/unit/spec/mercury.js` `#logout()` cases | See Pitfalls for the forced-close path | Present |
 | `MOD-013` | An envelope with `type: 'shutdown'` emits `event:mercury_shutdown_imminent` and starts one switchover per session: a new socket is connected with its own backoff call while the old one stays open, success emits `event:mercury_shutdown_switchover_complete` with `{url}`, and exhausted retries emit `event:mercury_shutdown_switchover_failed` with `{reason}`. | The server can drain a node without the client going offline. | `src/mercury.js` | `test/unit/spec/mercury.js` `shutdown protocol`, `shutdown switchover with retry logic`, `#_attemptConnection() with shutdown switchover`, `#_connectWithBackoff() with shutdown switchover` | Several cases stub `_prepareAndOpenSocket`; see Pitfalls | Weak |
 | `MOD-014` | A message or pong whose `data.wsWriteTimestamp` is a positive number sets `mercuryTimeOffset` to `Date.now() - wsWriteTimestamp`. | Callers can correct for clock skew against the server. | `src/mercury.js` | `test/unit/spec/mercury.js` `#_setTimeOffset` | — | Present |
@@ -228,9 +262,10 @@ to `_connectWithBackoff()`. That method wraps `_attemptConnection()` in a `backo
 attempt builds a new `Socket`, attaches listeners, prepares the URL and token, opens the socket, and
 either completes or classifies the failure and calls back into the backoff call.
 
-Inbound traffic flows `Socket` → `_onmessage()` → autowired handlers → events. Close events flow
-`Socket` → `_onclose()` → close-code policy → reconnect through `connect()`. Shutdown messages run
-the same connect path with a separate backoff map so the old socket stays up.
+Inbound traffic flows `Socket` → `_onmessage()` → autowired handlers → events. When the active,
+authorized socket closes outside explicit local teardown, `_onclose()` offers recovery to the
+established-close hook before applying the default close-code policy. Shutdown messages run the
+same connect path with a separate backoff map so the old socket stays up.
 
 The constructor (`initialize`) subscribes the plugin to three of its own events. No timers are kept
 in this module; timers live in `src/socket` and in the `backoff` library.
@@ -244,7 +279,7 @@ between `Socket` and the Mercury service (child module).
 | --------------- | ----------------- | ------------------- | ----------------------------- |
 | Connect | `connect()` → device registration → backoff attempts → `online` | Connect diagram below | Failure classes, retries, limits, abort |
 | Inbound message | `Socket` `message` → handlers → `event…` emits | Message diagram below | Handler rejections logged; routing continues |
-| Close and reconnect | `Socket` `close` → `INV-003` → `offline…` and optional reconnect | State machine section | Non-active sockets ignored; 4000 metric |
+| Close and reconnect | `Socket` `close` → established-close hook or default policy (`INV-003`) → `offline…` and optional reconnect | State machine section | Local teardown and retired sockets bypass the hook. Mercury records `4000` metrics. |
 | Disconnect and logout | `disconnect()`, `disconnectAll()`, `logout()` → abort calls → `Socket#close` | Disconnect diagram below | Abort rejects the pending connect; forced close after `forceCloseDelay` |
 | Shutdown switchover | `type: 'shutdown'` envelope → second connect → complete or failed event | Switchover diagram below | Exhausted retries emit the failed event |
 
@@ -452,7 +487,7 @@ classDiagram
 | -- | --------- | --- | ------------------ | ------------- |
 | `INV-001` | The default session id is `mercury-default-session`. Its events have no suffix; every other session's events end in `:<sessionId>`. | Existing listeners keep their event names while new sessions stay separate. | `src/mercury.js` `_emit`, `disconnect` | Gap: no unit test listens for a suffixed event |
 | `INV-002` | Normal reconnect reasons, compared lower-cased, are `idle`, `done (forced)`, `pong not received`, and `pong mismatch`. | These closes are expected and must not end the session. | `src/mercury.js` `normalReconnectReasons` | `test/unit/spec/mercury-events.js` `when a CloseEvent is received` |
-| `INV-003` | Close policy: 1000 or 3050 with a normal reason, and 1001, 1005, 1006, 1011 reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` and does not reconnect; other 4000 reasons reconnect. 1003, other 1000 or 3050 reasons, and unknown codes emit `offline.permanent`. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Only the active socket reconnects or emits transient and permanent events. | Reconnect only when the server expects the client back. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table (no 3050 row); `test/unit/spec/mercury.js` 4000 and 4001 cases |
+| `INV-003` | The established-close hook can take over an active, authorized socket close before Mercury applies its default policy. Local teardown and retired sockets bypass the hook. A handled close emits `offline.transient` and leaves recovery to the owner. The default policy applies when the hook returns `false` or throws. By default, 1000 or 3050 with a normal reason, 1001, 1005, 1006, 1011, and 4000 with a reason other than `replaced` reconnect with `offline.transient`. 4000 with reason `replaced` emits `offline.replaced` on the active socket and skips the default reconnect. 4001 emits `offline.permanent` on the active socket and `offline.replaced` on a non-active one. Other closes emit `offline.permanent` on the active socket. Only active sockets reconnect or emit transient and permanent events. The `4000` metric uses the default close classification even when the hook takes over. | Let the connection owner decide how to recover while preserving the default close policy. | `src/mercury.js` `_onclose` | `test/unit/spec/mercury-events.js` close-code table; `test/unit/spec/mercury.js` 4000 and 4001 cases; `test/unit/spec/recovery-hooks.js` handled and unhandled closes |
 | `INV-004` | `connection_failed` is emitted only when the failure code is not 1006 and the backoff call has retried at least once. | Avoid noise for network drops and first attempts. | `src/mercury.js` `_attemptConnection` | Gap: no test asserts the 1006 suppression |
 | `INV-005` | Config defaults: `pingInterval` 15000, `pongTimeout` 14000, `backoffTimeMax` 32000, `backoffTimeReset` 1000, `forceCloseDelay` 2000 (ms), `beforeLogoutOptionsCloseReason` `done (forced)`. Each can be overridden by the environment variable named in `src/config.js`. | Stable keepalive and retry timing. | `src/config.js` | Gap: the unit spec loads these values but asserts none of them |
 | `INV-006` | Logout with a custom reason closes with code 3050. | 3050 plus a non-normal reason is permanent under `INV-003`. | `src/mercury.js` `logout` | `test/unit/spec/mercury.js` `#logout()` |
@@ -466,14 +501,16 @@ classDiagram
 - Idempotency and retry: `connect()` is idempotent per session through `_connectPromises`;
   `_handleImminentShutdown()` is idempotent per session through `_shutdownSwitchoverBackoffCalls`.
   Retry ownership is the `backoff` call stored before `start()` so `_attemptConnection()` can find it.
-- Shared-state protection: none beyond the per-session maps. An attempt whose backoff call was
+- Shared-state protection: pending disconnects are held in private weak maps keyed by Mercury instance and socket. Repeated calls for the same socket adopt the same operation; its entry is removed on success or failure. Different sockets close independently. An attempt whose backoff call was
   removed (by `disconnect()`) stops before opening the socket.
 - Blocking restrictions: handlers run on the event loop; a slow autowired handler delays the events
   for that envelope.
 
 ## State machine
 
-Per-session state for the active socket. Close codes are grouped by `INV-003`.
+Per-session state for the active socket under the default policy in `INV-003`.
+When the established-close hook handles a close, Mercury emits `offline.transient` and the
+connection owner decides when to reconnect.
 
 ```mermaid
 stateDiagram-v2
@@ -528,9 +565,9 @@ Frames on the socket itself are owned by the child module.
   `forceCloseDelay`, the child module synthesizes close 1000 with reason `Done (forced)`. That reason
   is in `INV-002`, so the still-attached close listener treats the active socket as a transient close
   and calls `_reconnect()`. Found by code reading; no test covers it.
-- `disconnect()` calls `resolve(sessionSocket.close(...))` and then `resolve()`. The earlier
-  `this.once('offline…', resolve)` listener can never settle the promise and stays registered when
-  no `offline` event follows.
+- `disconnect()` awaits the socket's close promise rather than waiting for `offline`. Unopened
+  and already-closed sockets can resolve that promise without emitting a close event. Existing
+  close handling still emits `offline` before `disconnected` when a close event is emitted.
 - `connected`, `hasConnectedSockets()`, and `hasConnectingSockets()` read only the default session
   unless a session id is passed. Connecting only a non-default session leaves `connected` false.
 - `_prepareAndOpenSocket()` sets `sockets.get(sessionId)` to the new socket for switchover attempts
@@ -599,6 +636,13 @@ No TypeScript declaration or API report exists for this package.
 
 ## Verification
 
+The disconnect cases in `test/unit/spec/mercury.js` cover overlapping public/internal callers,
+synchronous event re-entry, native CLOSING state, new connection cancellation, shared close
+rejections, synchronous close exceptions and retry, independent instances, repeated connection
+cycles, replacement sockets, and delayed or failed cancelled-candidate cleanup. The full Mercury
+suite also runs the socket and close-event specifications. Run the full LLM and board unit suites
+to check inherited lifecycle, ownership, routing, and diagnostics behavior.
+
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
 | ------------------------ | ---------- | ----------------- | ----------------------------- | --- |
 | `MOD-001` | Integration | `test/integration/spec/webex.js` | none found | No unit test; needs a test user |
@@ -607,7 +651,7 @@ No TypeScript declaration or API report exists for this package.
 | `MOD-005`, `MOD-006` | Unit | `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` BadRequest and Forbidden | `INV-004` 1006 suppression |
 | `MOD-008`, `INV-002`, `INV-003` | Unit | `test/unit/spec/mercury-events.js` | `test/unit/spec/mercury.js` non-active cases | Forced-close reconnect after disconnect |
 | `MOD-009`, `MOD-010` | Unit | `test/unit/spec/mercury-events.js`, `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` missing-data cases | `processRegistrationStatusEvent`; `null` envelope |
-| `MOD-011`, `MOD-012`, `INV-006` | Unit | `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` switchover-in-progress disconnect | Dead `offline` listener |
+| `MOD-011`, `MOD-012`, `INV-006` | Unit | `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` switchover-in-progress disconnect, no-close-event and close-failure regressions | — |
 | `MOD-013` | Unit | `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` exhausted-retries case | Real `_prepareAndOpenSocket()` during switchover |
 | `MOD-014`, `MOD-015`, `MOD-016`, `MOD-018` | Unit | `test/unit/spec/mercury.js` | `test/unit/spec/mercury.js` invalid timestamp | — |
 | `MOD-017` | Unit | `test/unit/spec/mercury.js` | none found | Accessors other than `getLastError()` |

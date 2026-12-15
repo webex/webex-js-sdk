@@ -33,7 +33,7 @@ import {
 import LoggerProxy from '../logger-proxy';
 import {
   DEFAULT_RTMS_DOMAIN,
-  ALLOWED_RTMS_DOMAIN,
+  ALLOWED_RTMS_DOMAINS,
   POST_AUTH,
   WCC_CALLING_RTMS_DOMAIN,
   DEREGISTER_WEBCALLING_LINE_MSG,
@@ -359,7 +359,7 @@ export default class WebCallingService extends EventEmitter {
     try {
       const hostname = new URL(rtmsURL).hostname.toLowerCase();
 
-      if (!isAllowedUrlHost(rtmsURL, [ALLOWED_RTMS_DOMAIN])) {
+      if (!isAllowedUrlHost(rtmsURL, ALLOWED_RTMS_DOMAINS)) {
         LoggerProxy.error(
           `Non-allow-listed RTMS host from u2c catalogue: ${hostname} so falling back to default domain`,
           {
@@ -383,6 +383,27 @@ export default class WebCallingService extends EventEmitter {
 
       return DEFAULT_RTMS_DOMAIN;
     }
+  }
+
+  /** Keep active Calling lines and restart missing, failed or unregistered browser lines. */
+  public ensureWebCallingLine(): void {
+    const {lineStatus} = this.voiceConnectionState;
+    if (
+      !this.browserVoiceRequired ||
+      lineStatus === VoiceLineStatus.CONNECTING ||
+      (this.line &&
+        lineStatus !== VoiceLineStatus.ERROR &&
+        lineStatus !== VoiceLineStatus.UNREGISTERED)
+    ) {
+      return;
+    }
+
+    this.registerWebCallingLine().catch(() => {
+      LoggerProxy.error('Failed to register browser Calling line during regional recovery', {
+        module: WEB_CALLING_SERVICE_FILE,
+        method: METHODS.REGISTER_WEB_CALLING_LINE,
+      });
+    });
   }
 
   /**

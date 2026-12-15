@@ -38,7 +38,7 @@ function fixToken(token) {
 let clientToken;
 
 /**
- * Fetches credentials to talk to the test_users_s endpoint
+ * Fetches a client access token for the test-user provisioning endpoint.
  *
  * Caches result in `clientToken` variable for multiple runs
  * @param {Object} options
