@@ -312,9 +312,9 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
     };
 
     subscribe('joinSuccess', ({securityCode, sframe, key}) => {
+      this.mediaKeyManager.handleJoinSuccess(sframe, key);
       this.securityCode = securityCode;
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode});
-      this.mediaKeyManager.handleJoinSuccess(sframe, key);
     });
 
     subscribe('newKey', (key) => this.mediaKeyManager.handleNewKey(key));
