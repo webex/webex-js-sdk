@@ -4,6 +4,9 @@
  */
 
 import backoff from 'backoff';
+import {grantErrors} from '@webex/webex-core';
+
+import {ConnectionError, ConnectionUrlHookError} from './errors';
 
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 // Read the current clock rather than the native Date.now captured by legacy Babel.
@@ -28,8 +31,8 @@ export function createRecoveryBackoff(config) {
   return new RecoveryBackoff(config);
 }
 
-export function abortError() {
-  const error = new Error('Mercury Connection Aborted');
+export function abortError(message = 'Mercury Connection Aborted') {
+  const error = new Error(message);
 
   error.name = 'AbortError';
 
@@ -90,13 +93,26 @@ export function retryAfterDelay(error) {
   return Number.isFinite(delay) ? Math.max(0, delay) : 0;
 }
 
-export function isRetryableRegistrationError(error) {
-  // The SDK HTTP transports use status 0 for network errors. An error without
-  // a status can instead be a local credential failure that a retry cannot fix.
-  const status =
-    error?.statusCode ?? error?.status ?? error?.res?.statusCode ?? error?.response?.status;
+export function isTerminalCloseCode(code) {
+  return code === 4400 || code === 4403 || code === 1007;
+}
 
-  return status === 0 || status === 429 || (status >= 500 && status < 600);
+export function isTerminalRecoveryError(error) {
+  if (error instanceof ConnectionError) return isTerminalCloseCode(error.code);
+  if (
+    error instanceof ConnectionUrlHookError ||
+    error instanceof grantErrors.OAuthError ||
+    error instanceof grantErrors.CredentialsUnavailableError
+  ) {
+    return true;
+  }
+
+  const directStatus = error?.statusCode ?? error?.status;
+  const responseStatus = error?.res?.statusCode ?? error?.response?.status;
+  const status = directStatus ?? responseStatus;
+
+  // A final auth failure needs new credentials or access. Unknown failures can recover.
+  return status === 401 || status === 403;
 }
 
 export async function retryRegistration(operation, {signal, config, maxRetries}) {
@@ -118,7 +134,7 @@ export async function retryRegistration(operation, {signal, config, maxRetries})
       failures += 1;
       if (
         signal.aborted ||
-        !isRetryableRegistrationError(error) ||
+        isTerminalRecoveryError(error) ||
         (maxRetries && failures > maxRetries)
       ) {
         throw error;

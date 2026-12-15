@@ -4,6 +4,9 @@
 
 import {Exception} from '@webex/common';
 
+/** An invalid URL hook result cannot be used for a connection attempt. */
+export class ConnectionUrlHookError extends Error {}
+
 /**
  * Exception thrown when a websocket gets closed
  */

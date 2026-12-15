@@ -96,16 +96,16 @@ older close-code examples below.
   established connections. A setup `4404` does not mark the datacenter host as failed.
   Secondary channels do not clear main WDM state. The LLM owner uses its established-close
   hook for Data Channel reassignment.
-- Mercury retries WDM and credential preparation for SDK transport failures (status 0),
-  5xx and 429. Other HTTP errors, including wrapped OAuth errors, and local credential
-  failures stop preparation, including credential lookup before socket setup and refresh
-  after an authorization close during setup. A terminal preparation failure during automatic recovery
-  sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric
-  with the close code and a generic reason. Cancellation and exhausted transient retry
-  limits retain their existing behavior. Response `Retry-After` (seconds or HTTP date)
-  is a lower bound on the retry time. Waits beyond the platform timer limit use
-  cancellable intervals while retaining the full deadline. Failed browser WebSocket handshakes still expose
-  only generic errors; Mercury does not invent a status or Retry-After from `1006`.
+- Mercury retries ambiguous WDM and credential preparation failures with backoff and
+  jitter, including unrecognized HTTP statuses and errors without a status. A final
+  HTTP 401 or 403, an OAuth grant rejection, or the SDK's explicit missing-credentials
+  error stops preparation. On a terminal failure during automatic recovery, Mercury
+  sets `lastError`, emits `offline.permanent`, and reports the stopped-recovery metric.
+  Protected closes during setup retain their close code. Cancellation and a retry cap
+  on an ambiguous failure do not report a terminal stop. Response `Retry-After` (seconds
+  or HTTP date) is a lower bound on the retry time. Longer waits use cancellable timer
+  intervals. Browser handshakes may expose only a generic error, so Mercury does not
+  infer an HTTP status or Retry-After from `1006`.
 - Post-authorization HA feature checks and WDM refresh retries retain the originating
   connection's cancellation signal, captured before the success callback can emit
   `online`. A retired connection cannot start or retry WDM refresh using a replacement's
