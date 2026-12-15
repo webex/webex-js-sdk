@@ -749,6 +749,56 @@ describe('CallQueue client', () => {
     other.dispose();
   });
 
+  it.each(['reuse', 'replacement'])(
+    'does not join an older shared DSS batch after client %s',
+    async (change) => {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const oldLookup = deferredValue<{displayName: string}>();
+      let lookupStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        lookupStarted = resolve;
+      });
+      // Model the shared DSS batcher: repeated batched calls for an ID share its pending promise.
+      dss.lookup.mockImplementation(({id, shouldBatch}: {id: string; shouldBatch: boolean}) => {
+        if (id === OTHER_QUEUE_UUID) return Promise.resolve({displayName: 'Other'});
+        if (shouldBatch) {
+          lookupStarted();
+
+          return oldLookup.promise;
+        }
+
+        return Promise.resolve({displayName: 'Current'});
+      });
+      const oldClient = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID}]},
+      }));
+
+      const pending = oldClient.getCallQueueSettings();
+      await started;
+      let current = oldClient;
+      if (change === 'reuse') {
+        assert.isTrue(oldClient.prepareForReuse());
+      } else {
+        oldClient.dispose();
+        current = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      }
+      const result = await current.getCallQueueSettings();
+      expect(result.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+        'Current',
+        'Other',
+      ]);
+      expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: false});
+      expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: true});
+      oldLookup.resolve({displayName: 'Old'});
+      expect((await pending).statusCode).toBe(409);
+      expect((await current.getCallQueueSettings()).data.callQueue?.queues[0].name).toBe('Current');
+      current.dispose();
+    }
+  );
+
   it.each([
     ['UCM', 'NATIVE_SIP_CALL_TO_UCM', 'bc-sp-standard'],
     ['BroadWorks', 'NATIVE_WEBEX_TEAMS_CALLING', 'broadworks-connector'],
@@ -931,9 +981,11 @@ describe('CallQueue client', () => {
       const otherWebex = getTestUtilsWebex();
       const dss = addDss(otherWebex);
       const missing = deferredValue<{displayName: string}>();
-      dss.lookup.mockImplementation(({id}: {id: string}) =>
-        id === QUEUE_UUID ? Promise.resolve({displayName: 'First'}) : missing.promise
-      );
+      dss.lookup.mockImplementation(({id, shouldBatch}: {id: string; shouldBatch: boolean}) => {
+        if (id === QUEUE_UUID) return Promise.resolve({displayName: 'First'});
+
+        return shouldBatch ? missing.promise : Promise.resolve({displayName: 'Fresh'});
+      });
       const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
       otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
         statusCode: 200,
@@ -948,14 +1000,15 @@ describe('CallQueue client', () => {
       expect(first.statusCode).toBe(200);
       expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
 
-      missing.resolve({displayName: 'Late'});
-      await clock.tickAsync(0);
-      dss.lookup.mockResolvedValue({displayName: 'Fresh'});
       const refreshed = await other.getCallQueueSettings();
       expect(refreshed.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
         'First',
         'Fresh',
       ]);
+      expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: false});
+      missing.resolve({displayName: 'Late'});
+      await clock.tickAsync(0);
+      expect((await other.getCallQueueSettings()).data.callQueue?.queues[1].name).toBe('Fresh');
       expect(clock.countTimers()).toBe(0);
       other.dispose();
     } finally {

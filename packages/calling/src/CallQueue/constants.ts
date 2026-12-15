@@ -32,6 +32,9 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 export const CALL_QUEUE_FILE = 'CallQueue';
 
+export const DSS_REGISTRATION_TIMEOUT_MS = 6000;
+export const DSS_LOOKUP_TIMEOUT_MS = 10000;
+
 export const METHODS = {
   GET_CALL_QUEUE_SETTINGS: 'getCallQueueSettings',
   GET_CALL_QUEUE_NAMES: 'getCallQueueNames',

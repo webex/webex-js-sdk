@@ -17,6 +17,8 @@ import {COMMON_EVENT_KEYS} from '../Events/types';
 import {
   CALL_QUEUE_FILE,
   CALL_QUEUE_MERCURY_EVENT_KEYS,
+  DSS_LOOKUP_TIMEOUT_MS,
+  DSS_REGISTRATION_TIMEOUT_MS,
   LINE_OWNER_ID_PATTERN,
   METHODS,
   QUEUES_PATH,
@@ -47,16 +49,51 @@ import {
   EventLine,
   ICallQueue,
   LoggerInterface,
+  Dss,
+  PendingDssLookup,
   UpdateCallQueueSettingsRequest,
 } from './types';
 
 // DSS is shared by SDK clients. Reuse an in-flight registration to avoid adding its
 // Mercury listeners multiple times when queue settings are requested concurrently.
-const dssRegistrations = new WeakMap<NonNullable<WebexSDK['internal']['dss']>, Promise<void>>();
-const DSS_REGISTRATION_TIMEOUT_MS = 6000;
-const DSS_LOOKUP_TIMEOUT_MS = 10000;
+const dssRegistrations = new WeakMap<Dss, Promise<void>>();
+const pendingDssLookups = new WeakMap<Dss, Map<string, Set<PendingDssLookup>>>();
 
-function registerDss(dss: NonNullable<WebexSDK['internal']['dss']>): Promise<void> {
+/** Avoid reusing an obsolete or timed-out shared batcher promise for the same queue ID. */
+function lookupQueueName(dss: Dss, id: string, lifecycle: object) {
+  let lookups = pendingDssLookups.get(dss);
+  if (!lookups) {
+    lookups = new Map();
+    pendingDssLookups.set(dss, lookups);
+  }
+  let pending = lookups.get(id);
+  if (!pending) {
+    pending = new Set();
+    lookups.set(id, pending);
+  }
+  const shouldBatch = [...pending].every(
+    (lookup) => lookup.lifecycle === lifecycle && !lookup.expired
+  );
+  const lookup = {lifecycle, expired: false};
+  pending.add(lookup);
+  const pendingForId = pending;
+  const lookupMap = lookups;
+  const promise = Promise.resolve()
+    .then(() => dss.lookup({id, shouldBatch}))
+    .finally(() => {
+      pendingForId.delete(lookup);
+      if (pendingForId.size === 0) lookupMap.delete(id);
+    });
+
+  return {
+    promise,
+    expire: () => {
+      lookup.expired = true;
+    },
+  };
+}
+
+function registerDss(dss: Dss): Promise<void> {
   if (dss.registered) return Promise.resolve();
   const pending = dssRegistrations.get(dss);
   if (pending) return pending;
@@ -69,9 +106,7 @@ function registerDss(dss: NonNullable<WebexSDK['internal']['dss']>): Promise<voi
   return registration;
 }
 
-async function waitForDssRegistration(
-  dss: NonNullable<WebexSDK['internal']['dss']>
-): Promise<boolean> {
+async function waitForDssRegistration(dss: Dss): Promise<boolean> {
   if (dss.registered) return true;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<boolean>((resolve) => {
@@ -123,6 +158,8 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
   private disposed = false;
 
   private lifecycleEpoch = 0;
+
+  private lookupLifecycle = {};
 
   constructor(webex: WebexSDK, logger: LoggerInterface, options: CallQueueClientOptions) {
     super();
@@ -461,6 +498,7 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
     if (this.mercuryListeners.length && backend !== CALLING_BACKEND.WXC) return false;
 
     this.lifecycleEpoch += 1;
+    this.lookupLifecycle = {};
     this.currentByLine.clear();
     this.queueNames.clear();
     this.eventGeneration.clear();
@@ -668,18 +706,23 @@ export class CallQueueClient extends Eventing<CallQueueEventTypes> implements IC
       if (epoch !== this.lifecycleEpoch) return status;
       let timedOut = false;
       let timeout: ReturnType<typeof setTimeout> | undefined;
+      const lookups = missingIds.map((id) => ({
+        id,
+        ...lookupQueueName(dss, id, this.lookupLifecycle),
+      }));
       const timedOutLookup = new Promise<void>((resolve) => {
         timeout = setTimeout(() => {
           timedOut = true;
+          lookups.forEach((lookup) => lookup.expire());
           resolve();
         }, DSS_LOOKUP_TIMEOUT_MS);
       });
       try {
         await Promise.race([
           Promise.all(
-            missingIds.map(async (id) => {
+            lookups.map(async ({id, promise}) => {
               try {
-                const identity = await dss.lookup({id, shouldBatch: true});
+                const identity = await promise;
                 if (!timedOut && epoch === this.lifecycleEpoch && identity?.displayName?.trim()) {
                   this.queueNames.set(id, identity.displayName);
                 }

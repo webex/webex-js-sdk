@@ -1,6 +1,10 @@
 import {LOGGER} from '../Logger/types';
 import {COMMON_EVENT_KEYS} from '../Events/types';
+import {WebexSDK} from '../SDKConnector/types';
 import {ACD_STATE} from './constants';
+
+export type Dss = NonNullable<WebexSDK['internal']['dss']>;
+export type PendingDssLookup = {lifecycle: object; expired: boolean};
 
 export interface LoggerInterface {
   level: LOGGER;
