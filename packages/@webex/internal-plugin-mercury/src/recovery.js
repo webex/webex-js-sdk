@@ -94,7 +94,14 @@ export function retryAfterDelay(error) {
 }
 
 export function isTerminalCloseCode(code) {
-  return code === 4400 || code === 4403 || code === 1007;
+  return (
+    // Bad request. Correct the WebSocket request or authorization payload before retrying.
+    code === 4400 ||
+    // Forbidden. Restore access or correct the registration owner before retrying.
+    code === 4403 ||
+    // Invalid WebSocket data. This loop cannot correct the rejected payload.
+    code === 1007
+  );
 }
 
 export function isTerminalRecoveryError(error) {
