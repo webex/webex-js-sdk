@@ -7,6 +7,7 @@ import METRICS from '../metrics';
 import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
+import {DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS} from '../services/constants';
 import {matchesCatalogUrl} from '../services/service-catalog';
 import {
   assertPostauthCatalogAttemptActive,
@@ -827,7 +828,7 @@ const Services = WebexPlugin.extend({
    */
   waitForService({
     name,
-    timeout = 5,
+    timeout = DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS,
     url,
   }: {
     name: string;

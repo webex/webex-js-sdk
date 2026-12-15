@@ -3,11 +3,11 @@
  */
 
 import {OAuthError} from '../credentials/grant-errors';
+import {DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS} from './constants';
 import {createUnknownServiceError} from './errors';
 
 const catalogStates = new WeakMap();
 const catalogRequests = new WeakMap();
-const LOOKUP_TIMEOUT_SECONDS = 5;
 const INACTIVE_CATALOG_REQUEST =
   'credentials: catalog request no longer belongs to the current session';
 
@@ -363,7 +363,7 @@ async function preparePostauthCatalog(collectCatalog) {
     await Promise.race([
       collectCatalog(),
       new Promise((resolve) => {
-        timeout = setTimeout(resolve, LOOKUP_TIMEOUT_SECONDS * 1000);
+        timeout = setTimeout(resolve, DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS * 1000);
       }),
     ]);
   } catch {
@@ -465,7 +465,7 @@ export async function waitForPostauthService(services, name) {
         await preparePostauthCatalog(() =>
           state.restartCanceledCollection
             ? services.updateServices()
-            : services.waitForCatalog('postauth', LOOKUP_TIMEOUT_SECONDS)
+            : services.waitForCatalog('postauth', DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS)
         );
         assertPostauthCatalogAttemptActive(waiter.attempt);
 

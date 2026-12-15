@@ -8,6 +8,7 @@ import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
+import {DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS} from './constants';
 import {
   assertPostauthCatalogAttemptActive,
   getPostauthCatalogAuthError,
@@ -827,7 +828,7 @@ const Services = WebexPlugin.extend({
    * @param {WaitForServicePTO} - The parameter transfer object.
    * @returns {Promise<string>} - Resolves to the priority host of a service.
    */
-  waitForService({name, timeout = 5, url}) {
+  waitForService({name, timeout = DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS, url}) {
     const {services} = this.webex.config;
 
     // Save memory by grabbing the catalog after there isn't a priortyURL
