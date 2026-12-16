@@ -39,6 +39,14 @@ export const getTaskDataFromEvent = (event?: TaskEventPayload): TaskData | undef
 export const getSelfAgentId = (context: TaskContext, _taskData?: TaskData): string | undefined =>
   context.uiControlConfig?.agentId;
 
+const isConfirmedParticipant = (taskData: TaskData | undefined, agentId: string): boolean => {
+  const participant = taskData?.interaction?.participants?.[agentId];
+
+  return (
+    participant !== undefined && participant.hasJoined === true && participant.hasLeft !== true
+  );
+};
+
 export const isSelfConsultingAgent = (context: TaskContext, taskData?: TaskData): boolean => {
   const selfAgentId = getSelfAgentId(context, taskData);
   if (!selfAgentId) return false;
@@ -74,7 +82,7 @@ export const shouldWrapUpForThisAgent = (context: TaskContext, taskData: TaskDat
 
   const pending = taskData?.agentsPendingWrapUp;
   if (Array.isArray(pending) && pending.length > 0) {
-    return pending.includes(selfAgentId);
+    return pending.includes(selfAgentId) && isConfirmedParticipant(taskData, selfAgentId);
   }
 
   const participantWrapUp = taskData?.interaction?.participants?.[selfAgentId]?.isWrapUp === true;
@@ -84,7 +92,7 @@ export const shouldWrapUpForThisAgent = (context: TaskContext, taskData: TaskDat
   }
 
   const owner = taskData?.interaction?.owner;
-  if (owner && owner === selfAgentId) {
+  if (owner && owner === selfAgentId && isConfirmedParticipant(taskData, selfAgentId)) {
     return true;
   }
 
@@ -339,7 +347,7 @@ export const guards = {
 
       const pending = taskData?.agentsPendingWrapUp;
       if (Array.isArray(pending) && pending.length > 0) {
-        return pending.includes(selfAgentId);
+        return pending.includes(selfAgentId) && isConfirmedParticipant(taskData, selfAgentId);
       }
 
       const participantWrapUp =

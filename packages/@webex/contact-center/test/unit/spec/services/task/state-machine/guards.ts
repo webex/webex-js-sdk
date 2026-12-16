@@ -44,7 +44,9 @@ describe('State Machine Guards', () => {
       interaction: {
         mainInteractionId: INTERACTION_ID,
         interactionId: INTERACTION_ID,
-        participants: {},
+        participants: {
+          'agent-123': createParticipant('agent-123', 'Agent'),
+        },
         media: {
           [INTERACTION_ID]: {
             mediaResourceId: INTERACTION_ID,
@@ -929,12 +931,64 @@ describe('State Machine Guards', () => {
         interaction: {
           ...createTaskData().interaction,
           owner: 'auth-agent',
+          participants: {
+            'auth-agent': createParticipant('auth-agent', 'Agent'),
+          },
         },
       });
 
       const result = shouldWrapUpForThisAgent(ctx, taskData);
 
       expect(result).toBe(true);
+    });
+
+    it('shouldWrapUpForThisAgent denies agentsPendingWrapUp grant when agent is not a confirmed task participant (WF-27)', () => {
+      const ctx = createContext({uiControlConfig: {agentId: 'agent-123'}});
+      const taskData = createTaskData({
+        agentsPendingWrapUp: ['agent-123'],
+        interaction: {
+          ...createTaskData().interaction,
+          participants: {},
+        },
+      } as Partial<TaskData>);
+
+      const result = shouldWrapUpForThisAgent(ctx, taskData);
+
+      expect(result).toBe(false);
+    });
+
+    it('shouldWrapUpForThisAgent denies interaction.owner grant when agent is not a confirmed task participant (WF-26)', () => {
+      const ctx = createContext({uiControlConfig: {agentId: 'agent-123'}});
+      const taskData = createTaskData({
+        interaction: {
+          ...createTaskData().interaction,
+          owner: 'agent-123',
+          participants: {},
+        },
+      });
+
+      const result = shouldWrapUpForThisAgent(ctx, taskData);
+
+      expect(result).toBe(false);
+    });
+
+    it('shouldWrapUp CONFERENCE_END denies agentsPendingWrapUp grant when agent is not a confirmed task participant (WF-27)', () => {
+      const ctx = createContext({uiControlConfig: {agentId: 'agent-123'}});
+      const taskData = createTaskData({
+        agentsPendingWrapUp: ['agent-123'],
+        interaction: {
+          ...createTaskData().interaction,
+          participants: {},
+        },
+      } as Partial<TaskData>);
+      const event = {
+        type: TaskEvent.CONFERENCE_END,
+        taskData,
+      } as unknown as TaskEventPayload;
+
+      const result = guards.shouldWrapUp(createParams(ctx, event));
+
+      expect(result).toBe(false);
     });
   });
 });

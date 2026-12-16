@@ -662,6 +662,7 @@ export class ApiAIAssistant {
       throw detailedError;
     }
 
+    // wellnessContextProvider returns agentConfig.agentId — the authenticated agent identity.
     const authAgentId = this.wellnessContextProvider?.()?.agentId;
     if (!agentId || agentId !== authAgentId) {
       const {error: detailedError} = getErrorDetails(
