@@ -249,6 +249,16 @@ becomes `true`. A non-redirecting logout does not cancel an initialization
 exchange already in flight. If that exchange later settles, it can still update
 credentials and this retained outcome.
 
+#### Startup exchange diagnostics
+
+Set `config.credentials.authorizationCodeGrantDiagnostics` to enable diagnostic
+events for the automatic startup exchange after OAuth state validation. Supply
+`correlationId` and `loginInfo.loginType`. You can also supply `loginInfo.method`,
+`loginInfo.signInSignUpType`, `oauthProvider`, `telemetryOptOut`, and `markAsTestEvent`.
+Supply `preLoginId` for delivery without an access token. The SDK records the
+request and response times at the exchange boundaries and sends the events when
+the metrics plugin is ready.
+
 ## Security Considerations
 
 | Control             | Purpose                                                            |
