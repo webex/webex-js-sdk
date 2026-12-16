@@ -485,6 +485,19 @@ var IMI = IMI || {
   _isSecureEndpoint: function (url) {
     return typeof url === "string" && /^https:\/\//i.test(url.trim());
   },
+  // Fills in policy fields the server omitted. A flag the server sent explicitly is
+  // never overwritten, so a `securedconnection: "0"` survives to be rejected below
+  // even when the response omits `realtimemessaging`.
+  _applyPolicyDefaults: function (features) {
+    var resolved = Object.assign({}, features || {});
+    if (resolved.realtimemessaging === undefined) {
+      resolved.realtimemessaging = "1";
+      if (resolved.securedconnection === undefined) {
+        resolved.securedconnection = "1";
+      }
+    }
+    return resolved;
+  },
   // Broker port and policy for a verifyPolicy/register response. `securedconnection: "0"`
   // is a rejected policy, not an instruction to fall back to the plaintext broker, so the
   // returned port is always the WSS one.
@@ -3209,16 +3222,7 @@ var timeStampInterval = 30000; //in milliseconds
           "Server policy requested an insecure connection (securedconnection: \"0\"). This SDK connects over wss:// only; ask your Webex Connect administrator to enable secured connections for this app.");
         console.error("IMIconnect:", error.description);
         if (_messagingInstance) {
-          try {
-            _messagingInstance.disconnect();
-          } catch (ex) {
-            IMI.log(ex);
-          }
-          _messagingInstance.connectionStatus = IMI.ICConnectionStatus.Error;
-          if (_messagingInstance.messagecallback
-            && IMI.isFunction(_messagingInstance.messagecallback.onConnectionStatusChanged)) {
-            _messagingInstance.messagecallback.onConnectionStatusChanged(IMI.ICConnectionStatus.Error);
-          }
+          _messagingInstance._abortInsecureSession();
         }
         return error;
       },
@@ -3243,10 +3247,7 @@ var timeStampInterval = 30000; //in milliseconds
           var appType = updatedData.appType || "";
           _imiconnect.appType = appType;
           //checking rt
-          if (features.realtimemessaging === undefined) {
-            features.realtimemessaging = "1";
-            features.securedconnection = "1";
-          }
+          features = IMI._applyPolicyDefaults(features);
           if (features.realtimemessaging === "1") {
             _imiconnect.isRTEnabled = true;
           } else {
@@ -3694,6 +3695,12 @@ var timeStampInterval = 30000; //in milliseconds
           var self = this;
           switch (ev.detail.type) {
             case IMI.EventType.ConnectionEstablished:
+              // The policy can be rejected while the worker is still opening this
+              // socket, so a success arriving afterwards must not reinstate it.
+              if (IMI.IMIconnect.isInsecurePolicy) {
+                self._abortInsecureSession();
+                break;
+              }
               reconnectTimeout = reconnectTimeoutConfig.default;
               self.connectionStatus = IMI.ICConnectionStatus.Connected;
               self.messagecallback.onConnectionStatusChanged(
@@ -3920,6 +3927,26 @@ var timeStampInterval = 30000; //in milliseconds
             }
           } catch (err) {
             IMI.log(err);
+          }
+        },
+        // Tears the session down from any state. disconnect() only acts once the status
+        // is Connected, which leaves a connection the worker is still opening running;
+        // a rejected policy must cancel that too, or its success event revives the session.
+        _abortInsecureSession: function () {
+          var self = this;
+          self._stopSwPing();
+          self.isDisconnected = true;
+          _isConnected = false;
+          try {
+            _imiconnect.backgroundService.postMessage(IMI.EventType.RequestDisconnection);
+            _db.remove("isConnectionOpened");
+          } catch (err) {
+            IMI.log(err);
+          }
+          self.connectionStatus = IMI.ICConnectionStatus.Error;
+          if (self.messagecallback
+            && IMI.isFunction(self.messagecallback.onConnectionStatusChanged)) {
+            self.messagecallback.onConnectionStatusChanged(IMI.ICConnectionStatus.Error);
           }
         },
         disconnect: function () {
