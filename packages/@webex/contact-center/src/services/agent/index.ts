@@ -16,8 +16,9 @@ export default function routingAgent(routing: AqmReqs) {
   return {
     /**
      * Reloads the agent session.
-     * @param p.useV2 - When true, uses the V2 endpoint and accepts both V1 and V2 relogin
-     *   success notifications; otherwise uses the V1 endpoint.
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses the V1 endpoint.
+     *   Either URL accepts both relogin success notifications. The notification that
+     *   arrives pins the session version.
      * @public
      */
     reload: routing.req((p: {useV2?: boolean}) => ({
@@ -27,16 +28,15 @@ export default function routingAgent(routing: AqmReqs) {
       err,
       notifSuccess: {
         bind: {
-          type: p.useV2
-            ? [CC_EVENTS.AGENT_RELOGIN_SUCCESS, AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS]
-            : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          type: [
+            CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+          ],
           data: {
-            type: p.useV2
-              ? [
-                  CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-                  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
-                ]
-              : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            type: [
+              CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+              AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+            ],
           },
         },
         msg: {} as Agent.ReloginSuccess | Agent.ChannelReloginSuccess,
