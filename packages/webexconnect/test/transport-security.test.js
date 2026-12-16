@@ -10,6 +10,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const sinon = require('sinon');
+const {assert} = require('@webex/test-helper-chai');
 
 const IMI_SOURCE = fs.readFileSync(path.resolve(__dirname, '../src/IMIClient.js'), 'utf8');
 const PAHO_SOURCE = fs.readFileSync(path.resolve(__dirname, '../src/mqttws31.js'), 'utf8');
@@ -37,7 +39,7 @@ function loadIMI(page) {
       getElementsByTagName: () => [{appendChild() {}}],
     },
     self: {},
-    console: {log() {}, debug() {}, error: jest.fn(), warn() {}, info() {}},
+    console: {log() {}, debug() {}, error: sinon.stub(), warn() {}, info() {}},
     location: {
       href: env.href || 'https://app.example.com/',
       protocol: env.protocol || 'https:',
@@ -88,7 +90,23 @@ function loadPaho() {
   return {Paho: context.Paho, openedUrls};
 }
 
+// Runs fn and returns whatever it threw, so the thrown SDK error object can be
+// inspected directly (these are plain objects, not Error instances).
+function captureThrow(fn) {
+  try {
+    fn();
+  } catch (e) {
+    return e;
+  }
+
+  return undefined;
+}
+
 describe('@webex/webexconnect transport security', () => {
+  afterEach(() => {
+    sinon.restore();
+  });
+
   describe('load-time transport defaults', () => {
     test.each([
       ['https page', {protocol: 'https:'}],
@@ -96,13 +114,13 @@ describe('@webex/webexconnect transport security', () => {
     ])('%s defaults to the secure broker port', (name, page) => {
       const context = loadIMI(page);
 
-      expect(context.port).toBe(SECURE_BROKER_PORT);
+      assert.strictEqual(context.port, SECURE_BROKER_PORT);
     });
 
     test('no isSSL flag is left for anything to branch on', () => {
       const context = loadIMI();
 
-      expect(context.isSSL).toBeUndefined();
+      assert.isUndefined(context.isSSL);
     });
   });
 
@@ -113,7 +131,7 @@ describe('@webex/webexconnect transport security', () => {
       ['http://localhost (a secure context)', {protocol: 'http:', isSecureContext: true}, true],
       ['https page reported as insecure', {protocol: 'https:', isSecureContext: false}, false],
     ])('%s -> %s', (name, page, expected) => {
-      expect(loadIMI(page).IMI._isSecureHostContext()).toBe(expected);
+      assert.strictEqual(loadIMI(page).IMI._isSecureHostContext(), expected);
     });
   });
 
@@ -126,7 +144,7 @@ describe('@webex/webexconnect transport security', () => {
       ['rtm.example.com', false],
       [undefined, false],
     ])('%s -> %s', (url, expected) => {
-      expect(loadIMI().IMI._isSecureEndpoint(url)).toBe(expected);
+      assert.strictEqual(loadIMI().IMI._isSecureEndpoint(url), expected);
     });
   });
 
@@ -171,7 +189,7 @@ describe('@webex/webexconnect transport security', () => {
         {secure: true, port: SECURE_BROKER_PORT},
       ],
     ])('%s', (name, features, broker, expected) => {
-      expect(loadIMI().IMI._resolveBrokerPolicy(features, broker)).toEqual(expected);
+      assert.deepEqual(loadIMI().IMI._resolveBrokerPolicy(features, broker), expected);
     });
 
     // Defaults are applied before the policy is resolved, so they must not overwrite a
@@ -200,7 +218,7 @@ describe('@webex/webexconnect transport security', () => {
         {realtimemessaging: '1', securedconnection: '0'},
       ],
     ])('%s', (name, features, expected) => {
-      expect(loadIMI().IMI._applyPolicyDefaults(features)).toEqual(expected);
+      assert.deepEqual(loadIMI().IMI._applyPolicyDefaults(features), expected);
     });
 
     test('defaulting does not mutate the response', () => {
@@ -209,7 +227,7 @@ describe('@webex/webexconnect transport security', () => {
 
       context.IMI._applyPolicyDefaults(features);
 
-      expect(features).toEqual({securedconnection: '0'});
+      assert.deepEqual(features, {securedconnection: '0'});
     });
 
     test('an insecure policy omitting realtimemessaging is still rejected', () => {
@@ -217,7 +235,7 @@ describe('@webex/webexconnect transport security', () => {
 
       const features = IMI._applyPolicyDefaults({securedconnection: '0'});
 
-      expect(IMI._resolveBrokerPolicy(features, {ws: '1884'})).toEqual({
+      assert.deepEqual(IMI._resolveBrokerPolicy(features, {ws: '1884'}), {
         secure: false,
         port: SECURE_BROKER_PORT,
       });
@@ -229,28 +247,28 @@ describe('@webex/webexconnect transport security', () => {
 
       const error = imiconnect._rejectInsecurePolicy();
 
-      expect(imiconnect.isInsecurePolicy).toBe(true);
-      expect(error.code).toBe(context.IMI.ICErrorCodes.InsecureConnection.code);
-      expect(context.console.error).toHaveBeenCalled();
+      assert.isTrue(imiconnect.isInsecurePolicy);
+      assert.strictEqual(error.code, context.IMI.ICErrorCodes.InsecureConnection.code);
+      assert.calledOnceWithExactly(context.console.error, 'IMIconnect:', error.description);
     });
   });
 
   describe('session teardown on policy rejection', () => {
     function messagingInstance(context) {
       const messaging = context.IMI.ICMessaging.getInstance();
-      messaging.messagecallback = {onConnectionStatusChanged: jest.fn(), onMessageReceived() {}};
+      messaging.messagecallback = {
+        onConnectionStatusChanged: sinon.stub(),
+        onMessageReceived: sinon.stub(),
+      };
       messaging.connectionStatus = context.IMI.ICConnectionStatus.Connecting;
+
       return messaging;
     }
 
     // The connected path writes to storage that only exists after a full startup();
     // every status transition under test happens before that write.
-    function broadcast(context, messaging, type) {
-      try {
-        messaging._onBroadcastReceived({detail: {type}});
-      } catch (e) {
-        // storage is unavailable in the sandbox
-      }
+    function broadcast(messaging, type) {
+      captureThrow(() => messaging._onBroadcastReceived({detail: {type}}));
     }
 
     test('a connection still being opened is torn down, not left running', () => {
@@ -259,9 +277,10 @@ describe('@webex/webexconnect transport security', () => {
 
       messaging._abortInsecureSession();
 
-      expect(messaging.connectionStatus).toBe(context.IMI.ICConnectionStatus.Error);
-      expect(messaging.isDisconnected).toBe(true);
-      expect(messaging.messagecallback.onConnectionStatusChanged).toHaveBeenCalledWith(
+      assert.strictEqual(messaging.connectionStatus, context.IMI.ICConnectionStatus.Error);
+      assert.isTrue(messaging.isDisconnected);
+      assert.calledOnceWithExactly(
+        messaging.messagecallback.onConnectionStatusChanged,
         context.IMI.ICConnectionStatus.Error
       );
     });
@@ -271,10 +290,10 @@ describe('@webex/webexconnect transport security', () => {
       const messaging = messagingInstance(context);
       context.IMI.IMIconnect.isInsecurePolicy = true;
 
-      broadcast(context, messaging, context.IMI.EventType.ConnectionEstablished);
+      broadcast(messaging, context.IMI.EventType.ConnectionEstablished);
 
-      expect(messaging.connectionStatus).toBe(context.IMI.ICConnectionStatus.Error);
-      expect(messaging.isDisconnected).toBe(true);
+      assert.strictEqual(messaging.connectionStatus, context.IMI.ICConnectionStatus.Error);
+      assert.isTrue(messaging.isDisconnected);
     });
 
     test('ConnectionEstablished still connects under a secure policy', () => {
@@ -282,9 +301,9 @@ describe('@webex/webexconnect transport security', () => {
       const messaging = messagingInstance(context);
       context.IMI.IMIconnect.isInsecurePolicy = false;
 
-      broadcast(context, messaging, context.IMI.EventType.ConnectionEstablished);
+      broadcast(messaging, context.IMI.EventType.ConnectionEstablished);
 
-      expect(messaging.connectionStatus).toBe(context.IMI.ICConnectionStatus.Connected);
+      assert.strictEqual(messaging.connectionStatus, context.IMI.ICConnectionStatus.Connected);
     });
   });
 
@@ -292,7 +311,7 @@ describe('@webex/webexconnect transport security', () => {
     test('allows a secure page under a secure policy', () => {
       const imiconnect = loadIMI({protocol: 'https:'}).IMI.IMIconnect;
 
-      expect(() => imiconnect._assertSecureTransport()).not.toThrow();
+      assert.isUndefined(captureThrow(() => imiconnect._assertSecureTransport()));
     });
 
     test.each([
@@ -303,16 +322,11 @@ describe('@webex/webexconnect transport security', () => {
       const imiconnect = context.IMI.IMIconnect;
       imiconnect.isInsecurePolicy = insecurePolicy;
 
-      let thrown;
-      try {
-        imiconnect._assertSecureTransport();
-      } catch (e) {
-        thrown = e;
-      }
+      const thrown = captureThrow(() => imiconnect._assertSecureTransport());
 
-      expect(thrown).toBeDefined();
-      expect(thrown.code).toBe(context.IMI.ICErrorCodes.InsecureConnection.code);
-      expect(thrown.description).toEqual(expect.any(String));
+      assert.isDefined(thrown);
+      assert.strictEqual(thrown.code, context.IMI.ICErrorCodes.InsecureConnection.code);
+      assert.isString(thrown.description);
     });
   });
 
@@ -328,15 +342,17 @@ describe('@webex/webexconnect transport security', () => {
     test('accepts an all-https configuration', () => {
       const imiconnect = loadIMI().IMI.IMIconnect;
 
-      expect(() => imiconnect._assertSecureEndpoints(secureConfig())).not.toThrow();
+      assert.isUndefined(captureThrow(() => imiconnect._assertSecureEndpoints(secureConfig())));
     });
 
     test('accepts a configuration that omits the optional endpoints', () => {
       const imiconnect = loadIMI().IMI.IMIconnect;
 
-      expect(() =>
-        imiconnect._assertSecureEndpoints({apis: {authdomain: 'https://rtm.example.com/rtmsAPI'}})
-      ).not.toThrow();
+      assert.isUndefined(
+        captureThrow(() =>
+          imiconnect._assertSecureEndpoints({apis: {authdomain: 'https://rtm.example.com/rtmsAPI'}})
+        )
+      );
     });
 
     test.each([
@@ -349,15 +365,10 @@ describe('@webex/webexconnect transport security', () => {
       const config = secureConfig();
       makeInsecure(config);
 
-      let thrown;
-      try {
-        context.IMI.IMIconnect._assertSecureEndpoints(config);
-      } catch (e) {
-        thrown = e;
-      }
+      const thrown = captureThrow(() => context.IMI.IMIconnect._assertSecureEndpoints(config));
 
-      expect(thrown).toBeDefined();
-      expect(thrown.code).toBe(context.IMI.ICErrorCodes.InsecureConnection.code);
+      assert.isDefined(thrown);
+      assert.strictEqual(thrown.code, context.IMI.ICErrorCodes.InsecureConnection.code);
     });
   });
 
@@ -367,7 +378,7 @@ describe('@webex/webexconnect transport security', () => {
 
       const client = new Paho.MQTT.Client('broker.example.com', SECURE_BROKER_PORT, 'client-id');
 
-      expect(client._getURI()).toBe('wss://broker.example.com:8884/mqtt');
+      assert.strictEqual(client._getURI(), 'wss://broker.example.com:8884/mqtt');
     });
 
     test('accepts a wss URI', () => {
@@ -375,20 +386,20 @@ describe('@webex/webexconnect transport security', () => {
 
       const client = new Paho.MQTT.Client('wss://broker.example.com:8884/mqtt', 'client-id');
 
-      expect(client._getURI()).toBe('wss://broker.example.com:8884/mqtt');
+      assert.strictEqual(client._getURI(), 'wss://broker.example.com:8884/mqtt');
     });
 
     test('rejects a ws URI', () => {
       const {Paho} = loadPaho();
 
-      expect(() => new Paho.MQTT.Client('ws://broker.example.com:1884/mqtt', 'client-id')).toThrow();
+      assert.throws(() => new Paho.MQTT.Client('ws://broker.example.com:1884/mqtt', 'client-id'));
     });
 
     test('rejects ws hosts passed to connect', () => {
       const {Paho} = loadPaho();
       const client = new Paho.MQTT.Client('broker.example.com', SECURE_BROKER_PORT, 'client-id');
 
-      expect(() => client.connect({hosts: ['ws://broker.example.com:1884/mqtt']})).toThrow();
+      assert.throws(() => client.connect({hosts: ['ws://broker.example.com:1884/mqtt']}));
     });
 
     test('opens the socket over wss', () => {
@@ -397,7 +408,7 @@ describe('@webex/webexconnect transport security', () => {
 
       client.connect({onFailure() {}});
 
-      expect(openedUrls).toEqual(['wss://broker.example.com:8884/mqtt']);
+      assert.deepEqual(openedUrls, ['wss://broker.example.com:8884/mqtt']);
     });
   });
 
@@ -409,10 +420,10 @@ describe('@webex/webexconnect transport security', () => {
       ['src/mqttws31.js', PAHO_SOURCE],
       ['sw/sw.js', SW_SOURCE],
     ])('%s', (name, source) => {
-      expect(source).not.toMatch(/["'`]ws:\/\//);
-      expect(source).not.toMatch(/\b1884\b/);
-      expect(source).not.toMatch(/\bisSSL\b/);
-      expect(source).not.toMatch(/\buseSSL\b/);
+      assert.notMatch(source, /["'`]ws:\/\//);
+      assert.notMatch(source, /\b1884\b/);
+      assert.notMatch(source, /\bisSSL\b/);
+      assert.notMatch(source, /\buseSSL\b/);
     });
   });
 });

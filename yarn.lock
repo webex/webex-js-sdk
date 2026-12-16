@@ -9836,10 +9836,12 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@webex/webexconnect@workspace:packages/webexconnect"
   dependencies:
+    "@webex/test-helper-chai": "workspace:*"
     eslint: ^8.24.0
     jest: 29.3.1
     jest-environment-jsdom: 29.3.1
     rimraf: 3.0.2
+    sinon: ^9.2.4
     terser-webpack-plugin: ^5.3.14
     webpack: ^5.103.0
     webpack-cli: ^5.1.4
