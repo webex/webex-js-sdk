@@ -61,6 +61,11 @@ function deferredValue<T>() {
   return {promise, resolve};
 }
 
+const flushPromises = () =>
+  new Promise<void>((resolve) => {
+    jest.requireActual('timers').setImmediate(resolve);
+  });
+
 function addDss(testWebex: ReturnType<typeof getTestUtilsWebex>) {
   const dss = {
     registered: true,
@@ -976,7 +981,7 @@ describe('CallQueue client', () => {
   });
 
   it('returns available queue names if a batched DSS lookup never settles', async () => {
-    const clock = sinon.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const otherWebex = getTestUtilsWebex();
       const dss = addDss(otherWebex);
@@ -993,9 +998,9 @@ describe('CallQueue client', () => {
       }));
 
       const pending = other.getCallQueueSettings();
-      await clock.tickAsync(0);
+      await flushPromises();
       expect(dss.lookup).toHaveBeenCalledTimes(2);
-      await clock.tickAsync(10000);
+      jest.advanceTimersByTime(10000);
       const first = await pending;
       expect(first.statusCode).toBe(200);
       expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
@@ -1007,17 +1012,17 @@ describe('CallQueue client', () => {
       ]);
       expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: false});
       missing.resolve({displayName: 'Late'});
-      await clock.tickAsync(0);
+      await flushPromises();
       expect((await other.getCallQueueSettings()).data.callQueue?.queues[1].name).toBe('Fresh');
-      expect(clock.countTimers()).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
       other.dispose();
     } finally {
-      clock.restore();
+      jest.useRealTimers();
     }
   });
 
   it('evicts timed-out retries and batches again after the original lookup settles', async () => {
-    const clock = sinon.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const otherWebex = getTestUtilsWebex();
       const dss = addDss(otherWebex);
@@ -1040,8 +1045,8 @@ describe('CallQueue client', () => {
       /* eslint-disable no-await-in-loop */
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const pending = other.getCallQueueSettings();
-        await clock.tickAsync(0);
-        await clock.tickAsync(10000);
+        await flushPromises();
+        jest.advanceTimersByTime(10000);
         expect((await pending).data.callQueue?.queues[0].name).toBeUndefined();
       }
       /* eslint-enable no-await-in-loop */
@@ -1049,14 +1054,14 @@ describe('CallQueue client', () => {
       expect(batchCount).toBe(1);
 
       originalBatch.resolve({displayName: 'Old'});
-      await clock.tickAsync(0);
+      await flushPromises();
       const refreshed = await other.getCallQueueSettings();
       expect(refreshed.data.callQueue?.queues[0].name).toBe('Fresh');
       expect(batchCount).toBe(2);
-      expect(clock.countTimers()).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
       other.dispose();
     } finally {
-      clock.restore();
+      jest.useRealTimers();
     }
   });
 
@@ -1100,7 +1105,7 @@ describe('CallQueue client', () => {
   });
 
   it('returns settings and updates when DSS registration hangs, then resolves names after it completes', async () => {
-    const clock = sinon.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const otherWebex = getTestUtilsWebex();
       const dss = addDss(otherWebex);
@@ -1129,14 +1134,14 @@ describe('CallQueue client', () => {
 
       const pendingGet = other.getCallQueueSettings();
       await started;
-      await clock.tickAsync(6000);
+      jest.advanceTimersByTime(6000);
       const initial = await pendingGet;
       expect(initial.statusCode).toBe(200);
       expect(initial.data.callQueue?.queues[0].name).toBeUndefined();
 
       const pendingUpdate = other.updateCallQueueSettings({agentACDState: ACD_STATE.UNAVAILABLE});
-      await clock.tickAsync(0);
-      await clock.tickAsync(6000);
+      await flushPromises();
+      jest.advanceTimersByTime(6000);
       const updated = await pendingUpdate;
       expect(updated.statusCode).toBe(200);
       expect(updated.data.callQueue?.acdState).toBe(ACD_STATE.UNAVAILABLE);
@@ -1150,7 +1155,7 @@ describe('CallQueue client', () => {
       expect(dss.register).toHaveBeenCalledTimes(1);
       other.dispose();
     } finally {
-      clock.restore();
+      jest.useRealTimers();
     }
   });
 
