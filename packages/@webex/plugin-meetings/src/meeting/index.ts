@@ -108,7 +108,7 @@ import WhiteboardController, {
 } from './whiteboard';
 import {resolveHostedWhiteboardEditorUrl} from './whiteboard-frame';
 import createHostWhiteboardSession from './whiteboard-host-networking';
-import {createWhiteboardTestSharing} from './whiteboard-test-sharing';
+import createWhiteboardSharing from './whiteboard-sharing';
 import PasswordError from '../common/errors/password-error';
 import CaptchaError from '../common/errors/captcha-error';
 import {
@@ -1931,15 +1931,27 @@ export default class Meeting extends StatelessWebexPlugin {
         location?.pathname === '/samples/browser-plugin-meetings/' &&
         location?.origin === 'https://localhost:8000';
 
-      if (localPilot) {
-        dependencies.sharing = createWhiteboardTestSharing(this, dependencies.getSnapshot);
+      const secureHostedPage = browser?.isSecureContext && location?.protocol === 'https:';
+      const getEditorUrl = () =>
+        localPilot
+          ? new URL('https://whiteboard-int.webex.com/webview.html?iframe=true')
+          : resolveHostedWhiteboardEditorUrl(
+              this.getWebexObject().internal.services.get('webex-devices-client')
+            );
+
+      if (localPilot || (secureHostedPage && location.hostname.endsWith('.webex.com'))) {
+        dependencies.sharing = createWhiteboardSharing(
+          this,
+          dependencies.getSnapshot,
+          localPilot
+            ? {localPilot: true}
+            : {localPilot: false, isEditorAvailable: () => !!getEditorUrl()}
+        );
       }
-      if (localPilot || (browser?.isSecureContext && location?.protocol === 'https:')) {
+      if (localPilot || secureHostedPage) {
         dependencies.getEditor = async (boardUrl) => {
           const webex = this.getWebexObject();
-          const editorUrl = localPilot
-            ? new URL('https://whiteboard-int.webex.com/webview.html?iframe=true')
-            : resolveHostedWhiteboardEditorUrl(webex.internal.services.get('webex-devices-client'));
+          const editorUrl = getEditorUrl();
 
           if (!editorUrl) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
 
@@ -1988,7 +2000,7 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Fetch missing sharing permission once the development pilot has a joined Locus ID.
+   * Fetch missing sharing permission once a supported meeting has a joined Locus ID.
    * Calls to getState() stay synchronous and never initiate a request.
    * @returns {void}
    */
@@ -3637,6 +3649,10 @@ export default class Meeting extends StatelessWebexPlugin {
       const {content: contentShare, whiteboard: whiteboardShare} = payload.current;
       const previousContentShare = payload.previous?.content;
       const previousWhiteboardShare = payload.previous?.whiteboard;
+      const localShareStreams = {
+        audio: this.mediaProperties.shareAudioStream,
+        video: this.mediaProperties.shareVideoStream,
+      };
 
       this.triggerAnnotationInfoEvent(contentShare, previousContentShare);
 
@@ -3717,6 +3733,16 @@ export default class Meeting extends StatelessWebexPlugin {
 
         // update our state before we send out any notifications
         this.shareStatus = newShareStatus;
+
+        if (
+          oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE &&
+          newShareStatus === SHARE_STATUS.WHITEBOARD_SHARE_ACTIVE
+        ) {
+          this.unpublishScreenShareForWhiteboard(
+            previousContentShare?.shareInstanceId,
+            localShareStreams
+          );
+        }
 
         // send out "stop" notifications for the old state
         switch (oldShareStatus) {
@@ -5586,6 +5612,53 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
+   * Retires the local publication after Locus has replaced its floor with a whiteboard.
+   * The application continues to own the captured streams.
+   * @param {string} shareInstanceId The screen share that ended in the Locus update.
+   * @param {LocalStreams.screenShare} streams The streams captured before application callbacks.
+   * @returns {Promise<void>}
+   */
+  private unpublishScreenShareForWhiteboard(
+    shareInstanceId: string | undefined,
+    streams: NonNullable<LocalStreams['screenShare']>
+  ) {
+    if (shareInstanceId && shareInstanceId !== this.localShareInstanceId) {
+      // A newer local screen share request already owns the publication.
+      return Promise.resolve();
+    }
+
+    this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+    this.floorGrantPending = false;
+    this.localShareInstanceId = null;
+
+    const updates = [];
+
+    // Detach synchronously before notifying the application, which may start another share.
+    if (streams.audio && streams.audio === this.mediaProperties.shareAudioStream) {
+      updates.push(this.setLocalShareAudioStream(undefined));
+    }
+    if (streams.video && streams.video === this.mediaProperties.shareVideoStream) {
+      updates.push(this.setLocalShareVideoStream(undefined));
+    }
+    if (!this.isMultistream && updates.length) {
+      updates.push(this.updateTranscodedMediaConnection());
+    }
+
+    if (!this.mediaProperties.hasLocalShareStream()) {
+      this.statsAnalyzer?.updateMediaStatus({expected: {sendShare: false}});
+    }
+
+    // The server has already ended this floor. Do not use unpublishStreams(), which releases it.
+    return Promise.all(updates)
+      .then(() => undefined)
+      .catch(() => {
+        LoggerProxy.logger.warn(
+          'Meeting:index#unpublishScreenShareForWhiteboard --> Unable to finish local share cleanup'
+        );
+      });
+  }
+
+  /**
    * Stores the reference to a new screen share stream, sets up the required event listeners
    * on it, cleans up previous stream, etc.
    * It also sends the floor grant/release request.
@@ -5621,7 +5694,9 @@ export default class Meeting extends StatelessWebexPlugin {
       // for multistream WCME automatically un-publishes the old stream when we publish a new one
       await this.unpublishStream(MediaType.VideoSlides, oldStream);
     }
-    await this.publishStream(MediaType.VideoSlides, this.mediaProperties.shareVideoStream);
+    if (this.mediaProperties.shareVideoStream === localDisplayStream) {
+      await this.publishStream(MediaType.VideoSlides, localDisplayStream);
+    }
   }
 
   /**
@@ -5651,7 +5726,9 @@ export default class Meeting extends StatelessWebexPlugin {
       // for multistream WCME automatically un-publishes the old stream when we publish a new one
       await this.unpublishStream(MediaType.AudioSlides, oldStream);
     }
-    await this.publishStream(MediaType.AudioSlides, this.mediaProperties.shareAudioStream);
+    if (this.mediaProperties.shareAudioStream === localSystemAudioStream) {
+      await this.publishStream(MediaType.AudioSlides, localSystemAudioStream);
+    }
   }
 
   /**
@@ -10244,6 +10321,8 @@ export default class Meeting extends StatelessWebexPlugin {
           },
         });
 
+        const shareInstanceId = this.localShareInstanceId;
+
         return this.meetingRequest
           .changeMeetingFloor({
             disposition: FLOOR_ACTION.GRANTED,
@@ -10251,10 +10330,12 @@ export default class Meeting extends StatelessWebexPlugin {
             deviceUrl: this.deviceUrl,
             uri: content.url,
             resourceUrl: this.resourceUrl,
-            shareInstanceId: this.localShareInstanceId,
+            shareInstanceId,
           })
           .then(() => {
-            this.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+            if (this.localShareInstanceId === shareInstanceId) {
+              this.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+            }
 
             Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.MEETING_SHARE_SUCCESS, {
               correlation_id: this.correlationId,
@@ -10286,7 +10367,9 @@ export default class Meeting extends StatelessWebexPlugin {
               },
             });
 
-            this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+            if (this.localShareInstanceId === shareInstanceId) {
+              this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+            }
 
             return Promise.reject(error);
           });

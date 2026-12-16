@@ -32,9 +32,9 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
   };
 
   const startBlockedMessages = {
-    unavailable: 'Start the whiteboard in the Webex app. New Whiteboard is unavailable here.',
+    unavailable: 'Starting a whiteboard requires hosted sharing support.',
     synchronizing: 'Waiting for the meeting to synchronize.',
-    'screen-share-active': 'A screen share is active. Start a whiteboard after the screen share ends.',
+    'screen-share-active': 'This meeting’s whiteboard integration cannot replace the active screen share.',
     'whiteboard-active': 'A whiteboard is already shared. Start a new board after the current share ends.',
     pending: 'Waiting for whiteboard sharing permissions.',
     denied: messages.WHITEBOARD_SHARE_NOT_ALLOWED,
@@ -81,6 +81,7 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
   function openingErrorMessage(error) {
     const stages = {
       'editor-connect': 'The hosted whiteboard editor did not initialize',
+      'editor-context': 'The hosted whiteboard editor did not respond to initialization. Check that it allows this site’s origin',
       'editor-render': 'The hosted whiteboard editor did not finish loading the board',
       'board-access': 'This account could not open the shared board through the Board service',
       'board-registration': 'The Board service could not register this editor for live updates',
@@ -108,7 +109,7 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
     title.disabled = createButton.disabled;
     createNote.textContent = blocked || (canStart && state.hasShare
       ? 'New Whiteboard replaces the current board after Webex confirms the new share.'
-      : 'Screen capture is not required.');
+      : 'Where supported, New Whiteboard can replace an active screen share. Screen capture is not required.');
     stopButton.disabled = !usable || Boolean(busy) || !state.canStopSharing;
     retryButton.hidden = !current?.retryShare;
     retryButton.disabled = !canStart;

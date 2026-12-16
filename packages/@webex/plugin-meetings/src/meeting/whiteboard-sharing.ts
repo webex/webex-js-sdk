@@ -13,19 +13,26 @@ interface CreatedBoard {
   kmsResourceUrl: string;
 }
 
+type WhiteboardSharingOptions =
+  | {localPilot: true}
+  | {localPilot: false; isEditorAvailable(): boolean};
+
 /**
- * The localhost whiteboard test uses the existing floor request. The caller limits this
- * adapter to the opt-in development build. Start and Stop check the current roster and floors
- * immediately before sending. The legacy service does not apply a presentation precondition.
- * @param {Meeting} meeting The selected test meeting.
+ * Uses the existing Board and Locus services. Hosted Start follows the Web Client's screen-share
+ * replacement behavior. Legacy whiteboard release stays confined to the localhost pilot.
+ * @param {Meeting} meeting The selected meeting.
  * @param {Function} getSnapshot Read the latest presentation and presenting device.
- * @returns {WhiteboardSharingAdapter} Operations scoped to this test meeting.
+ * @param {WhiteboardSharingOptions} options Current deployment capabilities.
+ * @returns {WhiteboardSharingAdapter} Operations scoped to this meeting.
  * @internal
  */
-export function createWhiteboardTestSharing(
+export default function createWhiteboardSharing(
   meeting: Meeting,
-  getSnapshot: () => WhiteboardSnapshot
+  getSnapshot: () => WhiteboardSnapshot,
+  options: WhiteboardSharingOptions
 ): WhiteboardSharingAdapter {
+  const {localPilot} = options;
+  const supportsContentReplacement = !localPilot;
   const boards = new Map<string, CreatedBoard>();
   const attemptedCreations = new Set<string>();
   const attemptedGrants = new Set<string>();
@@ -87,13 +94,17 @@ export function createWhiteboardTestSharing(
    * @param {WhiteboardPresentation | null} expectedShare Captured whiteboard, if replacing.
    * @returns {object} The available whiteboard floor.
    */
-  function requireTestMeetingFloor(
+  function requireMeetingFloor(
     signal: AbortSignal,
     expectedShare: WhiteboardPresentation | null = null
   ) {
     if (signal.aborted) throw new WhiteboardError('WHITEBOARD_ABORTED');
-    if (!isTestMeeting()) throw new WhiteboardError('WHITEBOARD_TEST_MEETING_REQUIRED');
-    requireWhiteboardStartTarget(getSnapshot(), expectedShare);
+    if (options.localPilot === true) {
+      if (!isTestMeeting()) throw new WhiteboardError('WHITEBOARD_TEST_MEETING_REQUIRED');
+    } else if (meeting.conversationUrl || !options.isEditorAvailable()) {
+      throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
+    }
+    requireWhiteboardStartTarget(getSnapshot(), expectedShare, supportsContentReplacement);
     const shares = mediaShares();
     const whiteboard = shares.find(({name}) => name === WHITEBOARD);
     const content = shares.find(({name}) => name === CONTENT);
@@ -102,7 +113,11 @@ export function createWhiteboardTestSharing(
         whiteboard.resourceUrl === expectedShare.boardUrl
       : isIdle(whiteboard);
 
-    if (!whiteboard?.url || !matchingFloor || !isIdle(content)) {
+    const canUseContentFloor =
+      isIdle(content) ||
+      (supportsContentReplacement && content?.floor?.disposition === FLOOR_ACTION.GRANTED);
+
+    if (!whiteboard?.url || !matchingFloor || !canUseContentFloor) {
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
 
@@ -116,6 +131,7 @@ export function createWhiteboardTestSharing(
    */
   function canStopLocalhostShare(share: WhiteboardPresentation): boolean {
     return (
+      localPilot &&
       startedBoardUrls.has(share.boardUrl) &&
       share.boardUrl !== stopRequestedBoardUrl &&
       isTestMeeting()
@@ -132,11 +148,11 @@ export function createWhiteboardTestSharing(
     return Boolean(statusCode && [400, 401, 403, 404, 409, 412, 422].includes(statusCode));
   }
 
-  return {
-    supportsLocalhostReplacement: true,
-    canStopLocalhostShare,
+  const sharing: WhiteboardSharingAdapter = {
+    supportsContentReplacement,
+    canStart: () => localPilot || !meeting.conversationUrl,
     async create({title, operationId, expectedShare}, signal) {
-      requireTestMeetingFloor(signal, expectedShare);
+      requireMeetingFloor(signal, expectedShare);
       const webex = meeting.getWebexObject();
       const {board, encryption, services} = webex.internal;
 
@@ -153,7 +169,7 @@ export function createWhiteboardTestSharing(
         properties.name = await encryption.encryptText(key.uri, title);
         properties.nameEncryptionKeyUrl = key.uri;
       }
-      requireTestMeetingFloor(signal, expectedShare);
+      requireMeetingFloor(signal, expectedShare);
       attemptedCreations.add(operationId);
       let created: {channelUrl: string; kmsResourceUrl: string};
 
@@ -206,7 +222,7 @@ export function createWhiteboardTestSharing(
     },
 
     async prepare({boardUrl, operationId, expectedShare}, signal) {
-      requireTestMeetingFloor(signal, expectedShare);
+      requireMeetingFloor(signal, expectedShare);
       const board = boards.get(operationId);
 
       if (board?.channelUrl !== boardUrl) throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED');
@@ -222,7 +238,7 @@ export function createWhiteboardTestSharing(
         anonymous: 1,
       });
 
-      requireTestMeetingFloor(signal, expectedShare);
+      requireMeetingFloor(signal, expectedShare);
       attemptedGrants.add(operationId);
       let authorizations;
 
@@ -277,10 +293,10 @@ export function createWhiteboardTestSharing(
     },
 
     async start({boardUrl, resourceToken, memberId, deviceId, operationId, expectedShare}, signal) {
-      let whiteboard: ReturnType<typeof requireTestMeetingFloor>;
+      let whiteboard: ReturnType<typeof requireMeetingFloor>;
 
       try {
-        whiteboard = requireTestMeetingFloor(signal, expectedShare);
+        whiteboard = requireMeetingFloor(signal, expectedShare);
       } catch (error) {
         if (signal.aborted) throw error;
 
@@ -294,8 +310,8 @@ export function createWhiteboardTestSharing(
       ) {
         return 'rejected';
       }
-      // Locus selects the new whiteboard when granting this request on the shared floor.
-      startedBoardUrls.add(boardUrl);
+      // Locus releases active content as part of the whiteboard grant.
+      if (localPilot) startedBoardUrls.add(boardUrl);
       try {
         await meeting.meetingRequest.changeMeetingFloor({
           disposition: FLOOR_ACTION.GRANTED,
@@ -314,7 +330,14 @@ export function createWhiteboardTestSharing(
 
       return 'accepted';
     },
+  };
 
+  if (!localPilot) return sharing;
+
+  return {
+    ...sharing,
+    supportsLocalhostReplacement: true,
+    canStopLocalhostShare,
     async stop({share, memberId, deviceId}, signal) {
       if (signal.aborted) throw new WhiteboardError('WHITEBOARD_ABORTED');
       if (!canStopLocalhostShare(share)) return 'rejected';

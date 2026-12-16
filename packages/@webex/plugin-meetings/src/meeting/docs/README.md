@@ -184,6 +184,9 @@ the hosted editor, `open()` follows the board shared through Locus. SDK service 
 `webex-devices-client` to the trusted production editor origin `https://whiteboard.webex.com`.
 The iframe sends an origin-only referrer. Each signed-in viewer's SDK handles Board authorization,
 content, and realtime traffic. A missing or incompatible deployment leaves Open unavailable.
+The editor applies its own parent-origin policy after signaling readiness. If it sends no host
+request or loading callback after the SDK posts context, Open times out at `editor-context`. Preview
+deployments need an origin trusted by the editor as well as secure HTTPS.
 
 `getState()` reads the committed presentation and current permissions synchronously. The UI consumes
 `status`, `hasShare`, `canStartSharing`, `canStopSharing`, and `startBlockedReason`. During
@@ -191,21 +194,38 @@ content, and realtime traffic. A missing or incompatible deployment leaves Open 
 example](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md) uses
 the same facade and events as the Meetings sample.
 
-Hosted create, replace, and meeting-wide release are unavailable until a production sharing adapter
-can enforce the service floor conditions. Start needs an atomic idle condition across whiteboard
-and screen share. Replacement and release need a server-enforced identity for the captured grant.
+The production start route uses the approved editor on a trusted HTTPS `*.webex.com` app origin.
+An eligible `createAndShare()` request may replace an active screen share, matching the Web Client's
+New Whiteboard behavior. Screen sharing being idle is not a hosted start precondition. Replacing an
+existing whiteboard remains unavailable on the hosted route until its separate contract is approved.
+The sample explains the possible screen-share replacement before the action without adding a confirmation prompt.
+It does not release the screen floor first: Locus decides the grant, including competing requests.
+A successful request still waits for the matching board, participant, and device on the granted
+floor. A rejection or uncertain outcome must not cause a compensating release of another
+presentation. Hosted meeting-wide release remains unavailable until its separate supported
+contract is verified; `canStopSharing` communicates that availability to the app.
+The reference [Web Client menu handler](https://github.com/WebexServices/webex-web-client/blob/c4e09438bd8691c8a653fd1cb332961fed754f99/src/callClient/src/components/In-call/CallControls/CallControlsMenu/index.tsx#L103-L158)
+creates and shares without an active-screen guard or takeover prompt. Its
+[create/share action](https://github.com/WebexServices/webex-web-client/blob/c4e09438bd8691c8a653fd1cb332961fed754f99/src/state/whiteboards/actions.js#L197-L203)
+does not explicitly stop an active screen share. These source paths establish client intent, not
+an atomic ordering guarantee for competing service requests.
 Requests with uncertain outcomes require reconciliation before the SDK can send another mutation.
 Authorization cleanup retains the operation's exact grant until its revoke request succeeds.
 A settled cleanup failure can be retried explicitly without creating another board. If the bounded
 cleanup wait expires while the revoke is still pending, retries do not issue an overlapping revoke.
+An HTTPS Amplify preview also needs an editor-approved parent origin. No sample configuration can
+bypass the editor's policy. The [customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#amplify-acceptance)
+cover screen-to-board and board-to-screen transitions, competing starts, both media modes, and the
+separate localhost release path. Record the tested origin and build before claiming live parity.
 
 `WEBEX_LOCAL_WHITEBOARD_TEST=1` enables the development server's isolated meeting test at
 `https://localhost:8000/samples/browser-plugin-meetings/`. Use a regular non-Space meeting. Each
-participant must join with a distinct signed-in account. Start a board while screen sharing is idle.
+participant must join with a distinct signed-in account.
 Each browser's SDK authenticates its own Board and Mercury operations. The hosted integration
 editor gets board data through the frame bridge. End the test through the normal meeting controls.
 The sample enables New Whiteboard when Webex grants the participant whiteboard sharing permission
-and screen sharing is idle. The sample and SDK use the same start decision for
+and the active integration supports the request. The localhost pilot still requires screen sharing
+to end first; screen-share takeover is supported only by the hosted route. The sample and SDK use the same start decision for
 sharing restrictions, external organization policy, away status, and the interpreter role. The pilot
 starts boards in the main meeting session. An eligible participant can replace the board that is
 currently shared. The adapter compares the observed board, presenter, and device before sending a

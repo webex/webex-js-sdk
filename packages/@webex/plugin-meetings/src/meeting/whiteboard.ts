@@ -93,12 +93,14 @@ interface WhiteboardShareAuthorization {
 }
 
 /**
- * Sharing requests supplied by the opt-in localhost integration.
+ * Sharing requests supplied by the SDK integration for the current deployment.
  * The adapter rechecks the captured presentation and tracks its own authorization grants.
  * An explicit rejected result is definitive. Exceptions can leave the outcome uncertain.
  */
 export interface WhiteboardSharingAdapter {
   supportsLocalhostReplacement?: true;
+  supportsContentReplacement?: boolean;
+  canStart?(): boolean;
   create(
     options: WhiteboardCreateAndShareOptions & {
       operationId: string;
@@ -306,15 +308,20 @@ function samePresentation(
  * Revalidate permissions and the observed presentation before a new share request.
  * @param {WhiteboardSnapshot} snapshot Current meeting state.
  * @param {WhiteboardPresentation | null} expectedShare Captured presentation.
+ * @param {boolean} allowContentReplacement Whether Locus may replace a screen share.
  * @returns {void}
  * @internal
  */
 export function requireWhiteboardStartTarget(
   snapshot: WhiteboardSnapshot,
-  expectedShare: WhiteboardPresentation | null
+  expectedShare: WhiteboardPresentation | null,
+  allowContentReplacement = false
 ): void {
   requireWhiteboardSharePermission(snapshot);
-  if (snapshot.hasContentShare || !samePresentation(expectedShare, snapshot.share)) {
+  if (
+    (snapshot.hasContentShare && !allowContentReplacement) ||
+    !samePresentation(expectedShare, snapshot.share)
+  ) {
     throw new WhiteboardError('WHITEBOARD_CONFLICT');
   }
 }
@@ -405,9 +412,10 @@ export default class WhiteboardController {
   ): WhiteboardStartBlockedReason | undefined {
     const {sharing} = this.dependencies;
 
-    if (!sharing) return 'unavailable';
+    if (!sharing || sharing.canStart?.() === false) return 'unavailable';
     if (pending) return 'operation-pending';
-    if (snapshot.hasContentShare) return 'screen-share-active';
+    if (snapshot.hasContentShare && !sharing.supportsContentReplacement)
+      return 'screen-share-active';
     if (snapshot.share && !sharing.supportsLocalhostReplacement) return 'whiteboard-active';
     if (snapshot.startPermission !== 'allowed') return snapshot.startPermission;
     if (!nonempty(snapshot.memberId) || !nonempty(snapshot.deviceId)) return 'synchronizing';
@@ -831,7 +839,8 @@ export default class WhiteboardController {
   ): Promise<void> {
     const {sharing} = this.dependencies;
 
-    if (!sharing) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
+    if (!sharing || sharing.canStart?.() === false)
+      throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
     let snapshot = this.readySnapshot();
 
     if (!nonempty(snapshot.memberId) || !nonempty(snapshot.deviceId)) {
@@ -862,7 +871,12 @@ export default class WhiteboardController {
       await WhiteboardController.cancellable(this.cleanup(intent), operation);
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
-    if (snapshot.hasContentShare || (expectedShare && !sharing.supportsLocalhostReplacement)) {
+    const {supportsContentReplacement} = sharing;
+
+    if (
+      (snapshot.hasContentShare && !supportsContentReplacement) ||
+      (expectedShare && !sharing.supportsLocalhostReplacement)
+    ) {
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
     requireWhiteboardSharePermission(snapshot);
@@ -906,7 +920,11 @@ export default class WhiteboardController {
         Promise.resolve()
           .then(() => {
             this.assertCurrent(operation);
-            requireWhiteboardStartTarget(this.snapshot(), expectedShare);
+            requireWhiteboardStartTarget(
+              this.snapshot(),
+              expectedShare,
+              supportsContentReplacement
+            );
             captured.creation = 'unknown';
 
             return sharing.create(
@@ -957,7 +975,7 @@ export default class WhiteboardController {
       intent.cleanup = undefined;
     }
     if (!intent.authorization) {
-      requireWhiteboardStartTarget(this.snapshot(), expectedShare);
+      requireWhiteboardStartTarget(this.snapshot(), expectedShare, supportsContentReplacement);
       this.intents.add(intent);
       const captured = intent;
 
@@ -985,7 +1003,7 @@ export default class WhiteboardController {
     }
     try {
       snapshot = this.readySnapshot();
-      requireWhiteboardStartTarget(snapshot, expectedShare);
+      requireWhiteboardStartTarget(snapshot, expectedShare, supportsContentReplacement);
       if (snapshot.memberId !== intent.memberId || snapshot.deviceId !== intent.deviceId) {
         throw new WhiteboardError('WHITEBOARD_CONFLICT');
       }

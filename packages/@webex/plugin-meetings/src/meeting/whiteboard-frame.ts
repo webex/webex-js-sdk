@@ -79,6 +79,7 @@ export interface WhiteboardEditorDeployment {
 /** @internal */
 export type WhiteboardEditorOpenStage =
   | 'editor-connect'
+  | 'editor-context'
   | 'editor-render'
   | 'board-access'
   | 'board-registration'
@@ -329,6 +330,8 @@ export default class WhiteboardFrame {
 
   private hostContentLoaded = false;
 
+  private hostRequestReceived = false;
+
   private hostMercuryGeneration = 0;
 
   private bufferedHostActivity: string[] = [];
@@ -417,7 +420,7 @@ export default class WhiteboardFrame {
         this.navigation = url;
         this.frameWindow = frameWindow;
         host.addEventListener('message', this.handleMessage);
-        this.timer = host.setTimeout(() => this.fail(this.pendingOpenStage()), OPEN_TIMEOUT_MS);
+        this.timer = host.setTimeout(() => this.failOpenTimeout(), OPEN_TIMEOUT_MS);
         usedFrames.add(this.iframe);
         // The editor validates the embedding origin. Keep the app's URL path out of its referrer.
         this.iframe.referrerPolicy = 'origin';
@@ -664,6 +667,7 @@ export default class WhiteboardFrame {
     if (!host || !this.hostBridgeIsActive() || this.hostRequests.has(id)) {
       return;
     }
+    this.hostRequestReceived = true;
     if (
       method === 'whiteboard.getContent' &&
       Array.from(this.hostRequests.values()).some((request) => request.method === method)
@@ -897,7 +901,16 @@ export default class WhiteboardFrame {
     }
   }
 
-  /** @returns {WhiteboardEditorOpenStage} The stage pending at the Open deadline. */
+  /** @returns {void} */
+  private failOpenTimeout(): void {
+    // The editor can signal readiness before its own origin policy accepts initialization.
+    const awaitingContext =
+      this.contextSent && !this.hostRequestReceived && !this.boardLoaded && !this.rendererLoaded;
+
+    this.fail(awaitingContext ? 'editor-context' : this.pendingOpenStage());
+  }
+
+  /** @returns {WhiteboardEditorOpenStage} The current Open stage. */
   private pendingOpenStage(): WhiteboardEditorOpenStage {
     if (!this.contextSent) return this.contextRequest ? 'board-access' : 'editor-connect';
 
