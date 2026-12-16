@@ -29,6 +29,15 @@ class WebexRequest {
     this.webex = webex;
   }
 
+  /**
+   * Returns the authenticated organization ID from the Webex credentials.
+   * @public
+   * @returns {string} The authenticated org ID.
+   */
+  public getOrgId(): string {
+    return this.webex.credentials.getOrgId();
+  }
+
   public async request(options: {
     service: string;
     resource: string;
