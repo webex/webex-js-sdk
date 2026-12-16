@@ -36,8 +36,16 @@ export const getTaskDataFromEvent = (event?: TaskEventPayload): TaskData | undef
     ? (event as {taskData?: TaskData}).taskData
     : undefined;
 
-export const getSelfAgentId = (context: TaskContext, taskData?: TaskData): string | undefined =>
-  context.uiControlConfig?.agentId ?? context.taskData?.agentId ?? taskData?.agentId;
+export const getSelfAgentId = (context: TaskContext, _taskData?: TaskData): string | undefined =>
+  context.uiControlConfig?.agentId;
+
+const isConfirmedParticipant = (taskData: TaskData | undefined, agentId: string): boolean => {
+  const participant = taskData?.interaction?.participants?.[agentId];
+
+  return (
+    participant !== undefined && participant.hasJoined === true && participant.hasLeft !== true
+  );
+};
 
 export const isSelfConsultingAgent = (context: TaskContext, taskData?: TaskData): boolean => {
   const selfAgentId = getSelfAgentId(context, taskData);
@@ -74,7 +82,7 @@ export const shouldWrapUpForThisAgent = (context: TaskContext, taskData: TaskDat
 
   const pending = taskData?.agentsPendingWrapUp;
   if (Array.isArray(pending) && pending.length > 0) {
-    return pending.includes(selfAgentId);
+    return pending.includes(selfAgentId) && isConfirmedParticipant(taskData, selfAgentId);
   }
 
   const participantWrapUp = taskData?.interaction?.participants?.[selfAgentId]?.isWrapUp === true;
@@ -84,7 +92,7 @@ export const shouldWrapUpForThisAgent = (context: TaskContext, taskData: TaskDat
   }
 
   const owner = taskData?.interaction?.owner;
-  if (owner && owner === selfAgentId) {
+  if (owner && owner === selfAgentId && isConfirmedParticipant(taskData, selfAgentId)) {
     return true;
   }
 
@@ -149,24 +157,6 @@ export const guards = {
     // between agents is still active. Detect via agent's consultState + consult media.
     if (hasActiveConsultInPostCall(taskData, getSelfAgentId(context, taskData))) {
       return true;
-    }
-
-    // Customer left during consult: interaction state is "post_call" but consult
-    // between agents is still active. Detect via agent's consultState + consult media.
-    if (taskData?.interaction?.state === INTERACTION_STATE.POST_CALL) {
-      const postCallSelfAgentId = getSelfAgentId(context, taskData);
-      const postCallSelfParticipant = postCallSelfAgentId
-        ? taskData?.interaction?.participants?.[postCallSelfAgentId]
-        : null;
-      const hasPostCallConsultMedia = Object.values(taskData?.interaction?.media ?? {}).some(
-        (media: any) => media?.mType === MEDIA_TYPE_CONSULT
-      );
-      if (
-        postCallSelfParticipant?.consultState === CONSULT_STATE.CONSULTING &&
-        hasPostCallConsultMedia
-      ) {
-        return true;
-      }
     }
 
     return false;
@@ -339,7 +329,7 @@ export const guards = {
 
       const pending = taskData?.agentsPendingWrapUp;
       if (Array.isArray(pending) && pending.length > 0) {
-        return pending.includes(selfAgentId);
+        return pending.includes(selfAgentId) && isConfirmedParticipant(taskData, selfAgentId);
       }
 
       const participantWrapUp =
