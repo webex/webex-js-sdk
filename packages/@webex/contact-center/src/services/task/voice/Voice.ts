@@ -992,13 +992,13 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          destination: consultPayload.to,
+          hasDestination: Boolean(consultPayload.to),
           destinationType: consultPayload.destinationType,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
         },
         ['operational', 'behavioral', 'business']
       );
-      LoggerProxy.log(`Consult successfully initiated to ${consultPayload.to}`, {
+      LoggerProxy.log(`Consult successfully initiated`, {
         module: CC_FILE,
         method: 'consult',
         trackingId: result.trackingId,
@@ -1018,7 +1018,7 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          destination: consultPayload.to,
+          hasDestination: Boolean(consultPayload.to),
           destinationType: consultPayload.destinationType,
           error: error.toString(),
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(error.details || {}),
@@ -1151,14 +1151,14 @@ export default class Voice extends Task implements IVoice {
           METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
           {
             taskId: this.data.interactionId,
-            destination: consultPayload.to,
+            hasDestination: Boolean(consultPayload.to),
             destinationType: consultPayload.destinationType,
             isConsultTransfer: true,
             ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
           },
           ['operational', 'behavioral', 'business']
         );
-        LoggerProxy.log(`Consult transfer completed successfully to ${consultPayload.to}`, {
+        LoggerProxy.log(`Consult transfer completed successfully`, {
           module: CC_FILE,
           method: METHODS.TRANSFER_CALL,
           trackingId: result.trackingId,
@@ -1179,7 +1179,7 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
         {
           taskId: this.data.interactionId,
-          destination: payload.to,
+          hasDestination: Boolean(payload.to),
           destinationType: payload.destinationType,
           isConsultTransfer: this.data.interaction.state === 'consulting',
           error: err.toString(),
@@ -1261,7 +1261,7 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_SUCCESS,
         {
           taskId: this.data.interactionId,
-          destination: paramsDataForConferenceV2.data.to,
+          hasDestination: Boolean(paramsDataForConferenceV2.data.to),
           destinationType: paramsDataForConferenceV2.data.destinationType,
           agentId: paramsDataForConferenceV2.data.agentId,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(response),
@@ -1296,7 +1296,7 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_FAILED,
         {
           taskId: this.data.interactionId,
-          destination: failedParamsData.data.to,
+          hasDestination: Boolean(failedParamsData.data.to),
           destinationType: failedParamsData.data.destinationType,
           agentId: failedParamsData.data.agentId,
           error: error.toString(),

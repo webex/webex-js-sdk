@@ -292,6 +292,24 @@ describe('Voice Task', () => {
     });
   });
 
+  it('consult() TASK_CONSULT_START_SUCCESS metric omits raw destination and includes hasDestination', async () => {
+    const taskData = createBaseData();
+    const voice = new Voice(dummyContact, taskData, {});
+    primeConnectedState(voice, taskData);
+    const metricsManager = MetricsManager.getInstance();
+    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
+
+    await voice.consult({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any);
+
+    const successCall = trackEventSpy.mock.calls.find(
+      ([name]) => name === METRIC_EVENT_NAMES.TASK_CONSULT_START_SUCCESS
+    );
+    expect(successCall).toBeDefined();
+    expect(successCall![1]).not.toHaveProperty('destination');
+    expect(successCall![1]).toMatchObject({hasDestination: true});
+    trackEventSpy.mockRestore();
+  });
+
   describe('transfer()', () => {
     it('calls contact.consultTransfer for consult transfer to agent', async () => {
       const consultTransferMock = jest.fn().mockResolvedValue('consultedA');
@@ -392,6 +410,28 @@ describe('Voice Task', () => {
           destinationType: CONSULT_TRANSFER_DESTINATION_TYPE.AGENT,
         },
       });
+    });
+
+    it('consult transfer TASK_TRANSFER_SUCCESS metric omits raw destination and includes hasDestination', async () => {
+      const consultTransferMock = jest.fn().mockResolvedValue('consultedA');
+      const dataWithState = createBaseData({interaction: {state: 'consulting'} as any});
+      const voice = new Voice(
+        {...dummyContact, consultTransfer: consultTransferMock},
+        dataWithState as any,
+        {}
+      );
+      const metricsManager = MetricsManager.getInstance();
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
+
+      await voice.transfer({to: '+15551234567', destinationType: 'agent'});
+
+      const successCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS
+      );
+      expect(successCall).toBeDefined();
+      expect(successCall![1]).not.toHaveProperty('destination');
+      expect(successCall![1]).toMatchObject({hasDestination: true});
+      trackEventSpy.mockRestore();
     });
   });
 
@@ -1175,6 +1215,26 @@ describe('Voice Task', () => {
           to: 'derivedAgent',
         }),
       });
+    });
+
+    it('consultConference() TASK_CONFERENCE_START_SUCCESS metric omits raw destination', async () => {
+      jest.spyOn(Utils, 'calculateDestAgentId').mockReturnValueOnce('agent-dest');
+      jest.spyOn(Utils, 'calculateDestType').mockReturnValueOnce('agent');
+      const taskData = createBaseData({agentId: 'agent1'});
+      const voice = new Voice(dummyContact, taskData, {});
+      primeConnectedState(voice, taskData);
+      voice.stateMachineService?.send({type: TaskEvent.CONSULT_SUCCESS, taskData});
+      const metricsManager = MetricsManager.getInstance();
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
+
+      await voice.consultConference();
+
+      const successCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_CONFERENCE_START_SUCCESS
+      );
+      expect(successCall).toBeDefined();
+      expect(successCall![1]).not.toHaveProperty('destination');
+      trackEventSpy.mockRestore();
     });
   });
 

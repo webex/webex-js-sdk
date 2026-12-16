@@ -2699,6 +2699,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
           hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
+          outboundType: OUTBOUND_TYPE,
         },
         ['behavioral', 'business', 'operational']
       );
@@ -2719,6 +2720,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(failure),
           hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
+          outboundType: OUTBOUND_TYPE,
         },
         ['behavioral', 'business', 'operational']
       );

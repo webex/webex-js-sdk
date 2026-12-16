@@ -891,6 +891,35 @@ describe('Task common methods', () => {
     expect(result).toEqual({result: 'vt'});
   });
 
+  it('transfer TASK_TRANSFER_SUCCESS metric contains hasDestination not raw destination number', async () => {
+    const metricsManager = (task as any).metricsManager;
+    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+
+    await task.transfer({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any);
+
+    expect(JSON.stringify(trackEventSpy.mock.calls)).not.toContain('+15551234567');
+    expect(trackEventSpy).toHaveBeenCalledWith(
+      METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
+      expect.objectContaining({hasDestination: true}),
+      expect.any(Array)
+    );
+  });
+
+  it('transfer TASK_TRANSFER_FAILED metric contains hasDestination not raw destination number', async () => {
+    contact.blindTransfer.mockRejectedValueOnce(new Error('transfer error'));
+    const metricsManager = (task as any).metricsManager;
+    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+
+    await task.transfer({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any).catch(() => {});
+
+    expect(JSON.stringify(trackEventSpy.mock.calls)).not.toContain('+15551234567');
+    expect(trackEventSpy).toHaveBeenCalledWith(
+      METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
+      expect.objectContaining({hasDestination: true}),
+      expect.any(Array)
+    );
+  });
+
   it('end invokes contact.end and returns its response', async () => {
     const result = await task.end();
     expect(contact.end).toHaveBeenCalledWith({

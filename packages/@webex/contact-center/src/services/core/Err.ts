@@ -1,4 +1,5 @@
 import {Failure} from './GlobalTypes';
+import {AqmTimeoutResponse} from './types';
 
 /**
  * Err module provides a structured way to handle errors in the Contact Center plugin.
@@ -50,7 +51,7 @@ export type ReqError =
   | {
       'Service.aqm.reqs.Timeout': {
         key: string;
-        response: {statusCode?: number; trackingId?: string};
+        response: AqmTimeoutResponse;
       };
     }
   | {'Service.aqm.reqs.TimeoutEvent': {key: string}};

@@ -2,7 +2,7 @@ import {Msg} from './GlobalTypes';
 import * as Err from './Err';
 import {HTTP_METHODS, WebexRequestPayload} from '../../types';
 import LoggerProxy from '../../logger-proxy';
-import {CbRes, Conf, ConfEmpty, Pending, Req, Res, ResEmpty} from './types';
+import {AqmTimeoutResponse, CbRes, Conf, ConfEmpty, Pending, Req, Res, ResEmpty} from './types';
 import {TIMEOUT_REQ, METHODS} from './constants';
 import {AQM_REQS_FILE} from '../../constants';
 import WebexRequest from './WebexRequest';
@@ -172,10 +172,7 @@ export default class AqmReqs {
               return;
             }
             clear();
-            if (response?.headers) {
-              response.headers.Authorization = '*';
-            }
-            const timeoutDiagnostics = {
+            const timeoutDiagnostics: AqmTimeoutResponse = {
               statusCode: response?.statusCode,
               trackingId: response?.headers?.trackingid || response?.headers?.TrackingID,
             };
