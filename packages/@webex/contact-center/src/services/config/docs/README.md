@@ -162,6 +162,7 @@ The AgentProfile is defined as the [`Profile`](../types.ts) type. This is not an
 | `accessEntryPoint` | `'ALL' \| 'SPECIFIC' \| 'NONE'` | Collaboration tab entry-point access scope from Desktop Profile |
 | `accessBuddyTeam` | `'ALL' \| 'SPECIFIC' \| 'NONE'` | Collaboration tab buddy-team access scope from Desktop Profile |
 | `isWellnessBreakEnabled` | boolean | Effective wellness gate derived from backend enablement/reminder configuration and positive AI Assistant license quantity |
+| `manageChannelAvailability` | boolean | Granular Agent State (V2) capability; `parseAgentConfigs()` sets it to `agentProfile.manageChannelAvailability === true` (any other value is `false`). Session routing from this flag is specified in the agent events contract. |
 
 `parseAgentConfigs()` maps the three `access*` fields from the user aggregate's `AgentProfile` section onto the public `Profile` returned by `cc.register()`.
 
