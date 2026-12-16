@@ -244,9 +244,15 @@ flow is `UC-001`.
 | Language | JavaScript | TypeScript (compiled by the package build) |
 
 Shared with v1 unchanged in behavior: the gated and ungated init lifecycle and `ready` semantics, the init timeout
-and refresh wait, `initServiceCatalogs`, `collectPreauthCatalog`, `collectSigninCatalog`, user validation, activation,
+and refresh wait, `initServiceCatalogs`, preauth catalog collection, `collectSigninCatalog`, user validation, activation,
 region lookup, `getMobiusClusters`/`isValidHost` intent, `isIntegrationEnvironment`, `updateCredentialsConfig`,
 FedRAMP URL values, and the three URL-matching helpers (imported from the v1 catalog file, so a fix there lands in both).
+
+In v2, a caller can pass diagnostics as the third argument to `collectPreauthCatalog`. This opts that
+call into the limited catalog request and response diagnostic events. Both events use the caller's
+correlation ID. Each pair measures one lookup, including one that waits for a catalog already in progress.
+A failed lookup reports a structured error and includes the HTTP status when available. Diagnostic submission
+runs independently of the lookup result.
 
 **Ownership of state.** Group arrays and status live in the catalog; `_activeServices` and `_services` live on the plugin
 instance and are replaced (never mutated in place) by spread and `unionWith`, so the prototype-level defaults

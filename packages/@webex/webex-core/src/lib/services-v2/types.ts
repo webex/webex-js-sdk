@@ -35,6 +35,19 @@ export type QueryOptions = {
   timestamp?: number;
 };
 
+export type PreauthCatalogDiagnostics = {
+  correlationId: string;
+  preLoginId?: string;
+  loginInfo: {
+    loginType: 'web-client';
+    signInSignUpType: 'sign-in' | 'sign-up';
+    method?: 'idbroker' | 'enterprise' | 'social';
+  };
+  oauthProvider?: string;
+  telemetryOptOut?: 'manual' | 'automatic';
+  markAsTestEvent?: boolean;
+};
+
 export interface ServiceHostmap {
   activeServices: ActiveServices;
   services: Array<Service>;

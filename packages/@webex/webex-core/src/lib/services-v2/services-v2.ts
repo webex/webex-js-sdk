@@ -19,6 +19,7 @@ import {
   ServiceUrl,
   SelectionMeta,
 } from './types';
+import type {PreauthCatalogDiagnostics} from './types';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
 
@@ -693,24 +694,107 @@ const Services = WebexPlugin.extend({
   },
 
   /**
-   * simplified method to update the preauth catalog via email
+   * Update the preauth catalog.
    *
    * @param {object} query
    * @param {string} query.email - A standard format email.
    * @param {string} query.orgId - The user's OrgId.
-   * @param {boolean} forceRefresh - Boolean to bypass u2c cache control header
+   * @param {boolean} forceRefresh - Whether to bypass the U2C cache.
+   * @param {PreauthCatalogDiagnostics} [diagnostics] - Opt in to diagnostic events for this lookup.
    * @returns {Promise<void>}
    */
-  collectPreauthCatalog(query: QueryOptions, forceRefresh = false) {
-    if (!query) {
-      return this.updateServices({
-        from: 'limited',
-        query: {mode: 'DEFAULT_BY_PROXIMITY'},
-        forceRefresh,
-      });
+  collectPreauthCatalog(
+    query: QueryOptions,
+    forceRefresh?: boolean,
+    diagnostics?: PreauthCatalogDiagnostics
+  ) {
+    const attempt = diagnostics && {...diagnostics, loginInfo: {...diagnostics.loginInfo}};
+
+    if (attempt) {
+      this._submitPreauthCatalogDiagnostic(attempt);
     }
 
-    return this.updateServices({from: 'limited', query, forceRefresh});
+    const catalog = this.updateServices({
+      from: 'limited',
+      query: query || {mode: 'DEFAULT_BY_PROXIMITY'},
+      forceRefresh: forceRefresh ?? false,
+    });
+
+    if (attempt) {
+      catalog.then(
+        () => this._submitPreauthCatalogDiagnostic(attempt, {success: true}),
+        (error: unknown) => this._submitPreauthCatalogDiagnostic(attempt, {success: false, error})
+      );
+    }
+
+    return catalog;
+  },
+
+  /**
+   * Submit an auth diagnostic for a single catalog lookup.
+   * @private
+   * @param {PreauthCatalogDiagnostics} diagnostics - Diagnostic context for the lookup.
+   * @param {object} [outcome] - Lookup result, omitted for the request event.
+   * @returns {Promise<void>}
+   */
+  async _submitPreauthCatalogDiagnostic(
+    diagnostics: PreauthCatalogDiagnostics,
+    outcome?: {success: true} | {success: false; error: unknown}
+  ): Promise<void> {
+    try {
+      const metrics = this.webex.internal?.newMetrics;
+
+      if (!metrics) {
+        return;
+      }
+
+      const {
+        correlationId,
+        preLoginId,
+        loginInfo,
+        oauthProvider,
+        telemetryOptOut,
+        markAsTestEvent,
+      } = diagnostics;
+      const failed = outcome?.success === false;
+      const statusCode = failed
+        ? (outcome.error as {statusCode?: unknown} | null | undefined)?.statusCode
+        : undefined;
+      const networkError = statusCode === 0;
+      const hasHttpCode =
+        typeof statusCode === 'number' &&
+        Number.isInteger(statusCode) &&
+        statusCode >= 100 &&
+        statusCode <= 599;
+      const errors = failed
+        ? [
+            {
+              name: networkError ? 'network-error' : 'service-api-error',
+              category: networkError ? 'network' : 'signaling',
+              fatal: false,
+              shownToUser: false,
+              errorDescription: 'Limited catalog lookup failed',
+              ...(hasHttpCode ? {httpCode: statusCode} : {}),
+            },
+          ]
+        : undefined;
+
+      await metrics.submitClientEvent({
+        name: outcome
+          ? 'client.u2c.limited-catalog.response'
+          : 'client.u2c.limited-catalog.request',
+        options: {diagnosticType: 'auth', correlationId, ...(preLoginId ? {preLoginId} : {})},
+        payload: {
+          loginInfo,
+          ...(oauthProvider ? {oauthProvider} : {}),
+          ...(telemetryOptOut ? {telemetryOptOut} : {}),
+          ...(markAsTestEvent ? {eventData: {markAsTestEvent}} : {}),
+          ...(errors ? {errors} : {}),
+        },
+      });
+    } catch {
+      this.logger.warn('Could not submit preauth catalog diagnostics');
+    }
   },
 
   /**
