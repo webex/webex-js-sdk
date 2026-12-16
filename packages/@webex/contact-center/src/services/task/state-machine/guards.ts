@@ -159,24 +159,6 @@ export const guards = {
       return true;
     }
 
-    // Customer left during consult: interaction state is "post_call" but consult
-    // between agents is still active. Detect via agent's consultState + consult media.
-    if (taskData?.interaction?.state === INTERACTION_STATE.POST_CALL) {
-      const postCallSelfAgentId = getSelfAgentId(context, taskData);
-      const postCallSelfParticipant = postCallSelfAgentId
-        ? taskData?.interaction?.participants?.[postCallSelfAgentId]
-        : null;
-      const hasPostCallConsultMedia = Object.values(taskData?.interaction?.media ?? {}).some(
-        (media: any) => media?.mType === MEDIA_TYPE_CONSULT
-      );
-      if (
-        postCallSelfParticipant?.consultState === CONSULT_STATE.CONSULTING &&
-        hasPostCallConsultMedia
-      ) {
-        return true;
-      }
-    }
-
     return false;
   },
 
