@@ -142,7 +142,7 @@ const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
  *   - {@link updateAgentProfile} - Update device type and settings
  *
  * 3. Agent State Control:
- *   - {@link setAgentState} - Change agent state (Available/Idle)
+ *   - {@link setAgentState} - Change agent availability, with channel selection in granular sessions
  *
  * 4. Task Management:
  *   - Inbound task handling via events
@@ -157,13 +157,14 @@ const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
  *
  *  * Key Events:
  * - Agent State Events:
- *   - `agent:stateChange` - Agent's state has changed (Available, Idle, etc.)
- *   - `agent:stateChangeSuccess` - Agent state change was successful
- *   - `agent:stateChangeFailed` - Agent state change failed
+ *   - `agent:stateChange` - Agent state changed (emitted for both local and remote changes)
+ *   - `agent:stateChangeSuccess` - Confirmed state updates, including individual channel updates
+ *   - `agent:stateChangeFailed` - State change failure notifications, including channel failures
  *
  * - Session Events:
  *   - `agent:stationLoginSuccess` - Agent login was successful
  *   - `agent:stationLoginFailed` - Agent login failed
+ *   - `agent:reloginSuccess` - Agent station state was restored
  *   - `agent:logoutSuccess` - Agent logout was successful
  *   - `agent:logoutFailed` - Agent logout failed
  *
@@ -190,8 +191,8 @@ const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
  * const cc = webex.cc;
  *
  * // Setup event handlers
- * cc.on('agent:stateChange', (event) => {
- *   console.log('Agent state changed:', event.state);
+ * cc.on('agent:stateChangeSuccess', (event) => {
+ *   console.log('Agent state changed:', event.channelStates ?? event.subStatus);
  * });
  *
  * cc.on('task:incoming', (task) => {
@@ -216,7 +217,7 @@ const STATION_RELOAD_RETRY_DELAYS_MS = [2000, 4000, 8000];
  *       auxCodeId: '0'
  *     });
  *
- *     console.log('Agent initialized and ready');
+ *     console.log('Station initialized');
  *   } catch (error) {
  *     console.error('Initialization failed:', error);
  *     await cc.uploadLogs();  // Upload logs for troubleshooting
@@ -885,7 +886,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * - `teams`: Array of teams the agent belongs to.
    * - `webRtcEnabled`: Indicates if WebRTC (browser calling) is enabled.
    * - `loginVoiceOptions`: Supported login options for the agent (e.g., BROWSER, EXTENSION).
+   * - `manageChannelAvailability`: Whether the agent profile enables Granular Agent State.
    * - ...and other agent configuration details.
+   *
+   * If your application restores station state, attach `agent:reloginSuccess` before registration.
    *
    * @throws {Error} If registration fails.
    *
@@ -1280,7 +1284,8 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   /**
    * Performs agent login with specified credentials and device type
    * @param {AgentLogin} data Login parameters including teamId, loginOption and dialNumber
-   * @returns {Promise<StationLoginResponse>} Response containing login status and profile
+   * @returns {Promise<StationLoginResponse>} Login details, including optional `channelStates`
+   * for a granular station session.
    * @throws {Error} If login fails
    * @public
    * @example
@@ -1520,47 +1525,49 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   }
 
   /**
-   * Sets the state of the agent to Available or any of the Idle states.
-   * After a state change attempt, one of the following events will be emitted:
-   * - agent:stateChange: Emitted when agent's state changes (triggered for both local and remote changes)
-   * - agent:stateChangeSuccess: Emitted when agent state change is successful
-   * - agent:stateChangeFailed: Emitted when agent state change attempt fails
+   * Changes the agent's availability. Use `auxCodeId: '0'` for Available, or a configured
+   * idle reason code ID for an Idle state.
+   *
+   * In a granular (V2) session, pass `channelType` to target specific channels; omitting it (or
+   * passing an empty array) targets every known channel. A classic (V1) session ignores
+   * `channelType` and always changes the single agent-level state.
+   *
+   * The returned promise settles on the first channel's outcome — resolving on its success or
+   * rejecting on its failure (or timeout). In a granular session the remaining channels report
+   * asynchronously, so also subscribe to `agent:stateChangeSuccess` and `agent:stateChangeFailed`
+   * to receive each channel's result, including those delivered after the promise settles. Event
+   * callbacks receive the payload directly; read `payload.channelStates` from success events to
+   * keep a per-channel display current.
    *
    * @param {StateChange} data State change parameters including the new state
-   * @returns {Promise<SetStateResponse>} Response with updated state information
-   * @throws {Error} If state change fails
+   * @returns {Promise<SetStateResponse>} Resolves with the confirmed state details under `data`
+   * @throws {Error} If the change fails, including `NO_ACTIVE_CHANNELS` when a granular request
+   * has no targetable channels, or `BROWSER_VOICE_NOT_READY` when required browser voice is
+   * unavailable for an Available request.
    * @public
    * @example
    * ```typescript
    * const cc = webex.cc;
-   * await cc.register();
-   * await cc.stationLogin({ teamId: 'team123', loginOption: 'BROWSER' });
    *
-   * // Using promise-based approach
+   * cc.on('agent:stateChangeSuccess', (payload) => {
+   *   console.log('State updated:', payload.channelStates ?? payload.subStatus);
+   * });
+   * cc.on('agent:stateChangeFailed', (payload) => {
+   *   console.error('State change failed:', payload);
+   * });
+   *
+   * await cc.register();
+   * await cc.stationLogin({teamId: 'team123', loginOption: 'BROWSER'});
+   *
    * try {
    *   await cc.setAgentState({
    *     state: 'Available',
-   *     auxCodeId: '12345',
-   *     lastStateChangeReason: 'Manual state change',
-   *     agentId: 'agent123',
+   *     auxCodeId: '0',
+   *     // In a granular session, add channelType: ['chat'] to target assigned Chat channels.
    *   });
    * } catch (error) {
-   *   console.error('State change failed:', error);
+   *   console.error('State change request rejected:', error);
    * }
-   *
-   * // Optionally, listen for events
-   * cc.on('agent:stateChange', (eventData) => {
-   *   // Triggered for both local and remote state changes
-   *   console.log('State changed:', eventData);
-   * });
-   *
-   * cc.on('agent:stateChangeSuccess', (eventData) => {
-   *   console.log('State change succeeded:', eventData);
-   * });
-   *
-   * cc.on('agent:stateChangeFailed', (error) => {
-   *   console.error('State change failed:', error);
-   * });
    * ```
    */
   public async setAgentState(data: StateChange): Promise<SetStateResponse> {
