@@ -336,6 +336,7 @@ export const getSamplePeopleListResponse = () => {
  * Returns webrtc stats in raw and parsed format
  * statsWithVoOneWayDelayAndNw: raw & parsed,
  * statsWithoutVoOneWayDelayAndNw: raw & parsed.
+ * statsWithoutCodecs: raw & parsed.
  */
 export const getSampleRawAndParsedMediaStats = () => {
   return {
@@ -1033,6 +1034,23 @@ export const getSampleRawAndParsedMediaStats = () => {
           Dur: 26.650000000001366,
           VQMetrics: {VoTxCodec: 'opus', rtpBitRate: 32000},
         },
+      },
+    },
+    statsWithoutCodecs: {
+      raw: [{id: 'RTCTransport_0_1', timestamp: 1680187470045.045, type: 'transport'}],
+      parsed: {
+        'rtp-rxstat': {
+          AvgJit: NaN,
+          VQMetrics: {
+            maxJitter: 0,
+            VoPktSizeMs: 20,
+            VoOneWayDelayMs: 0,
+            hwType: `${platform.os}/${platform.name}-${platform.version}`,
+            networkType: undefined,
+            VoRxCodec: 'unknown',
+          },
+        },
+        'rtp-txstat': {VQMetrics: {VoTxCodec: 'unknown', rtpBitRate: 0}},
       },
     },
   };
