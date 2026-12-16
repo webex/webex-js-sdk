@@ -1,20 +1,9 @@
 import {test, expect} from '@playwright/test';
 import {TestManager} from '../test-manager';
-import {isLineRegistered, getActiveMobiusUrl} from '../utils/registration';
-import {isIntProject, isMobiusWsMode} from '../test-data';
-import {
-  CALLING_SELECTORS,
-  AWAIT_TIMEOUT,
-  REGISTRATION_TIMEOUT,
-  PRIMARY_MOBIUS_URL,
-  BACKUP_MOBIUS_URL,
-} from '../constants';
-import {
-  getDiscoveredMobiusWsUrls,
-  isKnownWsUrl,
-  MOBIUS_WS_MESSAGE,
-  MobiusWsInterceptor,
-} from '../utils/mobius-ws';
+import {isLineRegistered, getActiveMobiusUrl, MobiusUrlCatalog} from '../utils/registration';
+import {isMobiusWsMode} from '../test-data';
+import {CALLING_SELECTORS, AWAIT_TIMEOUT, REGISTRATION_TIMEOUT} from '../constants';
+import {MOBIUS_WS_MESSAGE, MobiusWsInterceptor} from '../utils/mobius-ws';
 
 /**
  * Failover & failback tests: REG-006, REG-017, REG-007.
@@ -34,22 +23,17 @@ export function registrationFailoverTests() {
     let failback429Attempts = 0;
     const FAILBACK_RETRY_AFTER_SECONDS = 5;
     const MAX_FAILURES = 6;
-    let expectedPrimaryUrl: string;
-    let expectedBackupUrl: string;
-    let primaryWsUrls: string[] = [];
-    let backupWsUrls: string[] = [];
+    // Discovered after SDK init below; the interceptors await it before classifying a
+    // registration request, so neither ordering can misattribute an attempt.
+    const mobiusUrls = new MobiusUrlCatalog();
     const mobiusWsMode = isMobiusWsMode();
 
     test.beforeAll(async ({browser}, testInfo) => {
-      const isInt = isIntProject(testInfo.project.name);
-      expectedPrimaryUrl = isInt ? PRIMARY_MOBIUS_URL.INT : PRIMARY_MOBIUS_URL.PROD;
-      expectedBackupUrl = isInt ? BACKUP_MOBIUS_URL.INT : BACKUP_MOBIUS_URL.PROD;
-
       testManager = new TestManager(testInfo.project.name);
       let interceptor: MobiusWsInterceptor | undefined;
       if (mobiusWsMode) {
         interceptor = new MobiusWsInterceptor({
-          onRequest: (frame, context) => {
+          onRequest: async (frame, context) => {
             if (frame.type !== MOBIUS_WS_MESSAGE.REGISTER) {
               return undefined;
             }
@@ -66,7 +50,7 @@ export function registrationFailoverTests() {
             }
 
             if (phase === 'failback-429') {
-              if (isKnownWsUrl(context.url, primaryWsUrls)) {
+              if (await mobiusUrls.matchesPrimary(context.url)) {
                 failback429Attempts += 1;
 
                 return {
@@ -96,11 +80,9 @@ export function registrationFailoverTests() {
           : undefined,
       });
 
-      if (mobiusWsMode) {
-        const discovered = await getDiscoveredMobiusWsUrls(testManager.page);
-        primaryWsUrls = discovered.primary;
-        backupWsUrls = discovered.backup;
-      } else {
+      await mobiusUrls.discover(testManager.page);
+
+      if (!mobiusWsMode) {
         // Intercept registration POST — behavior depends on current phase
         await context.route(/\/calling\/web\/device$/, async (route) => {
           if (route.request().method() === 'POST') {
@@ -116,7 +98,7 @@ export function registrationFailoverTests() {
             } else if (phase === 'failback-429') {
               const url = route.request().url();
 
-              if (url.startsWith(expectedPrimaryUrl)) {
+              if (await mobiusUrls.matchesPrimary(url)) {
                 // Primary attempts get 429
                 failback429Attempts += 1;
                 await route.fulfill({
@@ -178,11 +160,7 @@ export function registrationFailoverTests() {
 
       // After failover, active Mobius should be the backup server
       const activeMobius = await getActiveMobiusUrl(page);
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(activeMobius, backupWsUrls)).toBe(true);
-      } else {
-        expect(activeMobius).toBe(expectedBackupUrl);
-      }
+      expect(await mobiusUrls.matchesBackup(activeMobius)).toBe(true);
     });
 
     test('REG-017: 429 during failback exhausts retry budget, stays on backup', async () => {
@@ -191,11 +169,7 @@ export function registrationFailoverTests() {
       const page = testManager.page;
 
       // Device is on backup from REG-006
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(await getActiveMobiusUrl(page), backupWsUrls)).toBe(true);
-      } else {
-        expect(await getActiveMobiusUrl(page)).toBe(expectedBackupUrl);
-      }
+      expect(await mobiusUrls.matchesBackup(await getActiveMobiusUrl(page))).toBe(true);
 
       // Switch to failback-429 phase — primary POSTs get 429, backup POSTs pass through
       phase = 'failback-429';
@@ -235,11 +209,7 @@ export function registrationFailoverTests() {
       expect(failback429Attempts).toBeGreaterThanOrEqual(5);
 
       // Device must still be on backup — failback should have given up
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(await getActiveMobiusUrl(page), backupWsUrls)).toBe(true);
-      } else {
-        expect(await getActiveMobiusUrl(page)).toBe(expectedBackupUrl);
-      }
+      expect(await mobiusUrls.matchesBackup(await getActiveMobiusUrl(page))).toBe(true);
       await expect
         .poll(() => isLineRegistered(page), {
           message: 'Line should remain registered on backup after failback 429 exhaustion',
@@ -266,11 +236,7 @@ export function registrationFailoverTests() {
 
       // Record the backup URL from REG-006
       const backupUrl = await getActiveMobiusUrl(page);
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(backupUrl, backupWsUrls)).toBe(true);
-      } else {
-        expect(backupUrl).toBe(expectedBackupUrl);
-      }
+      expect(await mobiusUrls.matchesBackup(backupUrl)).toBe(true);
 
       // Switch to failback phase — all registration POSTs now succeed
       phase = 'failback';
@@ -310,11 +276,7 @@ export function registrationFailoverTests() {
 
       // Verify moved from backup to primary
       const newActiveMobiusUrl = await getActiveMobiusUrl(page);
-      if (mobiusWsMode) {
-        expect(isKnownWsUrl(newActiveMobiusUrl, primaryWsUrls)).toBe(true);
-      } else {
-        expect(newActiveMobiusUrl).toBe(expectedPrimaryUrl);
-      }
+      expect(await mobiusUrls.matchesPrimary(newActiveMobiusUrl)).toBe(true);
     });
   });
 }

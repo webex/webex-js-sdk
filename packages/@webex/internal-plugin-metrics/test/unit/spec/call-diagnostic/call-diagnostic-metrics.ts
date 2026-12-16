@@ -4,14 +4,6 @@ import {assert} from '@webex/test-helper-chai';
 import {WebexHttpError} from '@webex/webex-core';
 import {BrowserDetection} from '@webex/common';
 import window from 'global/window';
-import {
-  CallDiagnosticLatencies,
-  CallDiagnosticMetrics,
-  getOSNameInternal,
-  CallDiagnosticUtils,
-  AutomatedUserUtils,
-  config,
-} from '@webex/internal-plugin-metrics';
 import uuid from 'uuid';
 import {omit} from 'lodash';
 import {glob} from 'glob';
@@ -20,6 +12,14 @@ import {
   ClientEmailInput,
   ClientUserNameInput,
 } from '@webex/internal-plugin-metrics/src/metrics.types';
+import {
+  CallDiagnosticLatencies,
+  CallDiagnosticMetrics,
+  getOSNameInternal,
+  CallDiagnosticUtils,
+  AutomatedUserUtils,
+  config,
+} from '../../../../src';
 
 //@ts-ignore
 global.window = {location: {hostname: 'whatever'}};
@@ -4647,7 +4647,397 @@ describe('internal-plugin-metrics', () => {
       });
     });
 
+    describe('#auth diagnostics', () => {
+      const authNames = [
+        'client.sign-in.start',
+        'client.idbroker.authorize.request',
+        'client.sign-in.end',
+      ];
+      const triggeredTime = '2026-11-17T12:00:00.000Z';
+      const getAuthArgs = (name = 'client.sign-in.start', preLoginId = undefined) => ({
+        name,
+        options: {
+          diagnosticType: 'auth' as const,
+          correlationId: 'auth-correlation-id',
+          preLoginId,
+          triggeredTime,
+        },
+        payload: {
+          loginInfo: {loginType: 'web-client', method: 'social', signInSignUpType: 'sign-in'},
+          eventData: {oauthProvider: 'google'},
+          telemetryOptOut: 'manual',
+        },
+      });
+      const expectedAuthEvent = (name) => ({
+        name,
+        canProceed: true,
+        identifiers: {
+          correlationId: 'auth-correlation-id',
+          deviceId: 'deviceUrl',
+          orgId: 'orgId',
+          userId: 'userId',
+          machineId: 'machineId',
+        },
+        eventData: {webClientDomain: 'whatever', oauthProvider: 'google'},
+        loginType: 'login-ci',
+        telemetryOptOut: 'manual',
+        isAutomatedUser: false,
+        userActivation: {hasBeenActive: true, isActive: false},
+        loginInfo: {loginType: 'web-client', method: 'social', signInSignUpType: 'sign-in'},
+      });
+
+      beforeEach(() => {
+        cd.setDeviceInfo({...webex.internal.device, config: {installationId: 'machineId'}});
+        cd.setMercuryConnectedStatus(true);
+        webex.meetings.config.metrics.webClientPreload = true;
+        sinon.stub(cd, 'getUserActivation').returns({hasBeenActive: true, isActive: false});
+      });
+
+      authNames.forEach((name) => {
+        [undefined, 'pre-login-id'].forEach((preLoginId) => {
+          it(`builds auth ${name} without meeting context for preLoginId ${preLoginId}`, async () => {
+            const args = getAuthArgs(name, preLoginId);
+            const originalPayload = JSON.parse(JSON.stringify(args.payload));
+            const event = cd.prepareClientEvent(args);
+
+            assert.deepEqual(event.event, expectedAuthEvent(name));
+            assert.deepEqual(event.originTime, {triggered: triggeredTime, sent: 'not_defined_yet'});
+            assert.equal(event.origin.clientInfo.clientType, 'TEAMS_CLIENT');
+            assert.equal(event.origin.clientInfo.subClientType, 'WEB_APP');
+
+            const request = await cd.buildClientEventFetchRequestOptions(args);
+            assert.deepEqual(request.body.metrics[0].eventPayload.event, expectedAuthEvent(name));
+            assert.equal(request.resource, preLoginId ? 'clientmetrics-prelogin' : 'clientmetrics');
+            assert.deepEqual(
+              request.headers,
+              preLoginId ? {authorization: false, 'x-prelogin-userid': preLoginId} : {}
+            );
+            assert.deepEqual(args.payload, originalPayload);
+          });
+
+          it(`submits auth ${name} through the existing transport for preLoginId ${preLoginId}`, async () => {
+            const authenticated = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
+            const preLogin = sinon.stub(cd, 'submitToCallDiagnosticsPreLogin').resolves();
+
+            const args = getAuthArgs(name, preLoginId);
+            await cd.submitClientEvent({
+              ...args,
+              payload: {...args.payload, meetingJoinPhase: 'pre-join'},
+            });
+            if (preLoginId) {
+              assert.calledOnceWithExactly(
+                preLogin,
+                sinon.match({event: expectedAuthEvent(name)}),
+                preLoginId
+              );
+              assert.notProperty(preLogin.firstCall.args[0].event, 'meetingJoinPhase');
+              assert.notCalled(authenticated);
+            } else {
+              assert.calledOnceWithExactly(
+                authenticated,
+                sinon.match({event: expectedAuthEvent(name)})
+              );
+              assert.notProperty(authenticated.firstCall.args[0].event, 'meetingJoinPhase');
+              assert.notCalled(preLogin);
+            }
+          });
+        });
+      });
+
+      [undefined, 'signed-in-user-id'].forEach((userId) => {
+        it(`keeps the common user identifier without a device for userId ${userId}`, () => {
+          cd.setDeviceInfo(undefined);
+          webex.credentials.getUserId = sinon.stub().returns(userId);
+          const event = cd.prepareClientEvent(getAuthArgs('client.sign-in.start', 'pre-login-id'));
+          assert.deepEqual(event.event.identifiers, {
+            correlationId: 'auth-correlation-id',
+            userId,
+          });
+        });
+      });
+
+      authNames.forEach((name) => {
+        [
+          ['anonymous UUID', 'e673e67f-451a-4469-896c-95f43e22d03d'],
+          ['email hash', 'a'.repeat(64)],
+        ].forEach(([identityType, preLoginId]) => {
+          it(`omits unknown userId from auth ${name} with an ${identityType}`, async () => {
+            cd.setDeviceInfo(undefined);
+            webex.canAuthorize = false;
+            webex.credentials.getUserId = sinon.stub().returns(undefined);
+            const args = getAuthArgs(name, preLoginId);
+            const request = await cd.buildClientEventFetchRequestOptions(args);
+            const body = JSON.parse(JSON.stringify(request.body));
+
+            assert.deepEqual(body.metrics[0].eventPayload.event, {
+              ...omit(expectedAuthEvent(name), 'loginType'),
+              identifiers: {correlationId: args.options.correlationId},
+            });
+            assert.notProperty(body.metrics[0].eventPayload.event.identifiers, 'userId');
+            assert.equal(request.resource, 'clientmetrics-prelogin');
+            assert.deepEqual(request.headers, {
+              authorization: false,
+              'x-prelogin-userid': preLoginId,
+            });
+          });
+        });
+      });
+
+      ['credentials', 'device'].forEach((source) => {
+        it(`keeps the known ${source} user UUID instead of the prelogin ID`, async () => {
+          const credentialUserId = '5621cb36-1294-40c3-a3fa-3e10fe803a74';
+          const deviceUserId = 'a16c82f4-ad21-46fa-9ff0-f9609127ab08';
+          const preLoginId = 'a'.repeat(64);
+          cd.setDeviceInfo(source === 'device' ? {userId: deviceUserId} : undefined);
+          webex.credentials.getUserId = sinon.stub().returns(credentialUserId);
+          const args = getAuthArgs('client.sign-in.end', preLoginId);
+          const request = await cd.buildClientEventFetchRequestOptions(args);
+          const body = JSON.parse(JSON.stringify(request.body));
+
+          assert.deepEqual(body.metrics[0].eventPayload.event, {
+            ...expectedAuthEvent(args.name),
+            identifiers: {
+              correlationId: args.options.correlationId,
+              userId: source === 'device' ? deviceUserId : credentialUserId,
+            },
+          });
+          assert.equal(request.resource, 'clientmetrics-prelogin');
+          assert.deepEqual(request.headers, {
+            authorization: false,
+            'x-prelogin-userid': preLoginId,
+          });
+        });
+      });
+
+      it('keeps the prelogin transport ID out of delayed auth events', async () => {
+        const preLoginId = 'a'.repeat(64);
+        const submit = sinon.stub(cd, 'submitToCallDiagnosticsPreLogin').resolves();
+        cd.setDeviceInfo(undefined);
+        webex.canAuthorize = false;
+        webex.credentials.getUserId = sinon.stub().returns(undefined);
+        const args = getAuthArgs('client.sign-in.start', preLoginId);
+
+        await cd.submitClientEvent({...args, delaySubmitEvent: true});
+        assert.notCalled(submit);
+        await cd.submitDelayedClientEvents();
+
+        assert.calledOnceWithExactly(
+          submit,
+          sinon.match({
+            event: {
+              ...omit(expectedAuthEvent(args.name), 'loginType'),
+              identifiers: {correlationId: args.options.correlationId, userId: undefined},
+            },
+            originTime: {triggered: now.toISOString(), sent: 'not_defined_yet'},
+          }),
+          preLoginId
+        );
+        const event = JSON.parse(JSON.stringify(submit.firstCall.args[0]));
+        assert.notProperty(event.event.identifiers, 'userId');
+        assert.deepEqual(cd.delayedClientEvents, []);
+      });
+
+      it('keeps generated errors and supported caller metadata', () => {
+        const generatedError = {name: 'test-error'};
+        const error = new Error('test');
+        sinon.stub(cd, 'generateClientEventErrorPayload').returns([generatedError, false]);
+        const args = getAuthArgs();
+        args.options.rawError = error;
+        args.payload.canProceed = false;
+        args.payload.privacyAndSecurityPermission = {camera: {status: 'GRANTED'}};
+        const event = cd.prepareClientEvent(args);
+        assert.deepEqual(event.event.errors, [generatedError]);
+        assert.isFalse(event.event.canProceed);
+        assert.deepEqual(event.event.privacyAndSecurityPermission, {camera: {status: 'GRANTED'}});
+      });
+
+      [undefined, null, ''].forEach((correlationId) => {
+        it(`rejects auth input without a usable correlation ID: ${correlationId}`, () => {
+          const args = getAuthArgs();
+          args.options.correlationId = correlationId;
+          assert.throws(
+            () => cd.prepareClientEvent(args),
+            'Auth diagnostics require a correlation ID'
+          );
+          assert.notCalled(webex.prepareFetchOptions);
+        });
+      });
+
+      it('omits the caller meeting phase from the auth request', async () => {
+        const args = getAuthArgs();
+        const payload = {...args.payload, canProceed: false, meetingJoinPhase: 'pre-join' as const};
+        const request = await cd.buildClientEventFetchRequestOptions({...args, payload});
+        const body = JSON.parse(JSON.stringify(request.body));
+
+        assert.deepEqual(body.metrics[0].eventPayload.event, {
+          ...expectedAuthEvent(args.name),
+          canProceed: false,
+        });
+        assert.propertyVal(payload, 'meetingJoinPhase', 'pre-join');
+      });
+
+      it('selects the auth builder before the meeting builder', () => {
+        const args = getAuthArgs();
+        const event = cd.prepareClientEvent({
+          ...args,
+          options: {...args.options, meetingId: fakeMeeting.id},
+        });
+
+        assert.deepEqual(event.event, expectedAuthEvent(args.name));
+      });
+
+      it('applies a delayed meeting ID override only to the Call Analyzer event', async () => {
+        const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
+        const args = getAuthArgs();
+        const {origin: expectedAuthOrigin} = cd.prepareClientEvent(args);
+        const overrides = {meetingId: fakeMeeting.id, diagnosticType: undefined};
+
+        await cd.submitClientEvent({
+          name: 'client.alert.displayed',
+          options: {correlationId: 'meeting-correlation-id'},
+          delaySubmitEvent: true,
+        });
+        await cd.submitClientEvent({...args, delaySubmitEvent: true});
+        assert.notCalled(submit);
+
+        await cd.submitDelayedClientEvents(overrides);
+        assert.calledTwice(submit);
+
+        const [meetingEvent] = submit.firstCall.args;
+        const [authEvent] = submit.secondCall.args;
+
+        assert.equal(meetingEvent.event.name, 'client.alert.displayed');
+        assert.equal(meetingEvent.event.identifiers.correlationId, fakeMeeting.correlationId);
+        assert.equal(meetingEvent.event.identifiers.locusUrl, fakeMeeting.locusUrl);
+        assert.deepEqual(meetingEvent.origin, {
+          ...expectedAuthOrigin,
+          environment: fakeMeeting.environment,
+          clientInfo: {
+            ...expectedAuthOrigin.clientInfo,
+            localNetworkPrefix: '192.168.1.80',
+          },
+        });
+        assert.deepEqual(authEvent.event, expectedAuthEvent(args.name));
+        assert.deepEqual(authEvent.origin, expectedAuthOrigin);
+        assert.deepEqual(cd.delayedClientEvents, []);
+
+        await cd.submitDelayedClientEvents(overrides);
+        assert.calledTwice(submit);
+      });
+
+      it('keeps the auth ID and applies shared overrides to both delayed events', async () => {
+        const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
+        const args = getAuthArgs();
+        const overrides = {
+          correlationId: 'preload-correlation-id',
+          diagnosticType: 'auth' as const,
+          vendorId: 'vendor-id',
+        };
+
+        await cd.submitClientEvent({
+          name: args.name,
+          options: {correlationId: ''},
+          delaySubmitEvent: true,
+        });
+        await cd.submitClientEvent({...args, delaySubmitEvent: true});
+        assert.notCalled(submit);
+
+        await cd.submitDelayedClientEvents(overrides);
+
+        assert.calledTwice(submit);
+        assert.deepEqual(
+          submit.args.map(([event]) => ({
+            name: event.event.name,
+            correlationId: event.event.identifiers.correlationId,
+            meetingJoinPhase: event.event.meetingJoinPhase,
+            vendorId: event.origin.clientInfo.vendorId,
+          })),
+          [
+            {
+              name: args.name,
+              correlationId: overrides.correlationId,
+              meetingJoinPhase: 'pre-join',
+              vendorId: overrides.vendorId,
+            },
+            {
+              name: args.name,
+              correlationId: args.options.correlationId,
+              meetingJoinPhase: undefined,
+              vendorId: overrides.vendorId,
+            },
+          ]
+        );
+      });
+
+      it('keeps auth mode and trigger time through delayed submission', async () => {
+        const submit = sinon.stub(cd, 'submitToCallDiagnostics').resolves();
+        const args = getAuthArgs();
+        await cd.submitClientEvent({
+          ...args,
+          payload: {...args.payload, meetingJoinPhase: 'pre-join'},
+          delaySubmitEvent: true,
+        });
+        assert.notCalled(submit);
+        await cd.submitDelayedClientEvents();
+        assert.calledOnceWithExactly(
+          submit,
+          sinon.match({
+            event: expectedAuthEvent(args.name),
+            originTime: {triggered: now.toISOString(), sent: 'not_defined_yet'},
+          })
+        );
+        assert.notProperty(submit.firstCall.args[0].event, 'meetingJoinPhase');
+        assert.deepEqual(cd.delayedClientEvents, []);
+      });
+    });
+
     describe('#buildClientEventFetchRequestOptions', () => {
+      ['client.sign-in.start', 'client.idbroker.authorize.request', 'client.sign-in.end'].forEach(
+        (name) => {
+          [undefined, 'pre-login-id'].forEach((preLoginId) => {
+            it(`preserves the phase default for existing ${name} callers`, () => {
+              const event = cd.prepareClientEvent({
+                name,
+                options: {correlationId: 'meeting-correlation-id', preLoginId},
+              });
+              assert.equal(event.event.meetingJoinPhase, 'pre-join');
+            });
+          });
+        }
+      );
+
+      it('keeps a caller-supplied meeting phase in a legacy request', async () => {
+        const request = await cd.buildClientEventFetchRequestOptions({
+          name: 'client.sign-in.start',
+          options: {correlationId: 'meeting-correlation-id'},
+          payload: {meetingJoinPhase: 'join'},
+        });
+
+        assert.equal(request.body.metrics[0].eventPayload.event.meetingJoinPhase, 'join');
+      });
+
+      it('preserves an explicit meeting phase for a pre-meeting caller', () => {
+        const event = cd.prepareClientEvent({
+          name: 'client.sign-in.end',
+          options: {
+            correlationId: 'meeting-correlation-id',
+            meetingJoinPhase: 'join',
+          },
+        });
+        assert.equal(event.event.meetingJoinPhase, 'join');
+      });
+
+      it('preserves the phase for events associated with a meeting', () => {
+        const event = cd.prepareClientEvent({
+          name: 'client.sign-in.end',
+          options: {
+            meetingId: fakeMeeting.id,
+            meetingJoinPhase: 'join',
+          },
+        });
+        assert.equal(event.event.meetingJoinPhase, 'join');
+      });
+
       it('should add the locusCluster option to a pre-meeting event', async () => {
         const fetchOptions = await cd.buildClientEventFetchRequestOptions({
           name: 'client.interstitial-window.launched',
@@ -4872,7 +5262,10 @@ describe('internal-plugin-metrics', () => {
           options,
         });
 
-        assert.equal(fetchOptions.body.metrics[0].eventPayload.event.meetingJoinPhase, 'in-meeting');
+        assert.equal(
+          fetchOptions.body.metrics[0].eventPayload.event.meetingJoinPhase,
+          'in-meeting'
+        );
       });
 
       it('prioritizes meetingJoinPhase from options over meeting callStateForMetrics', async () => {

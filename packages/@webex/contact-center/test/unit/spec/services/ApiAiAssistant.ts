@@ -71,7 +71,7 @@ describe('ApiAIAssistant', () => {
       request: jest.fn(),
       internal: {
         services: {
-          get: jest.fn().mockReturnValue('https://api.wxcc-us1.cisco.com'),
+          get: jest.fn((name) => name === 'wcc-api-gateway' ? 'https://api.wxcc-us1.cisco.com' : undefined),
         },
         newMetrics: {
           submitBehavioralEvent: jest.fn(),
@@ -168,6 +168,40 @@ describe('ApiAIAssistant', () => {
     expect(apiAIAssistant.resolveFromRtdEvent('POST_CALL_SUMMARY', 'conversation-1', {})).toBe(
       'not-found'
     );
+  });
+
+  it('keeps a new RTD request when the previous session request fails late', async () => {
+    let rejectOldRequest: (error: Error) => void;
+    (mockWebex.request as jest.Mock)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectOldRequest = reject;
+          })
+      )
+      .mockResolvedValueOnce({body: {accepted: true}});
+    const options = {
+      correlationId: 'conversation-1',
+      rtdEventType: 'POST_CALL_SUMMARY',
+      timeoutMs: 15000,
+      createTimeoutError: () => new Error('TIMEOUT'),
+      agentId: 'agent-1',
+      interactionId: 'interaction-1',
+      eventType: 'CTI_EVENT' as any,
+      eventName: 'GET_POST_CALL_SUMMARY' as any,
+    };
+    const oldRequest = apiAIAssistant.requestAndWaitForRtd(options);
+    await Promise.resolve();
+    apiAIAssistant.clearAllRtdRequests();
+    await expect(oldRequest).rejects.toThrow('RTD request cleared');
+
+    const newRequest = apiAIAssistant.requestAndWaitForRtd(options);
+    rejectOldRequest(new Error('HTTP_FAILED'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(apiAIAssistant.resolveFromRtdEvent('POST_CALL_SUMMARY', 'conversation-1', {})).toBe(
+      'resolved'
+    );
+    await expect(newRequest).resolves.toEqual({});
   });
 
 
@@ -344,8 +378,20 @@ describe('ApiAIAssistant', () => {
     });
   });
 
+  it.each(['', '/'])('reads the discovered AI service ending in "%s" after routing changes', (suffix) => {
+    let region = 'loadus1';
+    (mockWebex.internal.services.get as jest.Mock).mockImplementation((name) =>
+      name === 'api-ai-assistant' ? `https://api-ai-assistant.${region}.ciscoccservice.com${suffix}` : undefined
+    );
+    expect(apiAIAssistant['getBaseUrl']()).toBe('https://api-ai-assistant.loadus1.ciscoccservice.com');
+    region = 'loadus2';
+    expect(apiAIAssistant['getBaseUrl']()).toBe('https://api-ai-assistant.loadus2.ciscoccservice.com');
+  });
+
   it('should fail when base URL mapping is not available', async () => {
-    (mockWebex.internal.services.get as jest.Mock).mockReturnValue('https://unknown-host.invalid');
+    (mockWebex.internal.services.get as jest.Mock).mockImplementation((name) =>
+      name === 'wcc-api-gateway' ? 'https://unknown-host.invalid' : undefined
+    );
 
     let failed = false;
     try {

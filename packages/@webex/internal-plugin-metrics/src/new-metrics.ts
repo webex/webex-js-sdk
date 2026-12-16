@@ -16,7 +16,8 @@ import {
   MetricEventProduct,
   MetricEventAgent,
   MetricEventVerb,
-  ClientEvent,
+  SubmitClientEventArgs,
+  LegacyClientEventArgs,
   FeatureEvent,
   EventPayload,
   MediaQualityEvent,
@@ -374,15 +375,12 @@ class Metrics extends WebexPlugin {
    * @public
    * @param args
    */
-  public submitClientEvent({
-    name,
-    payload,
-    options,
-  }: {
-    name: ClientEvent['name'];
-    payload?: RecursivePartial<ClientEvent['payload']>;
-    options?: SubmitClientEventOptions;
-  }): Promise<any> {
+  public submitClientEvent(args: SubmitClientEventArgs): Promise<any>;
+  // Keep the legacy signature last for callers that use Parameters to get the argument type.
+  public submitClientEvent(args: LegacyClientEventArgs): Promise<any>;
+
+  /** Enrich client events with permission data after the SDK is ready. */
+  public submitClientEvent({name, payload, options}: SubmitClientEventArgs): Promise<any> {
     if (!this.isReady) {
       // @ts-ignore
       this.webex.logger.log(
@@ -490,15 +488,16 @@ class Metrics extends WebexPlugin {
    * @param {Object} arg.options - other options
    * @returns {Promise} promise that resolves to options to be used with fetch
    */
+  public buildClientEventFetchRequestOptions(args: SubmitClientEventArgs): Promise<any>;
+  // Follow the same signature order as submitClientEvent.
+  public buildClientEventFetchRequestOptions(args: LegacyClientEventArgs): Promise<any>;
+
+  /** Forward the event options to the diagnostic request builder. */
   public async buildClientEventFetchRequestOptions({
     name,
     payload,
     options,
-  }: {
-    name: ClientEvent['name'];
-    payload?: RecursivePartial<ClientEvent['payload']>;
-    options?: SubmitClientEventOptions;
-  }): Promise<any> {
+  }: SubmitClientEventArgs): Promise<any> {
     return this.callDiagnosticMetrics.buildClientEventFetchRequestOptions({
       name,
       payload,

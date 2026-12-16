@@ -11,3 +11,16 @@ export const POST_ACTION_SETTLE_MS = 5000;
 
 // Suite-level timeout for multi-user transfer describe blocks.
 export const TRANSFER_SUITE_TIMEOUT = 240000;
+
+// OAuth setup project. The developer portal is slow (~40-60s for one login) and every
+// role authenticates in parallel, so these sit well above the general UI timeouts.
+export const OAUTH_SETUP_TIMEOUT = 600000; // Whole setup step, all roles
+export const OAUTH_NAV_TIMEOUT = 60000;
+export const OAUTH_NAV_RETRY_BACKOFF = 2000; // Multiplied by the attempt number
+export const OAUTH_ELEMENT_TIMEOUT = 90000;
+export const OAUTH_CLICK_TIMEOUT = 15000;
+export const OAUTH_COOKIE_BANNER_TIMEOUT = 5000;
+export const OAUTH_TOKEN_DIALOG_TIMEOUT = 90000; // Budget for the whole copy-icon retry loop
+export const OAUTH_TOKEN_DIALOG_POLL_TIMEOUT = 4000; // One copy-icon click before retrying
+export const OAUTH_LOGIN_REDIRECT_TIMEOUT = 120000;
+export const OAUTH_TOKEN_RESPONSE_TIMEOUT = 30000;
