@@ -15,7 +15,6 @@ export const DEFAULT_SESSION_TIMER = 1000 * 60 * 10;
 export const MAX_CALL_KEEPALIVE_RETRY_COUNT = 4;
 export const DEVICES_ENDPOINT_RESOURCE = 'devices';
 export const DISCOVERY_URL = 'https://sqdiscovery.webex.com/region';
-export const UNKNOWN_CODEC = 'unknown';
 export const DUMMY_METRICS = {
   'rtp-rxstat': {
     Dur: 0,
@@ -25,7 +24,7 @@ export const DUMMY_METRICS = {
     LostPkt: 0,
     AvgJit: 0,
     VQMetrics: {
-      VoRxCodec: UNKNOWN_CODEC,
+      VoRxCodec: 'unknown',
       VoPktSizeMs: 0,
       maxJitter: 0,
       VoOneWayDelayMs: 0,
@@ -38,7 +37,7 @@ export const DUMMY_METRICS = {
     Pkt: 0,
     Oct: 0,
     VQMetrics: {
-      VoTxCodec: UNKNOWN_CODEC,
+      VoTxCodec: 'unknown',
       rtpBitRate: 0,
     },
   },

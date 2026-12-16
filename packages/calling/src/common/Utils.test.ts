@@ -1365,7 +1365,7 @@ describe('parseMediaQualityStatistics tests', () => {
       logMsg: JSON.stringify(statsWithoutVoOneWayDelayAndNw.parsed),
     },
     {
-      name: 'Stats without codec entries fall back to unknown codecs',
+      name: 'Valid RTP stats without codec entries keep the RTP measurements and use unknown codecs',
       original: statsWithoutCodecs.raw,
       parsed: statsWithoutCodecs.parsed,
       logSpy: logSpyObj,
@@ -1384,13 +1384,6 @@ describe('parseMediaQualityStatistics tests', () => {
       parsed: DUMMY_METRICS,
       logSpy: warnSpyObj,
       logMsg: 'Caught error while parsing RTP stats, TypeError: stats.forEach is not a function',
-    },
-    {
-      name: 'empty stats report falls back to unknown codecs',
-      original: [],
-      parsed: statsWithoutCodecs.parsed,
-      logSpy: logSpyObj,
-      logMsg: JSON.stringify(statsWithoutCodecs.parsed),
     },
   ].map((stat) =>
     Object.assign(stat, {

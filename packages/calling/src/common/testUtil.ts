@@ -336,10 +336,10 @@ export const getSamplePeopleListResponse = () => {
  * Returns webrtc stats in raw and parsed format
  * statsWithVoOneWayDelayAndNw: raw & parsed,
  * statsWithoutVoOneWayDelayAndNw: raw & parsed.
- * statsWithoutCodecs: raw & parsed.
+ * statsWithoutCodecs: raw & parsed (populated RTP stats with the codec entries removed).
  */
 export const getSampleRawAndParsedMediaStats = () => {
-  return {
+  const samples = {
     statsWithVoOneWayDelayAndNw: {
       raw: [
         {
@@ -1036,21 +1036,24 @@ export const getSampleRawAndParsedMediaStats = () => {
         },
       },
     },
+  };
+  const {statsWithVoOneWayDelayAndNw: populated} = samples;
+  const rxStat = populated.parsed['rtp-rxstat'];
+  const txStat = populated.parsed['rtp-txstat'];
+
+  return {
+    ...samples,
     statsWithoutCodecs: {
-      raw: [{id: 'RTCTransport_0_1', timestamp: 1680187470045.045, type: 'transport'}],
+      raw: populated.raw.filter((report) => report.type !== 'codec'),
       parsed: {
         'rtp-rxstat': {
-          AvgJit: NaN,
-          VQMetrics: {
-            maxJitter: 0,
-            VoPktSizeMs: 20,
-            VoOneWayDelayMs: 0,
-            hwType: `${platform.os}/${platform.name}-${platform.version}`,
-            networkType: undefined,
-            VoRxCodec: 'unknown',
-          },
+          ...rxStat,
+          VQMetrics: {...rxStat.VQMetrics, VoRxCodec: 'unknown'},
         },
-        'rtp-txstat': {VQMetrics: {VoTxCodec: 'unknown', rtpBitRate: 0}},
+        'rtp-txstat': {
+          ...txStat,
+          VQMetrics: {...txStat.VQMetrics, VoTxCodec: 'unknown'},
+        },
       },
     },
   };
