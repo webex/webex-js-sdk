@@ -20,6 +20,12 @@ import {DialPlan} from '../config/types';
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+/** Returns whether a value is a non-null object with a string `type` field (a valid WS frame). */
+export const isTypedFrame = (
+  value: unknown
+): value is Record<string, unknown> & {type: string} =>
+  isRecord(value) && typeof value.type === 'string';
+
 const MAX_SANITIZED_OBSERVABILITY_VALUE_LENGTH = 200;
 
 /**

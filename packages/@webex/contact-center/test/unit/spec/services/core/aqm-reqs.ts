@@ -418,6 +418,12 @@ describe('AqmReqs', () => {
       );
     });
 
+    it('does not throw when onMessage receives a malformed JSON frame', () => {
+      expect(() => {
+        webSocketManagerInstance.emit('message', 'not-json');
+      }).not.toThrow();
+    });
+
     it('should correctly print bind object', () => {
       const bind = {
         type: 'RoutingMessage',

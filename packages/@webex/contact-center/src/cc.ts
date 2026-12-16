@@ -1610,7 +1610,12 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * @param {string} event The raw websocket event message
    */
   private handleWebsocketMessage = (event: string) => {
-    const eventData = JSON.parse(event);
+    let eventData: Record<string, unknown>;
+    try {
+      eventData = JSON.parse(event);
+    } catch {
+      return;
+    }
     // Re-emit all the events related to agent except keep-alives. Only event names present in
     // the typed CC_EVENTS allow-list are emitted; unknown/server-injected types are ignored.
     if (

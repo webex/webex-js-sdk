@@ -297,7 +297,12 @@ export default class AqmReqs {
    * @returns
    */
   private readonly onMessage = (msg: any) => {
-    const event = JSON.parse(msg);
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(msg);
+    } catch {
+      return;
+    }
     if (event.type === 'Welcome') {
       LoggerProxy.info(`Welcome message from Notifs Websocket`, {
         module: AQM_REQS_FILE,

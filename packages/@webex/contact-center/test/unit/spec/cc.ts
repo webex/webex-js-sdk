@@ -5232,6 +5232,10 @@ describe('webex.cc', () => {
         }
       }
     );
+
+    it('does not throw when handleWebsocketMessage receives a malformed JSON frame', () => {
+      expect(() => messageCallback('not-json')).not.toThrow();
+    });
   });
 
   describe('API property exposure', () => {

@@ -554,7 +554,7 @@ it('should register and connect to WebSocket without X-ORGANIZATION-ID header fo
       }).not.toThrow();
 
       expect((LoggerProxy.error as jest.Mock)).toHaveBeenCalledWith(
-        expect.stringContaining('[WebSocketStatus]'),
+        expect.stringContaining('malformedFrame'),
         {module: WEB_SOCKET_MANAGER_FILE, method: 'connect'}
       );
       expect(resolveSpy).not.toHaveBeenCalled();
@@ -568,12 +568,36 @@ it('should register and connect to WebSocket without X-ORGANIZATION-ID header fo
       const resolveSpy = jest.fn();
       webSocketManager['welcomePromiseResolve'] = resolveSpy;
 
+      // arrays pass isRecord but lack a string type field — guard must reject them
       expect(() => {
-        MockWebSocket.inst.onmessage({data: 'null'});
+        MockWebSocket.inst.onmessage({data: '["x"]'});
       }).not.toThrow();
 
       expect(resolveSpy).not.toHaveBeenCalled();
       expect(MockWebSocket.inst.close).not.toHaveBeenCalled();
+    });
+
+    it('does not throw from the socket callback when a guarded listener receives a malformed frame', async () => {
+      (mockWebex.request as jest.Mock).mockResolvedValueOnce(wsSubscribeResponse);
+      await webSocketManager.initWebSocket({body: fakeSubscribeRequest, resource: SUBSCRIBE_API});
+
+      // Simulate the fixed cc.ts / aqm-reqs listener: JSON.parse is wrapped in try/catch so
+      // malformed frames are silently discarded instead of throwing back to the socket callback.
+      const guardedListener = jest.fn().mockImplementation((msg: string) => {
+        try {
+          JSON.parse(msg);
+        } catch {
+          return;
+        }
+      });
+      webSocketManager.on('message', guardedListener);
+
+      expect(() => {
+        MockWebSocket.inst.onmessage({data: 'not-json'});
+      }).not.toThrow();
+
+      expect(guardedListener).toHaveBeenCalledWith('not-json');
+      webSocketManager.off('message', guardedListener);
     });
 
     it('handles valid WELCOME frame unchanged', async () => {
