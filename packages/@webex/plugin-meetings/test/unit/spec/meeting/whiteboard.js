@@ -1273,9 +1273,20 @@ describe('Meeting whiteboard start permission', () => {
       expected: 'denied',
     },
     {
-      name: 'waits for a missing whiteboard policy field',
+      name: 'allows sharing when the received policies omit the optional whiteboard field',
+      selfUserPolicies: {supportVideo: true},
+      expected: 'allowed',
+    },
+    {
+      name: 'allows sharing with a null whiteboard policy and a sharing capability',
+      selfUserPolicies: {supportWhiteboard: null},
+      expected: 'allowed',
+    },
+    {
+      name: 'still requires the sharing capability if the optional whiteboard field is omitted',
       selfUserPolicies: {},
-      expected: 'pending',
+      inMeetingActions: {canShareWhiteBoard: false},
+      expected: 'denied',
     },
     {
       name: 'waits for a missing policy response',
@@ -1309,6 +1320,26 @@ describe('Meeting whiteboard start permission', () => {
       assert.strictEqual(Meeting.prototype.getWhiteboardStartPermission.call(meeting), expected);
     });
   }
+
+  it('starts one permission lookup when a late join is still synchronizing its presentation', () => {
+    const extraParams = {locale: 'en_US'};
+    const meeting = {
+      locusId: 'active-locus',
+      whiteboardController: {hasSharingAdapter: true},
+      meetingInfoExtraParams: extraParams,
+      getWhiteboardSnapshot: sinon.stub().returns({status: 'synchronizing'}),
+      getWhiteboardStartPermission: Meeting.prototype.getWhiteboardStartPermission,
+      fetchMeetingInfo: sinon.stub().resolves(),
+    };
+
+    Meeting.prototype.refreshWhiteboardStartPermission.call(meeting);
+    assert.calledOnceWithExactly(meeting.fetchMeetingInfo, {extraParams});
+
+    meeting.getWhiteboardSnapshot.returns({status: 'ready', startPermission: 'pending'});
+    Meeting.prototype.refreshWhiteboardStartPermission.call(meeting);
+
+    assert.calledOnceWithExactly(meeting.fetchMeetingInfo, {extraParams});
+  });
 });
 
 describe('Meeting whiteboard PDF download permission', () => {
@@ -1466,6 +1497,10 @@ describe('Whiteboard SDK host session', () => {
       const frame = document.createElement('iframe');
       const host = frame.ownerDocument.defaultView;
       const editorOrigin = 'https://whiteboard.webex.com';
+      let startPermission = 'pending';
+      const fetchMeetingInfo = sandbox.stub().callsFake(async () => {
+        startPermission = 'allowed';
+      });
 
       webex.internal.services.get = sandbox.stub().returns(editorOrigin);
       Object.assign(webex.internal.device, {registered: true, orgId: 'local-org', settings: {}});
@@ -1475,13 +1510,16 @@ describe('Whiteboard SDK host session', () => {
 
       const meeting = {
         selfId: 'viewer',
+        locusId: 'active-locus',
         meetingInfo: {orgId: 'local-org'},
+        fetchMeetingInfo,
         getWebexObject: () => webex,
         canDownloadWhiteboardPdf: Meeting.prototype.canDownloadWhiteboardPdf,
+        refreshWhiteboardStartPermission: Meeting.prototype.refreshWhiteboardStartPermission,
         getWhiteboardSnapshot: () => ({
           status: 'ready',
           hasContentShare: false,
-          startPermission: 'allowed',
+          startPermission,
           share: {boardUrl, memberId: 'presenter'},
           memberId: 'viewer',
           deviceId: 'viewer-device',
@@ -1505,9 +1543,9 @@ describe('Whiteboard SDK host session', () => {
         assert.deepEqual(facade.getState(), {
           status: 'ready',
           hasShare: true,
-          canStartSharing,
+          canStartSharing: false,
           canStopSharing: false,
-          ...(canStartSharing ? {} : {startBlockedReason: 'unavailable'}),
+          startBlockedReason: canStartSharing ? 'pending' : 'unavailable',
         });
         assert.notCalled(webex.internal.services.get);
         const opening = facade.open({iframe: frame});
@@ -1554,8 +1592,12 @@ describe('Whiteboard SDK host session', () => {
         receiveFromEditor({method: 'whiteboard.onLoadComplete', id: 'loaded', params: {boardUrl}});
         receiveFromEditor({method: 'whiteboard.onWhiteboardLoaded'});
         assert.deepEqual(await opening, {status: 'ready', canStopSharing: false});
+        assert.propertyVal(facade.getState(), 'canStartSharing', canStartSharing);
 
-        if (!canStartSharing) {
+        if (canStartSharing) {
+          assert.calledOnce(fetchMeetingInfo);
+        } else {
+          assert.notCalled(fetchMeetingInfo);
           const error = await assert.isRejected(facade.createAndShare());
 
           assert.propertyVal(error, 'code', 'WHITEBOARD_UNAVAILABLE');

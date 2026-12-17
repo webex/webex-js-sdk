@@ -1035,32 +1035,22 @@ describe('plugin-meetings', () => {
     });
 
     describe('canShareWhiteBoard', () => {
-      it('works as expected', () => {
-        assert.deepEqual(
-          MeetingUtil.canShareWhiteBoard(['SHARE_WHITEBOARD'], {
-            [SELF_POLICY.SUPPORT_WHITEBOARD]: true,
-          }),
-          true
-        );
-        assert.deepEqual(
-          MeetingUtil.canShareWhiteBoard([], {
-            [SELF_POLICY.SUPPORT_WHITEBOARD]: true,
-          }),
-          false
-        );
-        assert.deepEqual(
-          MeetingUtil.canShareWhiteBoard(['SHARE_WHITEBOARD'], {
-            [SELF_POLICY.SUPPORT_WHITEBOARD]: false,
-          }),
-          false
-        );
-        assert.deepEqual(
-          MeetingUtil.canShareWhiteBoard([], {
-            [SELF_POLICY.SUPPORT_WHITEBOARD]: false,
-          }),
-          false
-        );
-        assert.deepEqual(MeetingUtil.canShareWhiteBoard(['SHARE_WHITEBOARD'], undefined), false);
+      const whiteboardHint = ['SHARE_WHITEBOARD'];
+      const policyWithPermission = (permission) => ({[SELF_POLICY.SUPPORT_WHITEBOARD]: permission});
+
+      [
+        ['allows a grant with a display hint', whiteboardHint, policyWithPermission(true), true],
+        ['allows an unset flag in received policies', whiteboardHint, {}, true],
+        ['allows a null flag in received policy', whiteboardHint, policyWithPermission(null), true],
+        ['requires the display hint', [], policyWithPermission(true), false],
+        ['denies an explicit restriction', whiteboardHint, policyWithPermission(false), false],
+        ['denies a malformed flag', whiteboardHint, policyWithPermission('true'), false],
+        ['requires a policy response', whiteboardHint, undefined, false],
+        ['denies a malformed policy response', whiteboardHint, [], false],
+      ].forEach(([name, displayHints, policies, expected]) => {
+        it(name, () => {
+          assert.strictEqual(MeetingUtil.canShareWhiteBoard(displayHints, policies), expected);
+        });
       });
     });
 

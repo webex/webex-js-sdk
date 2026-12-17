@@ -126,7 +126,10 @@ editor's parent-origin policy on that URL. Record the origin and build revision 
    both.
 2. With screen sharing idle, confirm the presenter has `canStartSharing: true` and click
    **New Whiteboard**. Verify that both sample instances open the same board automatically.
-3. Check drawing in both directions, persisted content after reopening, late join, and reconnect.
+3. Check drawing in both directions, persisted content after reopening, and reconnect. Have an
+   eligible participant join after the board is already shared. Verify that the current board
+   opens automatically and **New Whiteboard** becomes available when their sharing permission
+   resolves. Click it and verify that everyone switches to the newly confirmed board.
 4. Repeat with a published screen share. For an eligible participant, verify that **New Whiteboard**
    remains available and its note explains that it can replace the active share. Click it without
    an extra confirmation or a preliminary Stop. Both samples must switch only when Locus confirms

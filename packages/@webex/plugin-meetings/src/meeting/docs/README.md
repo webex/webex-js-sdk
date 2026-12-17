@@ -202,6 +202,13 @@ policy changes by opening a new editor. Customer applications use the existing `
 example](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md) uses
 the same facade and events as the Meetings sample.
 
+Viewing an active board and starting a new board use separate permissions. After joining, the SDK
+can fetch missing start permissions while the presentation is synchronizing. An app that first
+opens the editor after joining can also trigger this lookup. The SDK requires the Locus
+`SHARE_WHITEBOARD` display hint and a participant policy response. An omitted or null
+`supportWhiteboard` field within a received policy response uses the service default. Explicit
+participant and meeting restrictions still apply.
+
 The production start route uses the approved editor on a trusted HTTPS `*.webex.com` app origin.
 An eligible `createAndShare()` request creates a fresh board and can replace an active screen share
 or whiteboard. The currently presenting participant and other eligible participants use the same

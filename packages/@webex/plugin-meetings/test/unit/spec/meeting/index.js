@@ -15383,13 +15383,15 @@ describe('plugin-meetings', () => {
             {
               actionName: 'canShareWhiteBoard',
               requiredDisplayHints: [DISPLAY_HINTS.SHARE_WHITEBOARD],
-              requiredPolicies: [SELF_POLICY.SUPPORT_WHITEBOARD],
+              requiredPolicies: [],
+              requiresPolicyResponse: true,
             },
           ],
           ({
             actionName,
             requiredDisplayHints,
             requiredPolicies,
+            requiresPolicyResponse,
             enableUnifiedMeetings,
             meetingInfo,
             arePolicyRestrictionsSupported,
@@ -15443,7 +15445,7 @@ describe('plugin-meetings', () => {
               meeting.userDisplayHints = requiredDisplayHints;
               meeting.selfUserPolicies = undefined;
 
-              if (requiredPolicies) {
+              if (requiredPolicies && !requiresPolicyResponse) {
                 meeting.selfUserPolicies = {};
               }
               meeting.meetingInfo = isUndefined(meetingInfo) ? {some: 'info'} : meetingInfo;

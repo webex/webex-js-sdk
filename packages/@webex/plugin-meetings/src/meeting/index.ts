@@ -1955,6 +1955,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
           if (!editorUrl) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
 
+          this.refreshWhiteboardStartPermission();
           const self = this.members.membersCollection.get(this.selfId);
           const session = createHostWhiteboardSession(webex, boardUrl, self?.name, () =>
             this.canDownloadWhiteboardPdf(boardUrl)
@@ -2042,14 +2043,15 @@ export default class Meeting extends StatelessWebexPlugin {
     const supportWhiteboard = this.selfUserPolicies?.supportWhiteboard;
     const canShareWhiteBoard = this.inMeetingActions?.canShareWhiteBoard;
 
-    if (supportWhiteboard === false) return 'denied';
-    if (supportWhiteboard == null || canShareWhiteBoard == null) return 'pending';
+    if (supportWhiteboard != null && supportWhiteboard !== true) return 'denied';
+    if (this.selfUserPolicies == null || canShareWhiteBoard == null) return 'pending';
 
     return canShareWhiteBoard ? 'allowed' : 'denied';
   }
 
   /**
    * Fetch missing sharing permission once a supported meeting has a joined Locus ID.
+   * The lookup can run while the presentation is synchronizing.
    * Calls to getState() stay synchronous and never initiate a request.
    * @returns {void}
    */
@@ -2064,7 +2066,12 @@ export default class Meeting extends StatelessWebexPlugin {
     }
     const snapshot = this.getWhiteboardSnapshot();
 
-    if (snapshot.status !== 'ready' || snapshot.startPermission !== 'pending') return;
+    if (snapshot.status === 'unavailable') return;
+
+    const permission =
+      snapshot.status === 'ready' ? snapshot.startPermission : this.getWhiteboardStartPermission();
+
+    if (permission !== 'pending') return;
     this.whiteboardPermissionLookupLocusId = this.locusId;
     this.fetchMeetingInfo({extraParams: this.meetingInfoExtraParams}).catch(() => undefined);
   }
