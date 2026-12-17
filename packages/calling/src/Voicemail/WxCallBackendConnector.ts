@@ -68,6 +68,12 @@ type CxapiVoiceMessage = {
   cloudTranscriptionContent?: CxapiTranscript;
 };
 
+const VOICEMAIL_FAILURE_SECRET = /contentURI|kmsURI|X-Amz-|kms:\/\/|KMS_REQUEST:\s+\S+\s+\S+/i;
+
+function readErrorString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
 /**
  * Webex Calling voicemail transport.
  */
@@ -583,10 +589,10 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
   ): Promise<VoicemailResponseEvent> {
     const details = error as {statusCode?: number; name?: string; message?: string};
     const statusCode = details?.statusCode;
-    const name = typeof details?.name === 'string' ? details.name : undefined;
-    let errorMessage = typeof details?.message === 'string' ? details.message : undefined;
+    const name = readErrorString(details?.name);
+    let errorMessage = readErrorString(details?.message);
 
-    if (errorMessage && /contentURI|kmsURI|X-Amz-/i.test(errorMessage)) {
+    if (errorMessage && VOICEMAIL_FAILURE_SECRET.test(errorMessage)) {
       errorMessage = '[REDACTED]';
     }
 

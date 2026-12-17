@@ -1007,6 +1007,27 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       expect(logged).toContain('Error');
     });
 
+    it('redacts a KMS timeout key address from a failure log', async () => {
+      const keyUri = 'https://encryption.example/keys/voicemail-key';
+
+      webex.request.mockRejectedValueOnce(
+        Object.assign(
+          new Error(
+            `The KMS did not respond within 6000 milliseconds\nKMS_REQUEST: retrieve ${keyUri}\nKMS_REQUEST_ID: kms-request-id`
+          ),
+          {statusCode: 500, name: 'KmsTimeoutError'}
+        )
+      );
+
+      await wxCallBackendConnector.getVoicemailSummary();
+      const logged = JSON.stringify(errorSpy.mock.calls);
+
+      expect(logged).not.toContain(keyUri);
+      expect(logged).not.toContain('kms-request-id');
+      expect(logged).toContain('[REDACTED]');
+      expect(logged).toContain('KmsTimeoutError');
+    });
+
     it('verify resolveContact', async () => {
       const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
