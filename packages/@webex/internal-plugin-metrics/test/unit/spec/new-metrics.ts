@@ -165,6 +165,97 @@ describe('internal-plugin-metrics', () => {
       });
     });
 
+    describe('failure formatting', () => {
+      const failure = {fatal: false, errorDescription: 'Limited catalog lookup failed'};
+      const serviceError = {name: 'service-api-error', category: 'signaling'};
+
+      [
+        {
+          description: 'a valid HTTP status',
+          statusCode: 503,
+          expectedError: {...serviceError, httpCode: 503},
+        },
+        {
+          description: 'network status 0',
+          statusCode: 0,
+          category: 'expected' as const,
+          expectedError: {name: 'network-error', category: 'network'},
+        },
+        {description: 'no status', expectedError: serviceError},
+        {description: 'a string status', statusCode: '503', expectedError: serviceError},
+        {description: 'a fractional status', statusCode: 502.5, expectedError: serviceError},
+        {description: 'a status below the HTTP range', statusCode: 99, expectedError: serviceError},
+        {
+          description: 'a status above the HTTP range',
+          statusCode: 600,
+          expectedError: serviceError,
+        },
+      ].forEach(({description, statusCode, category, expectedError}) => {
+        it(`formats ${description}`, async () => {
+          const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+
+          await metrics.submitAuthClientEvent({
+            name,
+            context,
+            failure: {...failure, statusCode, category},
+          });
+
+          assert.calledOnceWithExactly(submitClientEvent, {
+            name,
+            options: {diagnosticType: 'auth', correlationId: context.correlationId},
+            payload: {
+              loginInfo: context.loginInfo,
+              errors: [{...expectedError, ...failure, shownToUser: false}],
+            },
+          });
+        });
+      });
+
+      it('adds a custom fatal error after the existing errors', async () => {
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        const existingError = {
+          name: 'other',
+          category: 'expected',
+          fatal: false,
+          shownToUser: true,
+        } as const;
+        const errors = [existingError];
+
+        await metrics.submitAuthClientEvent({
+          name,
+          context,
+          payload: {errors, canProceed: false},
+          failure: {
+            statusCode: 401,
+            category: 'other',
+            fatal: true,
+            errorDescription: 'Authorization failed',
+          },
+        });
+
+        assert.calledOnceWithExactly(submitClientEvent, {
+          name,
+          options: {diagnosticType: 'auth', correlationId: context.correlationId},
+          payload: {
+            loginInfo: context.loginInfo,
+            canProceed: false,
+            errors: [
+              existingError,
+              {
+                name: 'service-api-error',
+                category: 'other',
+                fatal: true,
+                shownToUser: false,
+                errorDescription: 'Authorization failed',
+                httpCode: 401,
+              },
+            ],
+          },
+        });
+        assert.deepEqual(errors, [existingError]);
+      });
+    });
+
     [
       {description: 'the caller omits the context', invalidContext: undefined},
       {

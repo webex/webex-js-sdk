@@ -35,30 +35,6 @@ const DEFAULT_CLUSTER_IDENTIFIER =
 const CATALOG_CACHE_KEY_V2 = 'services.v2.u2cHostMap';
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
-/**
- * Build safe diagnostic fields for a failed preauth catalog lookup.
- * @param {unknown} error - The lookup rejection.
- * @returns {object} The structured diagnostic error.
- */
-function buildPreauthCatalogDiagnosticError(error: unknown) {
-  const statusCode = (error as {statusCode?: unknown} | null | undefined)?.statusCode;
-  const networkError = statusCode === 0;
-  const hasHttpCode =
-    typeof statusCode === 'number' &&
-    Number.isInteger(statusCode) &&
-    statusCode >= 100 &&
-    statusCode <= 599;
-
-  return {
-    name: networkError ? 'network-error' : 'service-api-error',
-    category: networkError ? 'network' : 'signaling',
-    fatal: false,
-    shownToUser: false,
-    errorDescription: 'Limited catalog lookup failed',
-    ...(hasHttpCode ? {httpCode: statusCode} : {}),
-  };
-}
-
 /* eslint-disable no-underscore-dangle */
 /**
  * @class
@@ -742,7 +718,14 @@ const Services = WebexPlugin.extend({
           name,
           context,
           ...(failure
-            ? {payload: {errors: [buildPreauthCatalogDiagnosticError(failure.error)]}}
+            ? {
+                failure: {
+                  statusCode: (failure.error as {statusCode?: unknown} | null | undefined)
+                    ?.statusCode,
+                  fatal: false,
+                  errorDescription: 'Limited catalog lookup failed',
+                },
+              }
             : {}),
         });
       } catch {

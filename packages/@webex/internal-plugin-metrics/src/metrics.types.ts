@@ -328,8 +328,16 @@ export type AuthClientEventContext = Pick<RawClientEvent, 'oauthProvider' | 'tel
   markAsTestEvent?: boolean;
 };
 
+export type AuthClientEventFailure = {
+  statusCode?: unknown;
+  fatal: ClientEventError['fatal'];
+  errorDescription: NonNullable<ClientEventError['errorDescription']>;
+  category?: ClientEventError['category'];
+};
+
 export type SubmitAuthClientEventArgs = Pick<SubmitClientEventArgs, 'name' | 'payload'> & {
   context?: AuthClientEventContext;
+  failure?: AuthClientEventFailure;
   triggeredTime?: AuthClientEventOptions['triggeredTime'];
 };
 

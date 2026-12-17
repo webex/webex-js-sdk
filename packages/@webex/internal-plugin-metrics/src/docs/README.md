@@ -104,8 +104,9 @@ satisfies its condition.
 
 Use `newMetrics.submitAuthClientEvent` for a checkpoint with authentication attempt context.
 The method combines that context with event-specific fields, then uses the standard client event
-path for readiness, permission enrichment, and submission. Callers supply their own event name
-and any structured error fields. A missing attempt skips submission. Submission failures are
+path for readiness, permission enrichment, and submission. Callers supply the event name and
+can pass safe failure details. The façade formats the error and includes an HTTP status when
+available. A missing attempt skips submission. Submission failures are
 isolated from the operation that the event describes.
 - Network telemetry scope, confirmed by `src/network-telemetry.ts`: the collector counts request and
   response outcomes that pass through `webex.request()` and its interceptors. For failures, it also

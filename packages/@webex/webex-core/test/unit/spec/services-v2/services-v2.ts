@@ -957,6 +957,13 @@ describe('webex-core', () => {
       let request: sinon.SinonStub;
       let submitEvent: sinon.SinonStub;
 
+      const createLookupError = (statusCode?: number) =>
+        Object.assign(new Error(`Catalog lookup failed for ${email}`), {
+          ...(statusCode === undefined ? {} : {statusCode}),
+          body: {message: email},
+          options: {url: 'https://u2c.example.com/limited/catalog?emailhash=test-hash'},
+        });
+
       beforeEach(() => {
         request = sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
         submitEvent = sinon.stub(webex.internal.newMetrics, 'submitAuthClientEvent').resolves();
@@ -998,24 +1005,10 @@ describe('webex-core', () => {
         assert.isFalse(catalog.status.preauth.collecting);
       });
 
-      it.each([
-        {statusCode: 503, httpCode: 503, category: 'signaling', name: 'service-api-error'},
-        {statusCode: 0, httpCode: undefined, category: 'network', name: 'network-error'},
-        {
-          statusCode: undefined,
-          httpCode: undefined,
-          category: 'signaling',
-          name: 'service-api-error',
-        },
-      ])(
-        'reports a sanitized lookup error and preserves the rejection for status $statusCode',
-        async ({statusCode, httpCode, category, name}) => {
-          const error = Object.assign(new Error(`Catalog lookup failed for ${email}`), {
-            statusCode,
-            body: {message: email},
-            options: {url: 'https://u2c.example.com/limited/catalog?emailhash=test-hash'},
-          });
-
+      it.each([503, 0, undefined])(
+        'passes safe failure details and preserves the lookup rejection for status %s',
+        async (statusCode) => {
+          const error = createLookupError(statusCode);
           request.rejects(error);
 
           const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
@@ -1027,17 +1020,10 @@ describe('webex-core', () => {
               {
                 name: responseName,
                 context: diagnostics,
-                payload: {
-                  errors: [
-                    {
-                      category,
-                      name,
-                      fatal: false,
-                      shownToUser: false,
-                      errorDescription: 'Limited catalog lookup failed',
-                      ...(httpCode === undefined ? {} : {httpCode}),
-                    },
-                  ],
+                failure: {
+                  statusCode,
+                  fatal: false,
+                  errorDescription: 'Limited catalog lookup failed',
                 },
               },
             ],
@@ -1067,11 +1053,7 @@ describe('webex-core', () => {
         assert.notCalled(submitEvent);
       });
 
-      it('submits both catalog events through the shared auth reporter', async () => {
-        const metrics = webex.internal.newMetrics;
-        submitEvent.restore();
-        metrics.isReady = true;
-        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+      describe('shared auth reporter', () => {
         const options = {
           diagnosticType: 'auth',
           correlationId: diagnostics.correlationId,
@@ -1083,12 +1065,53 @@ describe('webex-core', () => {
           telemetryOptOut: diagnostics.telemetryOptOut,
           eventData: {markAsTestEvent: true},
         };
+        let submitClientEvent: sinon.SinonStub;
 
-        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
-        assert.deepEqual(submitClientEvent.args, [
-          [{name: requestName, options, payload}],
-          [{name: responseName, options, payload}],
-        ]);
+        beforeEach(() => {
+          const metrics = webex.internal.newMetrics;
+          submitEvent.restore();
+          metrics.isReady = true;
+          submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        });
+
+        it('submits the request and successful response', async () => {
+          assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+          assert.deepEqual(submitClientEvent.args, [
+            [{name: requestName, options, payload}],
+            [{name: responseName, options, payload}],
+          ]);
+        });
+
+        it('submits a sanitized failed response and preserves the original rejection', async () => {
+          const error = createLookupError(503);
+          request.rejects(error);
+
+          const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
+
+          assert.strictEqual(await assert.isRejected(lookup), error);
+          assert.deepEqual(submitClientEvent.args, [
+            [{name: requestName, options, payload}],
+            [
+              {
+                name: responseName,
+                options,
+                payload: {
+                  ...payload,
+                  errors: [
+                    {
+                      name: 'service-api-error',
+                      category: 'signaling',
+                      fatal: false,
+                      shownToUser: false,
+                      errorDescription: 'Limited catalog lookup failed',
+                      httpCode: 503,
+                    },
+                  ],
+                },
+              },
+            ],
+          ]);
+        });
       });
 
       it('collects the catalog with an older metrics plugin that has no auth reporter', async () => {

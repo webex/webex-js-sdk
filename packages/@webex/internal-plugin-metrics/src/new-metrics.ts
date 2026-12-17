@@ -16,6 +16,8 @@ import {
   MetricEventProduct,
   MetricEventAgent,
   MetricEventVerb,
+  AuthClientEventFailure,
+  ClientEventError,
   SubmitAuthClientEventArgs,
   SubmitClientEventArgs,
   LegacyClientEventArgs,
@@ -35,6 +37,44 @@ import {generateCommonErrorMetadata} from './utils';
 import {isAutomatedUser as detectAutomatedUser} from './automated-user';
 import PrivacyAndSecurityPermissionEnricher from './privacy-and-security-permission-enricher';
 import {startUnhandledExceptionTelemetry} from './unhandled-exception-telemetry';
+
+/**
+ * Check whether a status can be sent as an HTTP status code.
+ * @param statusCode - Status from the operation that failed.
+ * @returns Whether the status is a valid HTTP code.
+ */
+function isHttpStatusCode(statusCode: unknown): statusCode is number {
+  return (
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 100 &&
+    statusCode <= 599
+  );
+}
+
+/**
+ * Format the caller's safe failure details for an auth diagnostic.
+ * @param failure - Status and outcome supplied by the operation.
+ * @returns The structured client event error.
+ */
+function buildAuthClientEventError({
+  statusCode,
+  fatal,
+  errorDescription,
+  category = 'signaling',
+}: AuthClientEventFailure): ClientEventError {
+  // The HTTP transport uses status 0 when it receives no HTTP response.
+  const networkError = statusCode === 0;
+
+  return {
+    name: networkError ? 'network-error' : 'service-api-error',
+    category: networkError ? 'network' : category,
+    fatal,
+    shownToUser: false,
+    errorDescription,
+    ...(isHttpStatusCode(statusCode) ? {httpCode: statusCode} : {}),
+  };
+}
 
 /**
  * Metrics plugin to centralize all types of metrics.
@@ -411,13 +451,14 @@ class Metrics extends WebexPlugin {
 
   /**
    * Submit an authentication diagnostic for a caller that supplied attempt context.
-   * @param args - Event name, attempt context, and optional event-specific data.
+   * @param args - Event name, attempt context, and optional event data or failure.
    * @returns A promise that resolves even if telemetry submission fails.
    */
   public async submitAuthClientEvent({
     name,
     context,
     payload,
+    failure,
     triggeredTime,
   }: SubmitAuthClientEventArgs): Promise<void> {
     try {
@@ -445,6 +486,9 @@ class Metrics extends WebexPlugin {
         payload: {
           ...payload,
           loginInfo: {...payload?.loginInfo, ...loginInfo},
+          ...(failure
+            ? {errors: [...(payload?.errors ?? []), buildAuthClientEventError(failure)]}
+            : {}),
           ...(oauthProvider ? {oauthProvider} : {}),
           ...(telemetryOptOut ? {telemetryOptOut} : {}),
           ...(markAsTestEvent ? {eventData: {...payload?.eventData, markAsTestEvent}} : {}),
