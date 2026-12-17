@@ -1266,32 +1266,16 @@ describe('Utils', () => {
   });
 
   describe('isTypedFrame', () => {
-    it('returns true for an object with a string type field', () => {
-      expect(Utils.isTypedFrame({type: 'Welcome'})).toBe(true);
-    });
-
-    it('returns false for null', () => {
-      expect(Utils.isTypedFrame(null)).toBe(false);
-    });
-
-    it('returns false for a non-object primitive', () => {
-      expect(Utils.isTypedFrame('string')).toBe(false);
-    });
-
-    it('returns false for an object without a type field', () => {
-      expect(Utils.isTypedFrame({keepalive: 'true'})).toBe(false);
-    });
-
-    it('returns false for an object with a non-string type field', () => {
-      expect(Utils.isTypedFrame({type: 123})).toBe(false);
-    });
-
-    it('returns false for an array (which isRecord accepts but isTypedFrame rejects)', () => {
-      expect(Utils.isTypedFrame(['x'])).toBe(false);
-    });
-
-    it('returns false for an object with an empty-string type field', () => {
-      expect(Utils.isTypedFrame({type: ''})).toBe(false);
+    it.each([
+      ['an object with a string type field', {type: 'Welcome'}, true],
+      ['null', null, false],
+      ['a non-object primitive', 'string', false],
+      ['an object without a type field', {keepalive: 'true'}, false],
+      ['an object with a non-string type field', {type: 123}, false],
+      ['an array (which isRecord accepts but isTypedFrame rejects)', ['x'], false],
+      ['an object with an empty-string type field', {type: ''}, false],
+    ])('returns correct result for %s', (_label, input, expected) => {
+      expect(Utils.isTypedFrame(input as any)).toBe(expected);
     });
   });
 

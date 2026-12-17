@@ -11,8 +11,9 @@ jest.mock('../../../../../src/logger-proxy', () => ({
   __esModule: true,
   default: {
     log: jest.fn(),
-      error: jest.fn(),
-      info: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
     initialize: jest.fn(),
   },
 }));
