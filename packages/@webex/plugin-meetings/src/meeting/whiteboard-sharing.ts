@@ -19,7 +19,7 @@ type WhiteboardSharingOptions =
 
 /**
  * Uses the existing Board and Locus services. Hosted Start can replace the current presentation
- * with a single grant. Legacy whiteboard release stays confined to the localhost pilot.
+ * with a single grant. Stop requests release of the meeting's active whiteboard floor.
  * @param {Meeting} meeting The selected meeting.
  * @param {Function} getSnapshot Read the latest presentation and presenting device.
  * @param {WhiteboardSharingOptions} options Current deployment capabilities.
@@ -37,7 +37,6 @@ export default function createWhiteboardSharing(
   const attemptedCreations = new Set<string>();
   const attemptedGrants = new Set<string>();
   const startedBoardUrls = new Set<string>();
-  let stopRequestedBoardUrl: string | undefined;
 
   /** @returns {Array} The current raw Locus media shares. */
   function mediaShares() {
@@ -126,17 +125,31 @@ export default function createWhiteboardSharing(
   }
 
   /**
-   * Limits legacy release to a share started by this pilot and avoids duplicate submissions.
+   * Checks whether the captured floor can still be released.
    * @param {WhiteboardPresentation} share The current whiteboard presentation.
-   * @returns {boolean} Whether the pilot can attempt this release.
+   * @returns {object | undefined} The releasable whiteboard floor.
    */
-  function canStopLocalhostShare(share: WhiteboardPresentation): boolean {
-    return (
-      localPilot &&
-      startedBoardUrls.has(share.boardUrl) &&
-      share.boardUrl !== stopRequestedBoardUrl &&
-      isTestMeeting()
-    );
+  function releasableFloor(share: WhiteboardPresentation) {
+    const inScope = localPilot
+      ? startedBoardUrls.has(share.boardUrl) && isTestMeeting()
+      : !meeting.conversationUrl;
+
+    if (!inScope) return undefined;
+
+    const shares = meeting.locusInfo?.mediaShares;
+
+    if (!Array.isArray(shares)) return undefined;
+
+    const whiteboard = shares.find(({name}) => name === WHITEBOARD);
+    const content = shares.find(({name}) => name === CONTENT);
+
+    return whiteboard?.url &&
+      whiteboard.resourceUrl === share.boardUrl &&
+      whiteboard.floor?.disposition === FLOOR_ACTION.GRANTED &&
+      !whiteboard.requestedResource &&
+      isIdle(content)
+      ? whiteboard
+      : undefined;
   }
 
   /**
@@ -149,7 +162,7 @@ export default function createWhiteboardSharing(
     return Boolean(statusCode && [400, 401, 403, 404, 409, 412, 422].includes(statusCode));
   }
 
-  const sharing: WhiteboardSharingAdapter = {
+  return {
     supportsContentReplacement,
     supportsWhiteboardReplacement: true,
     canStart: () => localPilot || !meeting.conversationUrl,
@@ -335,16 +348,9 @@ export default function createWhiteboardSharing(
 
       return 'accepted';
     },
-  };
-
-  if (!localPilot) return sharing;
-
-  return {
-    ...sharing,
-    canStopLocalhostShare,
+    canStopShare: (share) => !!releasableFloor(share),
     async stop({share, memberId, deviceId}, signal) {
       if (signal.aborted) throw new WhiteboardError('WHITEBOARD_ABORTED');
-      if (!canStopLocalhostShare(share)) return 'rejected';
 
       const current = getSnapshot();
 
@@ -360,22 +366,12 @@ export default function createWhiteboardSharing(
         return 'rejected';
       }
 
-      const shares = mediaShares();
-      const whiteboard = shares.find(({name}) => name === WHITEBOARD);
-      const content = shares.find(({name}) => name === CONTENT);
+      const whiteboard = releasableFloor(share);
 
-      if (
-        !whiteboard?.url ||
-        whiteboard.resourceUrl !== share.boardUrl ||
-        whiteboard.floor?.disposition !== FLOOR_ACTION.GRANTED ||
-        !isIdle(content)
-      ) {
-        return 'rejected';
-      }
+      if (!whiteboard) return 'rejected';
 
-      // Match the Web Client request. Only the checks above bind it to this device and board.
-      // Locus can apply this release to a newer presentation if the floor changes in flight.
-      stopRequestedBoardUrl = share.boardUrl;
+      // Locus releases the whiteboard active when it processes this request. The checks above
+      // apply to the latest state observed by this SDK and cannot bind a request already in flight.
       try {
         await meeting.meetingRequest.changeMeetingFloor({
           disposition: FLOOR_ACTION.RELEASED,
@@ -383,14 +379,12 @@ export default function createWhiteboardSharing(
           deviceUrl: deviceId,
           uri: whiteboard.url,
           resourceUrl: share.boardUrl,
+          skipLocusRetry: true,
         });
       } catch (error) {
-        if (floorRequestRejected(error)) {
-          stopRequestedBoardUrl = undefined;
+        if (!floorRequestRejected(error)) throw error;
 
-          return 'rejected';
-        }
-        throw error;
+        return 'rejected';
       }
 
       return 'accepted';

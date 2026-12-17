@@ -11,7 +11,7 @@ code does not grant that approval.
 | `getState()` | Read whether a board is presented and whether the participant can start or stop sharing. This is a synchronous snapshot. |
 | `createAndShare({title})` | Create and request sharing of a fresh board. An eligible hosted start can replace the current screen share or whiteboard. The promise resolves when the SDK confirms the share for the presenting device. |
 | `open({iframe})` | Open the shared board in a mounted, blank iframe. `ready` means the editor loaded. `unchanged` means the current editor is already displaying the board. |
-| `stopSharing()` | Request the end of the current share from its presenting device when `canStopSharing` is true. Hosted meeting-wide release remains unavailable until its separate contract is verified. |
+| `stopSharing()` | Request the end of the current whiteboard share from its presenting device when `canStopSharing` is true. The promise waits for the confirmed meeting update. |
 | `close()` | Close the local editor and release its SDK resources. The saved board and meeting share remain available. |
 
 Call the following after joining a meeting. Connect its `create` and `stop` functions to your buttons,
@@ -20,9 +20,11 @@ for the editor. The `reportError` callback can display a message using the error
 Explain that hosted **New Whiteboard** can replace the current presentation with a fresh board.
 The initiating participant can be the current presenter or any other participant with sharing
 permission. Keep the current presentation visible until Locus confirms the new board. The SDK
-requests a single grant, and Locus decides competing requests. Hosted **Close for all** still
-requires a separate release contract. The localhost pilot supports Close for the presenting device
-and requires screen sharing to end before starting or replacing a board.
+requests a single grant, and Locus decides competing requests. **Close for all** is available to
+the device presenting the board. The SDK checks the board and presenting device before sending
+the request. Locus releases the board active when it processes the request, so a concurrent
+replacement may also close. The saved board remains available. The localhost pilot requires
+screen sharing to end before starting or replacing a board.
 
 ```js
 function attachWhiteboard(meeting, container, renderState, reportError) {
@@ -141,8 +143,11 @@ editor's parent-origin policy on that URL. Record the origin and build revision 
    visible if the replacement fails. Check that a participant barred by meeting policy cannot
    create a board. Repeat with the same account moving between devices and race two starts while
    the old board is visible.
-8. Verify that hosted **Close for all** stays unavailable. In the local pilot, exercise owner-only
-   Close with screen sharing idle, and verify that an active screen share still disables New.
+8. Verify that hosted **Close for all** is enabled on the presenting device and disabled for
+   viewers, including another device signed in to the same account. Click it and verify all
+   editors close after the meeting update and participants stay in the meeting. Race Close with
+   **New Whiteboard** and check that every client follows the confirmed floor. In the local
+   pilot, exercise Close with screen sharing idle and verify that screen sharing disables New.
 
 The isolated localhost pilot uses an integration editor and legacy floor requests. Record the
 hosted build revision and the result of each live scenario.

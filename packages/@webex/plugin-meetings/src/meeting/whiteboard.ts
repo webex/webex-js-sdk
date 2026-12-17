@@ -131,7 +131,7 @@ export interface WhiteboardSharingAdapter {
     options: {share: WhiteboardPresentation; memberId: string; deviceId: string},
     signal: AbortSignal
   ): Promise<WhiteboardMutationOutcome>;
-  canStopLocalhostShare?(share: WhiteboardPresentation): boolean;
+  canStopShare?(share: WhiteboardPresentation): boolean;
 }
 
 /** Private dependencies supplied by Meeting and approved integration owners. */
@@ -340,6 +340,7 @@ export default class WhiteboardController {
   private creating?: Promise<void>;
   private creatingTitle?: string;
   private stopping?: Promise<void>;
+  private requestedRelease?: WhiteboardPresentation;
   private editor?: Editor;
   private retiring?: Promise<void>;
   private drainingEditor?: {frame: WhiteboardFrame; replacementBoardUrl: string};
@@ -464,6 +465,10 @@ export default class WhiteboardController {
     const current = snapshot;
     const visibleShare = current.hasContentShare ? null : current.share;
 
+    // A confirmed floor change lets a later presentation of the same saved board be stopped.
+    if (!samePresentation(this.requestedRelease, current.share)) {
+      this.requestedRelease = undefined;
+    }
     if (this.drainingEditor?.replacementBoardUrl !== visibleShare?.boardUrl) {
       this.cancelReplacementSaveDrain();
     }
@@ -580,7 +585,8 @@ export default class WhiteboardController {
       nonempty(snapshot.deviceId) &&
       snapshot.share.memberId === snapshot.memberId &&
       snapshot.share.deviceId === snapshot.deviceId &&
-      sharing.canStopLocalhostShare?.(snapshot.share)
+      !samePresentation(this.requestedRelease, snapshot.share) &&
+      sharing.canStopShare?.(snapshot.share)
     );
   }
 
@@ -1114,6 +1120,7 @@ export default class WhiteboardController {
     const request = Promise.resolve()
       .then(() => {
         this.assertCurrent(operation);
+        this.requestedRelease = captured;
 
         return stop.call(
           sharing,
@@ -1123,7 +1130,10 @@ export default class WhiteboardController {
       })
       .then(
         (outcome) => {
-          if (outcome === 'rejected') throw new WhiteboardError('WHITEBOARD_NOT_OWNER');
+          if (outcome === 'rejected') {
+            if (this.requestedRelease === captured) this.requestedRelease = undefined;
+            throw new WhiteboardError('WHITEBOARD_NOT_OWNER');
+          }
 
           return floor;
         },

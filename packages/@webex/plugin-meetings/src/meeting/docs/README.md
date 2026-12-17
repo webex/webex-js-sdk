@@ -203,8 +203,12 @@ race after those checks. The current board stays visible until Locus confirms th
 participant, and device. The SDK holds an authorization that is still referenced by a pending link.
 After confirmation, the outgoing editor has up to two seconds to finish writes to its own board
 before the new editor opens. Meeting teardown or loss of the confirmed share ends that window.
-Hosted meeting-wide release remains unavailable until its separate supported contract is verified.
-The app reads `canStopSharing` to determine release availability.
+Hosted `stopSharing()` uses the meeting-level [Locus whiteboard release](https://github.com/WebexServices/locus/blob/5659a77fc936648717165858378bda5d4488a818/docs/source/api/in-meeting-requests/mediashares/floor/release-floor.rst#L7-L36).
+The app reads `canStopSharing` to enable Close for all on the presenting device. The SDK checks
+the captured board and presenter device and rejects release when a replacement is already linking.
+Locus applies the release to the board active at processing time. A replacement granted after
+the SDK's checks can also close. The app follows the confirmed share event to close its editor.
+The SDK sends a release without a delayed Locus status retry and only revokes its own authorization.
 The [Web Client menu handler](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/callClient/src/components/In-call/CallControls/CallControlsMenu/index.tsx#L103-L158)
 allows eligible participants to start a new board during an active share. Its
 [create/share action](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/state/whiteboards/actions.js#L197-L203)
@@ -217,8 +221,7 @@ cleanup wait expires while the revoke is still pending, retries do not issue an 
 A hosted preview requires a parent origin approved by the editor. The
 [customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#hosted-acceptance)
 cover whiteboard-to-whiteboard, screen-to-board, and board-to-screen transitions, competing starts,
-both media modes, and the separate localhost release path. Record the tested origin and build
-before claiming live parity.
+presenter release, and both media modes. Record the tested origin and build with the result.
 
 `WEBEX_LOCAL_WHITEBOARD_TEST=1` enables the development server's isolated meeting test at
 `https://localhost:8000/samples/browser-plugin-meetings/`. Use a regular non-Space meeting. Each
@@ -249,13 +252,11 @@ snapshot and receive incoming activity. The SDK rejects outbound edits until tha
 and the editor loads a fresh snapshot. A participant who joined through signaling alone can
 recover the board through its Mercury connection while Locus still confirms meeting membership.
 Automatic meeting media recovery requires a current device media session and a WebRTC connection.
-If Locus removes the device due to inactivity and media recovery is unavailable, the SDK emits
-`meeting:self:left`. The participant rejoins through the normal meeting flow. The sample keeps the
+If Locus reports that this device left with `INACTIVE` or `MEDIA_RELEASED` and media recovery is
+unavailable, the SDK emits `meeting:self:left` with the device reason. The sample displays that
+reason and allows the participant to rejoin through the normal meeting flow. The sample keeps the
 read-only whiteboard video visible until its interactive editor is ready. Ordinary remote screen
 sharing continues to use its existing player and audio controls.
-The test uses the existing Start and Stop requests. Locus can apply a legacy release to a newer
-presentation if ownership changes after dispatch. The SDK wires this release only through the
-localhost pilot.
 
 Emitted events (`meetings-events`). Current source emits or forwards these observable literals for
 this operation boundary. Preserve literal values, scope, payload shape, and emission timing; a

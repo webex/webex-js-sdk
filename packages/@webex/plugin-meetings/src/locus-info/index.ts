@@ -2937,7 +2937,7 @@ export default class LocusInfo extends EventsScope {
             function: 'updateSelf',
           },
           LOCUSINFO.EVENTS.DISCONNECT_DUE_TO_INACTIVITY,
-          {reason: self.reason}
+          {reason: parsedSelves.current.joinedWith.reason}
         );
       }
 

@@ -697,6 +697,7 @@ export default class MeetingRequest extends StatelessWebexPlugin {
    * @param {String} options.resourceId Populated if you are paired to a device
    * @param {String} options.uri floor grant uri
    * @param {String} options.shareInstanceId id for current share
+   * @param {Boolean} options.skipLocusRetry Send the floor mutation without a Locus status retry.
    * @returns {Promise}
    */
   changeMeetingFloor(
@@ -709,6 +710,7 @@ export default class MeetingRequest extends StatelessWebexPlugin {
           uri: string;
           annotationInfo: AnnotationInfo;
           shareInstanceId: string;
+          skipLocusRetry?: boolean;
         }
       | any
   ) {
@@ -755,6 +757,8 @@ export default class MeetingRequest extends StatelessWebexPlugin {
       uri: options.uri,
       method: HTTP_VERBS.PUT,
       body,
+      // The Locus interceptor skips replay when the request's retry budget is exhausted.
+      ...(options.skipLocusRetry && {hasRetriedLocusRequest: true}),
     });
   }
 

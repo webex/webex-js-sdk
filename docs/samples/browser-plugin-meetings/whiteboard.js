@@ -46,6 +46,17 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
     'operation-pending': 'A whiteboard request is in progress.',
   };
 
+  const disconnectedMessage = 'You are no longer connected to this meeting. Rejoin to reopen the whiteboard.';
+  const departureMessages = new Map([
+    ['INACTIVE', 'Webex disconnected this device for inactivity. Rejoin the meeting to reopen the whiteboard.'],
+    ['MEDIA_RELEASED', 'Webex ended this device’s meeting media session. Rejoin the meeting to reopen the whiteboard.'],
+    ['SELF_REMOVED', 'Webex removed you from the meeting.'],
+    ['MEETING_INACTIVE_TERMINATING', 'The meeting ended.'],
+    ['MEETING_CONNECTION_FAILED', 'The meeting connection failed. Rejoin to reopen the whiteboard.'],
+    ['NO_MEETINGS_TO_SYNC', 'Webex did not find this meeting during synchronization. Rejoin to reopen the whiteboard.'],
+    ['LOCUS_DTO_SYNC_FAILED', 'The meeting could not be synchronized. Rejoin to reopen the whiteboard.'],
+  ]);
+
   function active(context) {
     return current === context && getMeeting() === context.meeting;
   }
@@ -361,7 +372,9 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
       controls();
     });
     listen('meeting:stateChange', reconcile);
-    listen('meeting:self:left', () => { if (active(context)) reset(); });
+    listen('meeting:self:left', (reason) => {
+      if (active(context)) reset(departureMessages.get(reason) || disconnectedMessage);
+    });
     controls();
     queueOpen();
   }
@@ -419,8 +432,10 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
     }
   }
 
-  function meetingRemoved({meetingId}) {
-    if (current?.meeting.id === meetingId) reset();
+  function meetingRemoved({meetingId, reason}) {
+    if (current?.meeting.id === meetingId) {
+      reset(departureMessages.get(reason) || disconnectedMessage);
+    }
   }
 
   function setClient(next) {

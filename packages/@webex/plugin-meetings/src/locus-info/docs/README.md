@@ -231,6 +231,10 @@ Each `update*()` function compares the incoming subdocument with the raw copy it
 asks the matching utility for the parsed form and change flags, calls `updateMeeting`, and emits the
 scoped events for the flags that are set.
 
+`updateSelf()` emits `DISCONNECT_DUE_TO_INACTIVITY` when the local device moves from `JOINED` to
+`LEFT` with reason `INACTIVE` or `MEDIA_RELEASED`. The event carries that device's reason, even
+when the same participant remains joined from another device.
+
 ```mermaid
 flowchart LR
   LocusEvent[Locus full or delta event] --> Info[index.ts]

@@ -101,7 +101,7 @@ describe('WhiteboardController', () => {
       prepare: sinon.stub().resolves({resourceToken, revokeOwnedGrants: sinon.stub().resolves()}),
       start: sinon.stub().resolves('accepted'),
       stop: sinon.stub().resolves('accepted'),
-      canStopLocalhostShare: sinon.stub().returns(true),
+      canStopShare: sinon.stub().returns(true),
     };
     getContext = sinon.stub().callsFake(async (channelUrl) => editorContext(channelUrl));
     getEditor = sinon.stub().resolves({
@@ -841,7 +841,7 @@ describe('WhiteboardController', () => {
     ]) {
       it(`does not request release for ${label}`, async () => {
         snapshot = {...snapshot, share: {...presentation, ...identity}};
-        sharing.canStopLocalhostShare.returns(allowed);
+        sharing.canStopShare.returns(allowed);
 
         const error = await assert.isRejected(controller.facade.stopSharing());
 
@@ -2408,7 +2408,10 @@ describe('Whiteboard sharing adapter', () => {
       );
 
       try {
-        assert.include(facade.getState(), {canStartSharing: true, canStopSharing: false});
+        assert.include(facade.getState(), {
+          canStartSharing: true,
+          canStopSharing: previousOwner?.deviceUrl === deviceId && previousOwner?.id === memberId,
+        });
 
         const starting = facade.createAndShare();
         const confirmed = sinon.spy();
@@ -2446,13 +2449,8 @@ describe('Whiteboard sharing adapter', () => {
         assert.include(facade.getState(), {
           hasShare: true,
           canStartSharing: true,
-          canStopSharing: false,
+          canStopSharing: true,
         });
-        assert.propertyVal(
-          await assert.isRejected(facade.stopSharing()),
-          'code',
-          'WHITEBOARD_UNAVAILABLE'
-        );
         assert.calledOnce(changeMeetingFloor);
       } finally {
         meeting.whiteboardController.reset();
@@ -2795,7 +2793,78 @@ describe('Whiteboard sharing adapter', () => {
     });
   }
 
-  describe('Close for all', () => {
+  describe('hosted Close for all', () => {
+    let clock;
+    let state;
+    let controller;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers();
+      state = fixture();
+      state.whiteboard.resourceUrl = previousBoardUrl;
+      state.whiteboard.floor = {
+        disposition: FLOOR_ACTION.GRANTED,
+        beneficiary: {id: memberId, devices: [{url: deviceId}]},
+      };
+      controller = new WhiteboardController({
+        getSnapshot: state.getSnapshot,
+        sharing: createWhiteboardSharing(state.meeting, state.getSnapshot, {
+          localPilot: false,
+          isEditorAvailable: () => true,
+        }),
+      });
+    });
+
+    afterEach(() => {
+      controller.reset();
+      clock.restore();
+    });
+
+    it('releases a board presented by this device and waits for Locus to confirm', async () => {
+      assert.isTrue(controller.facade.getState().canStopSharing);
+      const previousFloor = state.whiteboard.floor;
+      const finished = sinon.spy();
+      const stopping = controller.facade.stopSharing();
+
+      stopping.then(finished, () => undefined);
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(state.changeMeetingFloor, {
+        disposition: FLOOR_ACTION.RELEASED,
+        personUrl,
+        deviceUrl: deviceId,
+        uri: whiteboardFloorUrl,
+        resourceUrl: previousBoardUrl,
+        skipLocusRetry: true,
+      });
+      assert.notCalled(finished);
+      assert.isTrue(controller.facade.getState().hasShare);
+
+      state.whiteboard.floor = {disposition: FLOOR_ACTION.RELEASED};
+      controller.reconcile();
+      await stopping;
+      assert.calledOnce(finished);
+      assert.include(controller.facade.getState(), {hasShare: false, canStopSharing: false});
+      assert.notCalled(state.removeAuthorization);
+
+      state.whiteboard.floor = previousFloor;
+      controller.reconcile();
+      assert.isTrue(controller.facade.getState().canStopSharing);
+    });
+
+    it('blocks release if Locus reports a pending replacement before dispatch', async () => {
+      const stopping = assert.isRejected(controller.facade.stopSharing());
+
+      state.whiteboard.requestedResource = {url: boardUrl};
+      assert.propertyVal(await stopping, 'code', 'WHITEBOARD_NOT_OWNER');
+      assert.include(controller.facade.getState(), {hasShare: true, canStopSharing: false});
+      assert.notCalled(state.changeMeetingFloor);
+
+      delete state.whiteboard.requestedResource;
+      assert.isTrue(controller.facade.getState().canStopSharing);
+    });
+  });
+
+  describe('localhost pilot Close for all', () => {
     let clock;
     let state;
     let controller;
@@ -2841,6 +2910,7 @@ describe('Whiteboard sharing adapter', () => {
           deviceUrl: deviceId,
           uri: whiteboardFloorUrl,
           resourceUrl: boardUrl,
+          skipLocusRetry: true,
         },
       ]);
       assert.notCalled(finished);
