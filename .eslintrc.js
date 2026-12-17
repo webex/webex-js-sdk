@@ -49,7 +49,7 @@ module.exports = {
         'no-unused-vars': 'off', // should be disabled for ts files as typescript/no-unused-vars covers it
         '@typescript-eslint/no-unused-vars': [
           'error',
-          {vars: 'all', args: 'after-used', ignoreRestSiblings: true},
+          {vars: 'all', args: 'after-used', argsIgnorePattern: '^_', ignoreRestSiblings: true},
         ],
         '@typescript-eslint/no-var-requires': 1,
         '@typescript-eslint/no-empty-function': 'off',

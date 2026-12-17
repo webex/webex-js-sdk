@@ -1,16 +1,4 @@
-import type {
-  NoiseReductionEffectOptions,
-  VirtualBackgroundEffectOptions,
-} from '@webex/media-helpers';
 import {Enum} from '../constants';
-
-type INoiseReductionEffect = Omit<
-  NoiseReductionEffectOptions,
-  'authToken' | 'workletProcessorUrl' | 'legacyProcessorUrl'
->;
-type IVirtualBackgroundEffect = Omit<VirtualBackgroundEffectOptions, 'authToken'>;
-
-export type {INoiseReductionEffect, IVirtualBackgroundEffect};
 
 export const MEETING_KEY = {
   CONVERSATION_URL: 'conversationUrl',

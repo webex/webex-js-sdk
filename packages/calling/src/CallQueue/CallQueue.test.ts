@@ -52,6 +52,36 @@ function deferredResponse() {
   return {promise, resolve};
 }
 
+function deferredValue<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+
+  return {promise, resolve};
+}
+
+const flushPromises = () =>
+  new Promise<void>((resolve) => {
+    jest.requireActual('timers').setImmediate(resolve);
+  });
+
+function addDss(testWebex: ReturnType<typeof getTestUtilsWebex>) {
+  const dss = {
+    registered: true,
+    register: jest.fn().mockResolvedValue(undefined),
+    lookup: jest.fn(),
+  };
+  Object.assign(testWebex.internal, {dss});
+
+  return dss;
+}
+
+const QUEUE_UUID = '4ab6bdda-c684-48f3-9217-60fdbb8049b3';
+const ENCODED_QUEUE_ID =
+  'Y2lzY29zcGFyazovL3VzL0NBTExfUVVFVUUvNGFiNmJkZGEtYzY4NC00OGYzLTkyMTctNjBmZGJiODA0OWIz';
+const OTHER_QUEUE_UUID = 'ea5e235b-82e7-49bd-a50e-d8eab97a902c';
+
 function startQueueRequest(queueClient: ICallQueue, method: string) {
   if (method === 'GET') return queueClient.getCallQueueSettings();
   if (method === 'PUT') {
@@ -132,21 +162,17 @@ describe('CallQueue client', () => {
     ['Integration', 'https://integration.webexapis.com'],
     ['Production', 'https://webexapis.com'],
     ['FedRAMP', 'https://api-usgov.webex.com'],
-  ])('routes queue reads, catalog, writes, and sync to the supplied %s API', async (_, baseUrl) => {
+  ])('routes queue reads, writes, and sync to the supplied %s API', async (_, baseUrl) => {
     const otherWebex = getTestUtilsWebex();
     const queueClient = createCallQueueClient(
       otherWebex,
       {level: LOGGER.INFO},
       {webexApiBaseUrl: baseUrl}
     );
-    otherWebex.request.mockImplementation(
-      async ({uri}: {uri: string}) => <WebexRequestPayload>(<unknown>{
-          statusCode: 200,
-          body: uri.endsWith('/telephony/config/queues')
-            ? {queues: [{id: 'queue-1', name: 'Sales'}]}
-            : {agentACDState: 'AVAILABLE', queues: [{id: 'queue-1', available: true}]},
-        })
-    );
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {agentACDState: 'AVAILABLE', queues: [{id: 'queue-1', name: 'Sales', available: true}]},
+    }));
 
     expect((await queueClient.getCallQueueSettings()).statusCode).toBe(200);
     expect(
@@ -163,19 +189,12 @@ describe('CallQueue client', () => {
     expect(otherWebex.request).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        uri: `${baseUrl}/v1/telephony/config/queues`,
-        method: HTTP_METHODS.GET,
-      })
-    );
-    expect(otherWebex.request).toHaveBeenNthCalledWith(
-      3,
-      expect.objectContaining({
         uri: `${baseUrl}/v1/telephony/config/people/me/settings/queues`,
         method: HTTP_METHODS.PUT,
       })
     );
     expect(otherWebex.request).toHaveBeenNthCalledWith(
-      4,
+      3,
       expect.objectContaining({
         uri: `${baseUrl}/v1/telephony/calls/sync/invoke`,
         method: HTTP_METHODS.POST,
@@ -430,39 +449,56 @@ describe('CallQueue client', () => {
     'returns a lifecycle conflict when reinitialized during an update %s',
     async (operation) => {
       const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
       const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
       const pendingRead = deferredResponse();
+      const pendingLookup = deferredValue<{displayName: string}>();
       let readStarted!: () => void;
       const started = new Promise<void>((resolve) => {
         readStarted = resolve;
       });
       const updateBody =
         operation === 'queue name lookup'
-          ? {agentACDState: 'AVAILABLE', queues: [{id: 'q1', available: true}]}
+          ? {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID, available: true}]}
           : undefined;
-      otherWebex.request
-        .mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{statusCode: 200, body: updateBody}))
-        .mockImplementationOnce(() => {
+      otherWebex.request.mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: updateBody,
+      }));
+      if (operation === 'queue name lookup') {
+        dss.lookup.mockImplementationOnce(() => {
+          readStarted();
+
+          return pendingLookup.promise;
+        });
+      } else {
+        otherWebex.request.mockImplementationOnce(() => {
           readStarted();
 
           return pendingRead.promise;
         });
+      }
 
       const update = other.updateCallQueueSettings({agentACDState: ACD_STATE.AVAILABLE});
       await started;
-      assert.include(
-        otherWebex.request.mock.calls[1][0].uri,
-        operation === 'queue name lookup' ? '/telephony/config/queues' : '/settings/queues'
-      );
+      if (operation === 'queue name lookup') {
+        expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
+      } else {
+        assert.include(otherWebex.request.mock.calls[1][0].uri, '/settings/queues');
+      }
       assert.isTrue(other.prepareForReuse());
-      pendingRead.resolve(<WebexRequestPayload>(<unknown>{
-        statusCode: 200,
-        body: {agentACDState: 'AVAILABLE', queues: []},
-      }));
+      if (operation === 'queue name lookup') {
+        pendingLookup.resolve({displayName: 'Old'});
+      } else {
+        pendingRead.resolve(<WebexRequestPayload>(<unknown>{
+          statusCode: 200,
+          body: {agentACDState: 'AVAILABLE', queues: []},
+        }));
+      }
 
       const response = await update;
       assert.deepEqual(response, EXPECTED_LIFECYCLE_CONFLICT_AFTER_UPDATE);
-      assert.lengthOf(otherWebex.request.mock.calls, 2);
+      assert.lengthOf(otherWebex.request.mock.calls, operation === 'queue name lookup' ? 1 : 2);
       other.dispose();
     }
   );
@@ -682,37 +718,91 @@ describe('CallQueue client', () => {
     assert.lengthOf(otherWebex.request.mock.calls, 0);
   });
 
-  it('does not retain catalog names from a request made before reinitialization', async () => {
+  it('does not retain DSS names from a request made before reinitialization', async () => {
     const otherWebex = getTestUtilsWebex();
+    const dss = addDss(otherWebex);
     const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
-    const oldCatalog = deferredResponse();
+    const oldLookup = deferredValue<{displayName: string}>();
+    let lookupStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      lookupStarted = resolve;
+    });
+    dss.lookup
+      .mockImplementationOnce(() => {
+        lookupStarted();
+
+        return oldLookup.promise;
+      })
+      .mockResolvedValueOnce({displayName: 'Current'});
     const status = <WebexRequestPayload>(<unknown>{
       statusCode: 200,
-      body: {agentACDState: 'AVAILABLE', queues: [{id: 'q1', available: true}]},
+      body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID, available: true}]},
     });
     otherWebex.request
       .mockResolvedValueOnce(status)
-      .mockReturnValueOnce(oldCatalog.promise)
       .mockResolvedValueOnce(status)
-      .mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{
-        statusCode: 200,
-        body: {queues: [{id: 'q1', name: 'Current'}]},
-      }))
       .mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{statusCode: 204}));
     const pending = other.getCallQueueSettings();
-    await Promise.resolve();
-    assert.lengthOf(otherWebex.request.mock.calls, 2);
+    await started;
+    assert.lengthOf(otherWebex.request.mock.calls, 1);
     assert.isTrue(other.prepareForReuse());
     assert.equal((await other.getCallQueueSettings()).data.callQueue?.queues[0].name, 'Current');
-    oldCatalog.resolve(<WebexRequestPayload>(<unknown>{
-      statusCode: 200,
-      body: {queues: [{id: 'q1', name: 'Old'}]},
-    }));
+    oldLookup.resolve({displayName: 'Old'});
     assert.equal((await pending).statusCode, 409);
     const result = await other.updateCallQueueSettings({agentACDState: ACD_STATE.UNAVAILABLE});
     assert.equal(result.data.callQueue?.queues[0].name, 'Current');
     other.dispose();
   });
+
+  it.each(['reuse', 'replacement'])(
+    'does not join an older shared DSS batch after client %s',
+    async (change) => {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const oldLookup = deferredValue<{displayName: string}>();
+      let lookupStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        lookupStarted = resolve;
+      });
+      // Model the shared DSS batcher: repeated batched calls for an ID share its pending promise.
+      dss.lookup.mockImplementation(({id, shouldBatch}: {id: string; shouldBatch: boolean}) => {
+        if (id === OTHER_QUEUE_UUID) return Promise.resolve({displayName: 'Other'});
+        if (shouldBatch) {
+          lookupStarted();
+
+          return oldLookup.promise;
+        }
+
+        return Promise.resolve({displayName: 'Current'});
+      });
+      const oldClient = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID}]},
+      }));
+
+      const pending = oldClient.getCallQueueSettings();
+      await started;
+      let current = oldClient;
+      if (change === 'reuse') {
+        assert.isTrue(oldClient.prepareForReuse());
+      } else {
+        oldClient.dispose();
+        current = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      }
+      const result = await current.getCallQueueSettings();
+      expect(result.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+        'Current',
+        'Other',
+      ]);
+      expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: false});
+      expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: true});
+      oldLookup.resolve({displayName: 'Old'});
+      expect((await pending).statusCode).toBe(409);
+      expect((await current.getCallQueueSettings()).data.callQueue?.queues[0].name).toBe('Current');
+      current.dispose();
+    }
+  );
 
   it.each([
     ['UCM', 'NATIVE_SIP_CALL_TO_UCM', 'bc-sp-standard'],
@@ -787,78 +877,313 @@ describe('CallQueue client', () => {
     }
   });
 
-  it('fills a missing display name from the queue catalog', async () => {
-    const queueId =
-      'Y2lzY29zcGFyazovL3VzL0NBTExfUVVFVUUvNGFiNmJkZGEtYzY4NC00OGYzLTkyMTctNjBmZGJiODA0OWIz';
-    const gatewayQueueId = '4ab6bdda-c684-48f3-9217-60fdbb8049b3';
-    webex.request.mockImplementation(async (options: {uri: string}) => {
-      if (options.uri.endsWith('telephony/config/queues')) {
-        return {
-          statusCode: 200,
-          body: {
-            queues: [{id: queueId, name: 'TestQueue', extension: '4000', enabled: true}],
-          },
-        };
-      }
-
-      return {
+  it.each([QUEUE_UUID, ENCODED_QUEUE_ID])(
+    'fills a missing queue name using DSS for id %s',
+    async (id) => {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      dss.lookup.mockResolvedValue({displayName: 'TestQueue'});
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
         statusCode: 200,
         body: {
           agentACDState: 'SIGN_OUT',
-          queues: [
-            {id: gatewayQueueId, available: true, extension: '4000', allowLogOffEnabled: false},
-          ],
+          queues: [{id, available: true, extension: '4000', allowLogOffEnabled: false}],
         },
-      };
-    });
-
-    const response = await client.getCallQueueSettings();
-
-    expect(webex.request).toHaveBeenCalledWith({
-      uri: `${WEBEX_API_INT}telephony/config/queues`,
-      method: HTTP_METHODS.GET,
-    });
-    expect(response.data.callQueue?.queues[0].name).toBe('TestQueue');
-    expect(response.data.callQueue?.queues[0].id).toBe(gatewayQueueId);
-    expect(response.data.callQueue?.queues[0].allowLogOffEnabled).toBe(false);
-  });
-
-  it('follows same-catalog Link headers to find queue names', async () => {
-    const catalogClient = createCallQueueClient(webex, {level: LOGGER.INFO}, TEST_OPTIONS);
-    const next = `${WEBEX_API_INT}telephony/config/queues?start=1`;
-    webex.request.mockImplementation(async (options: {uri: string}) => {
-      if (options.uri === next) {
-        return {statusCode: 200, body: {queues: [{id: 'queue-next', name: 'Next queue'}]}};
-      }
-      if (options.uri.endsWith('/telephony/config/queues')) {
-        return {statusCode: 200, body: {queues: []}, headers: {link: `<${next}>; rel="next"`}};
-      }
-
-      return {statusCode: 200, body: {agentACDState: 'AVAILABLE', queues: [{id: 'queue-next'}]}};
-    });
-
-    const response = await catalogClient.getCallQueueSettings();
-
-    expect(response.data.callQueue?.queues[0].name).toBe('Next queue');
-    expect(webex.request).toHaveBeenCalledWith({uri: next, method: HTTP_METHODS.GET});
-  });
-
-  it('does not follow a catalog Link to another origin', async () => {
-    const catalogClient = createCallQueueClient(webex, {level: LOGGER.INFO}, TEST_OPTIONS);
-    webex.request
-      .mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{
-        statusCode: 200,
-        body: {agentACDState: 'AVAILABLE', queues: [{id: 'queue-next'}]},
-      }))
-      .mockResolvedValueOnce(<WebexRequestPayload>(<unknown>{
-        statusCode: 200,
-        body: {queues: []},
-        headers: {link: '<https://example.com/v1/telephony/config/queues?start=1>; rel="next"'},
       }));
 
-    await catalogClient.getCallQueueSettings();
+      const response = await other.getCallQueueSettings();
 
-    expect(webex.request).toHaveBeenCalledTimes(2);
+      expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
+      expect(response.data.callQueue?.queues[0]).toEqual({
+        id,
+        name: 'TestQueue',
+        available: true,
+        extension: '4000',
+        allowLogOffEnabled: false,
+      });
+      expect(otherWebex.request).toHaveBeenCalledTimes(1);
+      other.dispose();
+    }
+  );
+
+  it('keeps queue names supplied by the settings API and caches DSS names', async () => {
+    const otherWebex = getTestUtilsWebex();
+    const dss = addDss(otherWebex);
+    dss.lookup.mockResolvedValue({displayName: 'TestQueue'});
+    const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {
+        agentACDState: 'AVAILABLE',
+        queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID, name: 'Already named'}],
+      },
+    }));
+
+    const first = await other.getCallQueueSettings();
+    const second = await other.getCallQueueSettings();
+
+    expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+      'TestQueue',
+      'Already named',
+    ]);
+    expect(second.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+      'TestQueue',
+      'Already named',
+    ]);
+    expect(dss.lookup).toHaveBeenCalledTimes(1);
+    other.dispose();
+  });
+
+  it('returns queue settings without names if DSS is unavailable', async () => {
+    const otherWebex = getTestUtilsWebex();
+    const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID, available: true}]},
+    }));
+
+    const result = await other.getCallQueueSettings();
+
+    expect(result.statusCode).toBe(200);
+    expect(result.data.callQueue?.queues).toEqual([{id: QUEUE_UUID, available: true}]);
+    expect(otherWebex.request).toHaveBeenCalledTimes(1);
+    other.dispose();
+  });
+
+  it('keeps names from successful lookups and retries failed lookups', async () => {
+    const otherWebex = getTestUtilsWebex();
+    const dss = addDss(otherWebex);
+    let attempts = 0;
+    dss.lookup.mockImplementation(async ({id}: {id: string}) => {
+      if (id === QUEUE_UUID) return {displayName: 'First'};
+      attempts += 1;
+      if (attempts === 1) throw new Error('DSS unavailable');
+
+      return {displayName: 'Second'};
+    });
+    const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID}]},
+    }));
+
+    const first = await other.getCallQueueSettings();
+    const second = await other.getCallQueueSettings();
+
+    expect(first.statusCode).toBe(200);
+    expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
+    expect(second.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', 'Second']);
+    expect(dss.lookup).toHaveBeenCalledWith({id: QUEUE_UUID, shouldBatch: true});
+    expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: true});
+    expect(dss.lookup).toHaveBeenCalledTimes(3);
+    other.dispose();
+  });
+
+  it('returns available queue names if a batched DSS lookup never settles', async () => {
+    jest.useFakeTimers();
+    try {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const missing = deferredValue<{displayName: string}>();
+      dss.lookup.mockImplementation(({id, shouldBatch}: {id: string; shouldBatch: boolean}) => {
+        if (id === QUEUE_UUID) return Promise.resolve({displayName: 'First'});
+
+        return shouldBatch ? missing.promise : Promise.resolve({displayName: 'Fresh'});
+      });
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}, {id: OTHER_QUEUE_UUID}]},
+      }));
+
+      const pending = other.getCallQueueSettings();
+      await flushPromises();
+      expect(dss.lookup).toHaveBeenCalledTimes(2);
+      jest.advanceTimersByTime(10000);
+      const first = await pending;
+      expect(first.statusCode).toBe(200);
+      expect(first.data.callQueue?.queues.map((queue) => queue.name)).toEqual(['First', undefined]);
+
+      const refreshed = await other.getCallQueueSettings();
+      expect(refreshed.data.callQueue?.queues.map((queue) => queue.name)).toEqual([
+        'First',
+        'Fresh',
+      ]);
+      expect(dss.lookup).toHaveBeenCalledWith({id: OTHER_QUEUE_UUID, shouldBatch: false});
+      missing.resolve({displayName: 'Late'});
+      await flushPromises();
+      expect((await other.getCallQueueSettings()).data.callQueue?.queues[1].name).toBe('Fresh');
+      expect(jest.getTimerCount()).toBe(0);
+      other.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('evicts timed-out retries and batches again after the original lookup settles', async () => {
+    jest.useFakeTimers();
+    try {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      const originalBatch = deferredValue<{displayName: string}>();
+      const stuckRetry = deferredValue<{displayName: string}>();
+      let batchCount = 0;
+      dss.lookup.mockImplementation(({shouldBatch}: {shouldBatch: boolean}) => {
+        if (!shouldBatch) return stuckRetry.promise;
+        batchCount += 1;
+
+        return batchCount === 1 ? originalBatch.promise : Promise.resolve({displayName: 'Fresh'});
+      });
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+        statusCode: 200,
+        body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}]},
+      }));
+
+      // Each retry must start after the previous one times out.
+      /* eslint-disable no-await-in-loop */
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const pending = other.getCallQueueSettings();
+        await flushPromises();
+        jest.advanceTimersByTime(10000);
+        expect((await pending).data.callQueue?.queues[0].name).toBeUndefined();
+      }
+      /* eslint-enable no-await-in-loop */
+      expect(dss.lookup).toHaveBeenCalledTimes(20);
+      expect(batchCount).toBe(1);
+
+      originalBatch.resolve({displayName: 'Old'});
+      await flushPromises();
+      const refreshed = await other.getCallQueueSettings();
+      expect(refreshed.data.callQueue?.queues[0].name).toBe('Fresh');
+      expect(batchCount).toBe(2);
+      expect(jest.getTimerCount()).toBe(0);
+      other.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('shares a pending DSS registration across concurrent clients', async () => {
+    const otherWebex = getTestUtilsWebex();
+    const dss = addDss(otherWebex);
+    dss.registered = false;
+    const pendingRegistration = deferredValue<void>();
+    let registrationStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      registrationStarted = resolve;
+    });
+    dss.register.mockImplementation(() => {
+      registrationStarted();
+
+      return pendingRegistration.promise;
+    });
+    dss.lookup.mockResolvedValue({displayName: 'TestQueue'});
+    const first = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    const second = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}]},
+    }));
+
+    const firstRequest = first.getCallQueueSettings();
+    const secondRequest = second.getCallQueueSettings();
+    await started;
+    expect(dss.register).toHaveBeenCalledTimes(1);
+    dss.registered = true;
+    pendingRegistration.resolve();
+    const results = await Promise.all([firstRequest, secondRequest]);
+
+    expect(results.map((result) => result.data.callQueue?.queues[0].name)).toEqual([
+      'TestQueue',
+      'TestQueue',
+    ]);
+    expect(dss.register).toHaveBeenCalledTimes(1);
+    first.dispose();
+    second.dispose();
+  });
+
+  it('returns settings and updates when DSS registration hangs, then resolves names after it completes', async () => {
+    jest.useFakeTimers();
+    try {
+      const otherWebex = getTestUtilsWebex();
+      const dss = addDss(otherWebex);
+      dss.registered = false;
+      const pendingRegistration = deferredValue<void>();
+      let registrationStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        registrationStarted = resolve;
+      });
+      dss.register.mockImplementation(() => {
+        registrationStarted();
+
+        return pendingRegistration.promise;
+      });
+      dss.lookup.mockResolvedValue({displayName: 'TestQueue'});
+      const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+      otherWebex.request.mockImplementation(
+        async ({method}: {method: string}) => <WebexRequestPayload>(<unknown>{
+            statusCode: 200,
+            body: {
+              agentACDState: method === HTTP_METHODS.PUT ? 'UNAVAILABLE' : 'AVAILABLE',
+              queues: [{id: QUEUE_UUID, available: true}],
+            },
+          })
+      );
+
+      const pendingGet = other.getCallQueueSettings();
+      await started;
+      jest.advanceTimersByTime(6000);
+      const initial = await pendingGet;
+      expect(initial.statusCode).toBe(200);
+      expect(initial.data.callQueue?.queues[0].name).toBeUndefined();
+
+      const pendingUpdate = other.updateCallQueueSettings({agentACDState: ACD_STATE.UNAVAILABLE});
+      await flushPromises();
+      jest.advanceTimersByTime(6000);
+      const updated = await pendingUpdate;
+      expect(updated.statusCode).toBe(200);
+      expect(updated.data.callQueue?.acdState).toBe(ACD_STATE.UNAVAILABLE);
+      expect(dss.register).toHaveBeenCalledTimes(1);
+      expect(dss.lookup).not.toHaveBeenCalled();
+
+      dss.registered = true;
+      pendingRegistration.resolve();
+      const refreshed = await other.getCallQueueSettings();
+      expect(refreshed.data.callQueue?.queues[0].name).toBe('TestQueue');
+      expect(dss.register).toHaveBeenCalledTimes(1);
+      other.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns queue settings after DSS registration fails and retries registration later', async () => {
+    const otherWebex = getTestUtilsWebex();
+    const dss = addDss(otherWebex);
+    dss.registered = false;
+    dss.register
+      .mockRejectedValueOnce(new Error('DSS registration failed'))
+      .mockImplementationOnce(async () => {
+        dss.registered = true;
+      });
+    dss.lookup.mockResolvedValue({displayName: 'TestQueue'});
+    const other = createCallQueueClient(otherWebex, {level: LOGGER.INFO}, TEST_OPTIONS);
+    otherWebex.request.mockResolvedValue(<WebexRequestPayload>(<unknown>{
+      statusCode: 200,
+      body: {agentACDState: 'AVAILABLE', queues: [{id: QUEUE_UUID}]},
+    }));
+
+    const first = await other.getCallQueueSettings();
+    const second = await other.getCallQueueSettings();
+
+    expect(first.statusCode).toBe(200);
+    expect(first.data.callQueue?.queues[0].name).toBeUndefined();
+    expect(second.data.callQueue?.queues[0].name).toBe('TestQueue');
+    expect(dss.register).toHaveBeenCalledTimes(2);
+    expect(dss.lookup).toHaveBeenCalledTimes(1);
+    other.dispose();
   });
 
   it('loads a secondary line when the line id is safe', async () => {

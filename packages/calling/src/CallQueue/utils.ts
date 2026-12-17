@@ -4,7 +4,6 @@ import {ACD_STATE, ACD_STATE_VALUES, UUID_PATTERN} from './constants';
 import {
   CallQueue,
   CallQueueAgentStatus,
-  CallQueueCatalogPage,
   CallQueueEventKind,
   CallQueueResponse,
   TelephonyAgentPayload,
@@ -114,7 +113,7 @@ export function hasMalformedQueueRecords(body: unknown): boolean {
   return Array.isArray(queues) && queues.some((queue) => !readQueue(queue));
 }
 
-/** Match CSG UUIDs with catalog IDs encoded as ciscospark queue URIs. */
+/** Match raw UUIDs with Webex IDs encoded as ciscospark queue URIs. */
 export function queueIdKey(id: string): string {
   if (UUID_PATTERN.test(id)) {
     return id.toLowerCase();
@@ -126,7 +125,7 @@ export function queueIdKey(id: string): string {
       return match[1].toLowerCase();
     }
   } catch {
-    // IDs outside the encoded catalog format are compared unchanged.
+    // IDs outside the encoded queue format are compared unchanged.
   }
 
   return id;
@@ -143,43 +142,7 @@ export function publicApiId(id: string, type: 'CALL_QUEUE' | 'VIRTUAL_LINE'): st
 }
 
 /**
- * Reads the org queue list. That list carries the display name the agent settings call omits.
- */
-export function parseCallQueueCatalog(body: unknown): CallQueueCatalogPage {
-  if (!body || typeof body !== 'object') {
-    return {entries: []};
-  }
-  const record = body as Record<string, unknown>;
-  let list: unknown[] = [];
-  if (Array.isArray(record.queues)) {
-    list = record.queues;
-  } else if (Array.isArray(record.items)) {
-    list = record.items;
-  }
-  const entries = list.flatMap((value) => {
-    if (!value || typeof value !== 'object') {
-      return [];
-    }
-    const item = value as Record<string, unknown>;
-    const id = readString(item.id);
-    if (!id) {
-      return [];
-    }
-    const name = readString(item.name);
-
-    return [name ? {id, name} : {id}];
-  });
-  const paging = record.paging;
-  const next =
-    paging && typeof paging === 'object'
-      ? readString((paging as Record<string, unknown>).next)
-      : undefined;
-
-  return next ? {entries, next} : {entries};
-}
-
-/**
- * Fills a missing queue name from the catalog. A name already on the queue is kept.
+ * Fills a missing queue name from resolved names. A name already on the queue is kept.
  */
 export function applyQueueNames(
   status: CallQueueAgentStatus,

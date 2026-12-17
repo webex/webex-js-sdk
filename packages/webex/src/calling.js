@@ -4,6 +4,7 @@ import EventEmitter from 'events';
 /* eslint-disable require-jsdoc */
 require('@webex/internal-plugin-device');
 require('@webex/internal-plugin-mercury');
+require('@webex/internal-plugin-dss');
 require('@webex/internal-plugin-encryption');
 require('@webex/plugin-logger');
 require('@webex/internal-plugin-support');

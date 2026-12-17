@@ -644,7 +644,7 @@
         "publication": "published",
         "source_kind": "repository-path",
         "source": "src/services/agent/types.ts",
-        "summary": "AGENT_EVENTS and the agent request and response types for station login, logout, state change, buddy agents, and relogin. Specified in src/services/agent/docs/README.md."
+        "summary": "AGENT_EVENTS and the agent request and response types for station login, logout, state change, buddy agents, and relogin. Each station session is pinned to the V1 or V2 (granular) routing version at login/relogin, and logout, state change, and reload route from that pin; a V2 agent:reloginSuccess keeps channelsMap and adds channelStates. Specified in src/services/agent/docs/README.md and src/docs/README.md."
       },
       "contact-center-task-events": {
         "kind": "event",

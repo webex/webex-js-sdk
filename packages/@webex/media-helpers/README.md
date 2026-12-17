@@ -44,7 +44,6 @@ const cameraStream = createCameraStream(optionalVideoConstraints);
 
 // Create the effect.
 const effect = new VirtualBackgroundEffect({
-  authToken: '<encoded-string>',
   mode: `BLUR`,
   blurStrength: `STRONG`,
   quality: `LOW`,
@@ -74,7 +73,6 @@ const microphoneStream = createMicrophoneStream(optionalAudioConstraints);
 
 // Create the effect.
 const effect = new NoiseReductionEffect({
-  authToken: '<encoded-string>',
   mode: 'WORKLET', // or 'LEGACY'
 });
 

@@ -344,15 +344,15 @@ export type AgentState = 'Available' | 'Idle' | 'RONA' | string;
 export type StateChange = {
   /** New state to transition the agent to */
   state: AgentState;
-  /** Auxiliary code ID associated with the state change */
+  /** Auxiliary code ID for the target state: `'0'` for Available, or a configured idle reason code ID for Idle. */
   auxCodeId: string;
   /** Reason for the state change */
   lastStateChangeReason?: string;
   /** ID of the agent whose state is being changed */
   agentId?: string;
   /**
-   * V2 sessions only: channels to change. Omit to change every channel with capacity.
-   * Ignored in V1 sessions.
+   * Channels to change in a granular (V2) session. Omit the list or pass `[]` to target every
+   * known channel. A classic (V1) session ignores this field.
    */
   channelType?: ChannelType[];
 };
