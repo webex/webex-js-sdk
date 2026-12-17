@@ -79,83 +79,51 @@ describe('Voicemail Broadworks Backend Connector Test case', () => {
       jest.clearAllMocks();
     });
 
-    it('verify exception case for the mark read case when messageid is invalid', async () => {
-      const response = await broadworksBackendConnector.voicemailMarkAsRead('dummy');
+    describe.each([
+      'getVoicemailContent',
+      'voicemailMarkAsRead',
+      'voicemailMarkAsUnread',
+      'deleteVoicemail',
+    ] as const)('%s', (method) => {
+      const loggerContext = {file: 'BroadworksBackendConnector', method};
 
-      expect(response.message).toBe(FAILURE_MESSAGE);
-      expect(response.statusCode).toBe(UNPROCESSABLE_CONTENT_CODE);
-      expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
-        {
-          statusCode: UNPROCESSABLE_CONTENT_CODE,
-        },
-        {
-          file: 'BroadworksBackendConnector',
-          method: 'voicemailMarkAsRead',
-        }
-      );
-      expect(infoSpy).toHaveBeenCalledWith('invoking with messageId: dummy', {
-        file: 'BroadworksBackendConnector',
-        method: 'voicemailMarkAsRead',
+      it.each([
+        'dummy',
+        '../etc/passwd',
+        '%2e%2e%2f',
+        'https://example.test/x',
+        '/v2.0/user/foo\\bar/VoiceMessagingMessages/1',
+        '',
+        '//v2.0/user/foo/VoiceMessagingMessages/1',
+        `${messageId.$}?`,
+        `${messageId.$}#`,
+        `${messageId.$}\n`,
+      ])('rejects invalid message ID before fetch: %j', async (invalidMessageId) => {
+        const response = await broadworksBackendConnector[method](invalidMessageId);
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(response).toStrictEqual(responseDetails422);
+        expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
+          {statusCode: UNPROCESSABLE_CONTENT_CODE},
+          loggerContext
+        );
       });
-      expect(errorSpy).toHaveBeenCalled();
-    });
 
-    it('verify failure case for the mark read case when response is not ok', async () => {
-      const response = await broadworksBackendConnector.voicemailMarkAsRead('dummy');
+      it('handles a non-OK response for a valid message ID', async () => {
+        const response = await broadworksBackendConnector[method](messageId.$);
 
-      expect(response.message).toBe(FAILURE_MESSAGE);
-      expect(response.statusCode).toBe(UNPROCESSABLE_CONTENT_CODE);
-      expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
-        {
-          statusCode: UNPROCESSABLE_CONTENT_CODE,
-        },
-        {
-          file: 'BroadworksBackendConnector',
-          method: 'voicemailMarkAsRead',
-        }
-      );
-    });
-
-    it('verify failure case for the mark as unread case when response is not ok', async () => {
-      const response = await broadworksBackendConnector.voicemailMarkAsUnread('dummy');
-
-      expect(response.message).toBe(FAILURE_MESSAGE);
-      expect(response.statusCode).toBe(UNPROCESSABLE_CONTENT_CODE);
-      expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
-        {
-          statusCode: UNPROCESSABLE_CONTENT_CODE,
-        },
-        {
-          file: 'BroadworksBackendConnector',
-          method: 'voicemailMarkAsUnread',
-        }
-      );
-      expect(infoSpy).toHaveBeenCalledWith('invoking with messageId: dummy', {
-        file: 'BroadworksBackendConnector',
-        method: 'voicemailMarkAsUnread',
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(response).toStrictEqual(responseDetails422);
+        expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
+          {statusCode: UNPROCESSABLE_CONTENT_CODE},
+          loggerContext
+        );
+        expect(infoSpy).toHaveBeenCalledWith(
+          `${METHOD_START_MESSAGE} with messageId: ${messageId.$}`,
+          loggerContext
+        );
+        expect(errorSpy).toHaveBeenCalled();
       });
-      expect(errorSpy).toHaveBeenCalled();
-    });
-
-    it('verify failure case for the delete voicemail case when response is not ok', async () => {
-      const response = await broadworksBackendConnector.deleteVoicemail('dummy');
-
-      expect(response.message).toBe(FAILURE_MESSAGE);
-      expect(response.statusCode).toBe(UNPROCESSABLE_CONTENT_CODE);
-      expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
-        {
-          statusCode: UNPROCESSABLE_CONTENT_CODE,
-        },
-        {
-          file: 'BroadworksBackendConnector',
-          method: 'deleteVoicemail',
-        }
-      );
-      expect(infoSpy).toHaveBeenCalledWith('invoking with messageId: dummy', {
-        file: 'BroadworksBackendConnector',
-        method: 'deleteVoicemail',
-      });
-      expect(errorSpy).toHaveBeenCalled();
     });
 
     it('verify failure case for the delete voicemail case when api response fails', async () => {
@@ -173,27 +141,6 @@ describe('Voicemail Broadworks Backend Connector Test case', () => {
           method: 'deleteVoicemail',
         }
       );
-    });
-
-    it('verify failure case for the voicemail content case when response is not ok', async () => {
-      const response = await broadworksBackendConnector.getVoicemailContent('dummy');
-
-      expect(response.message).toBe(FAILURE_MESSAGE);
-      expect(response.statusCode).toBe(UNPROCESSABLE_CONTENT_CODE);
-      expect(serviceErrorCodeHandlerSpy).toBeCalledOnceWith(
-        {
-          statusCode: UNPROCESSABLE_CONTENT_CODE,
-        },
-        {
-          file: 'BroadworksBackendConnector',
-          method: 'getVoicemailContent',
-        }
-      );
-      expect(infoSpy).toHaveBeenCalledWith('invoking with messageId: dummy', {
-        file: 'BroadworksBackendConnector',
-        method: 'getVoicemailContent',
-      });
-      expect(errorSpy).toHaveBeenCalled();
     });
 
     it('verify failed case when token is empty', async () => {
@@ -564,6 +511,27 @@ describe('Voicemail Broadworks Backend Connector Test case', () => {
         file: 'BroadworksBackendConnector',
         method: 'getVoicemailList',
       });
+    });
+
+    it('verify successful getVoicemailContent', async () => {
+      global.fetch.mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        text: async () =>
+          '<messageMediaContent><a/><b>audio/wav</b><c>ZmFrZQ==</c></messageMediaContent>',
+      });
+
+      const response = await broadworksBackendConnector.getVoicemailContent(messageId.$);
+
+      expect(response).toStrictEqual({
+        statusCode: 200,
+        data: {voicemailContent: {type: 'audio/wav', content: 'ZmFrZQ=='}},
+        message: success,
+      });
+      expect(global.fetch).toBeCalledOnceWith(
+        `${broadworksUserInfoUrl}/${broadworksUserMessageId}`,
+        {headers: {Authorization: `bearer ${bwToken}`}, method: 'GET'}
+      );
     });
 
     it('verify successful voicemailMarkAsRead', async () => {
