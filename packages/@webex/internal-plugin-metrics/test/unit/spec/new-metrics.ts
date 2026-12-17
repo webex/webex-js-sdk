@@ -75,6 +75,170 @@ describe('internal-plugin-metrics', () => {
     });
   });
 
+  describe('submitAuthClientEvent', () => {
+    const name = 'client.u2c.limited-catalog.response' as const;
+    const context = {
+      correlationId: '9d2afc19-e975-4c27-a459-6d90fe12982a',
+      loginInfo: {loginType: 'web-client'},
+    } as const;
+    let webex;
+    let metrics: SourceNewMetrics;
+
+    beforeEach(() => {
+      webex = mockWebex(SourceNewMetrics);
+      webex.logger.warn = sinon.stub();
+      metrics = webex.internal.newMetrics;
+    });
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('uses attempt metadata and keeps event-specific fields', async () => {
+      const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+      const triggeredTime = '2026-01-15T10:15:30.000Z';
+      const errors = [
+        {
+          category: 'signaling',
+          name: 'service-api-error',
+          fatal: false,
+          shownToUser: false,
+          httpCode: 503,
+        } as const,
+      ];
+      const attempt = {
+        ...context,
+        preLoginId: 'test-prelogin-id',
+        loginInfo: {...context.loginInfo, signInSignUpType: 'sign-in', method: 'social'},
+        oauthProvider: 'google',
+        telemetryOptOut: 'manual',
+        markAsTestEvent: true,
+      } as const;
+
+      await metrics.submitAuthClientEvent({
+        name,
+        context: attempt,
+        triggeredTime,
+        payload: {
+          canProceed: false,
+          errors,
+          loginInfo: {
+            loginType: 'native-client',
+            signInSignUpType: 'sign-up',
+            method: 'enterprise',
+            userFound: true,
+          },
+          oauthProvider: 'apple',
+          telemetryOptOut: 'automatic',
+          eventData: {triggerDetail: 'catalog lookup', markAsTestEvent: false},
+        },
+      });
+
+      assert.calledOnceWithExactly(submitClientEvent, {
+        name,
+        options: {
+          diagnosticType: 'auth',
+          correlationId: context.correlationId,
+          preLoginId: attempt.preLoginId,
+          triggeredTime,
+        },
+        payload: {
+          canProceed: false,
+          errors,
+          loginInfo: {...attempt.loginInfo, userFound: true},
+          oauthProvider: attempt.oauthProvider,
+          telemetryOptOut: attempt.telemetryOptOut,
+          eventData: {triggerDetail: 'catalog lookup', markAsTestEvent: true},
+        },
+      });
+    });
+
+    it('submits only the supplied fields when the caller provides minimal context', async () => {
+      const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+
+      await metrics.submitAuthClientEvent({name, context});
+
+      assert.calledOnceWithExactly(submitClientEvent, {
+        name,
+        options: {diagnosticType: 'auth', correlationId: context.correlationId},
+        payload: {loginInfo: context.loginInfo},
+      });
+    });
+
+    [
+      {description: 'the caller omits the context', invalidContext: undefined},
+      {
+        description: 'the context has an empty correlation ID',
+        invalidContext: {...context, correlationId: ''},
+      },
+      {
+        description: 'the context has no correlation ID',
+        invalidContext: {loginInfo: context.loginInfo},
+      },
+      {
+        description: 'the context has no login info',
+        invalidContext: {correlationId: context.correlationId},
+      },
+      {
+        description: 'the context has no login type',
+        invalidContext: {correlationId: context.correlationId, loginInfo: {}},
+      },
+    ].forEach(({description, invalidContext}) => {
+      it(`skips submission when ${description}`, async () => {
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+
+        assert.isUndefined(
+          await metrics.submitAuthClientEvent({
+            name,
+            context: invalidContext as typeof context | undefined,
+            payload: {loginInfo: context.loginInfo},
+          })
+        );
+        assert.notCalled(submitClientEvent);
+      });
+    });
+
+    [
+      {
+        description: 'throws',
+        stubSubmission: (submit: sinon.SinonStub, error: Error) => submit.throws(error),
+      },
+      {
+        description: 'rejects',
+        stubSubmission: (submit: sinon.SinonStub, error: Error) => submit.rejects(error),
+      },
+    ].forEach(({description, stubSubmission}) => {
+      it(`resolves when client event submission ${description}`, async () => {
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent');
+        const error = new Error('Metrics service unavailable');
+
+        stubSubmission(submitClientEvent, error);
+
+        assert.isUndefined(await metrics.submitAuthClientEvent({name, context}));
+        assert.calledOnce(submitClientEvent);
+        assert.calledOnceWithExactly(
+          webex.logger.warn,
+          'NewMetrics: Could not submit auth diagnostic',
+          name
+        );
+      });
+    });
+
+    it('uses the existing readiness check before sending an auth event', async () => {
+      const sendToDiagnostics = sinon
+        .stub(metrics.callDiagnosticMetrics, 'submitClientEvent')
+        .resolves();
+
+      await metrics.submitAuthClientEvent({name, context});
+
+      assert.notCalled(sendToDiagnostics);
+      assert.calledWith(
+        webex.logger.log,
+        `NewMetrics: @submitClientEvent. Attempted to submit before webex.ready. Event name: ${name}`
+      );
+    });
+  });
+
   describe('new-metrics contstructor', () => {
     afterEach(() => {
       sinon.restore();

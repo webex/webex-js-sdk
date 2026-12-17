@@ -319,6 +319,20 @@ export type SubmitClientEventArgs = {
   options?: (SubmitClientEventOptions & {diagnosticType?: undefined}) | AuthClientEventOptions;
 };
 
+type AuthLoginInfo = NonNullable<RawClientEvent['loginInfo']>;
+
+export type AuthClientEventContext = Pick<RawClientEvent, 'oauthProvider' | 'telemetryOptOut'> & {
+  correlationId: string;
+  preLoginId?: string;
+  loginInfo: AuthLoginInfo & Required<Pick<AuthLoginInfo, 'loginType'>>;
+  markAsTestEvent?: boolean;
+};
+
+export type SubmitAuthClientEventArgs = Pick<SubmitClientEventArgs, 'name' | 'payload'> & {
+  context?: AuthClientEventContext;
+  triggeredTime?: AuthClientEventOptions['triggeredTime'];
+};
+
 export type LegacyClientEventArgs = Omit<SubmitClientEventArgs, 'options'> & {
   options?: SubmitClientEventOptions & {diagnosticType?: undefined};
 };

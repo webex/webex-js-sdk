@@ -35,6 +35,30 @@ const DEFAULT_CLUSTER_IDENTIFIER =
 const CATALOG_CACHE_KEY_V2 = 'services.v2.u2cHostMap';
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
+/**
+ * Build safe diagnostic fields for a failed preauth catalog lookup.
+ * @param {unknown} error - The lookup rejection.
+ * @returns {object} The structured diagnostic error.
+ */
+function buildPreauthCatalogDiagnosticError(error: unknown) {
+  const statusCode = (error as {statusCode?: unknown} | null | undefined)?.statusCode;
+  const networkError = statusCode === 0;
+  const hasHttpCode =
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 100 &&
+    statusCode <= 599;
+
+  return {
+    name: networkError ? 'network-error' : 'service-api-error',
+    category: networkError ? 'network' : 'signaling',
+    fatal: false,
+    shownToUser: false,
+    errorDescription: 'Limited catalog lookup failed',
+    ...(hasHttpCode ? {httpCode: statusCode} : {}),
+  };
+}
+
 /* eslint-disable no-underscore-dangle */
 /**
  * @class
@@ -708,10 +732,26 @@ const Services = WebexPlugin.extend({
     forceRefresh?: boolean,
     diagnostics?: PreauthCatalogDiagnostics
   ) {
-    const attempt = diagnostics && {...diagnostics, loginInfo: {...diagnostics.loginInfo}};
+    const context = diagnostics && {...diagnostics, loginInfo: {...diagnostics.loginInfo}};
+    const report = async (
+      name: 'client.u2c.limited-catalog.request' | 'client.u2c.limited-catalog.response',
+      failure?: {error: unknown}
+    ) => {
+      try {
+        await this.webex.internal?.newMetrics?.submitAuthClientEvent?.({
+          name,
+          context,
+          ...(failure
+            ? {payload: {errors: [buildPreauthCatalogDiagnosticError(failure.error)]}}
+            : {}),
+        });
+      } catch {
+        this.logger.warn('Could not submit preauth catalog diagnostics');
+      }
+    };
 
-    if (attempt) {
-      this._submitPreauthCatalogDiagnostic(attempt);
+    if (context) {
+      report('client.u2c.limited-catalog.request');
     }
 
     const catalog = this.updateServices({
@@ -720,81 +760,14 @@ const Services = WebexPlugin.extend({
       forceRefresh: forceRefresh ?? false,
     });
 
-    if (attempt) {
+    if (context) {
       catalog.then(
-        () => this._submitPreauthCatalogDiagnostic(attempt, {success: true}),
-        (error: unknown) => this._submitPreauthCatalogDiagnostic(attempt, {success: false, error})
+        () => report('client.u2c.limited-catalog.response'),
+        (error: unknown) => report('client.u2c.limited-catalog.response', {error})
       );
     }
 
     return catalog;
-  },
-
-  /**
-   * Submit an auth diagnostic for a single catalog lookup.
-   * @private
-   * @param {PreauthCatalogDiagnostics} diagnostics - Diagnostic context for the lookup.
-   * @param {object} [outcome] - Lookup result, omitted for the request event.
-   * @returns {Promise<void>}
-   */
-  async _submitPreauthCatalogDiagnostic(
-    diagnostics: PreauthCatalogDiagnostics,
-    outcome?: {success: true} | {success: false; error: unknown}
-  ): Promise<void> {
-    try {
-      const metrics = this.webex.internal?.newMetrics;
-
-      if (!metrics) {
-        return;
-      }
-
-      const {
-        correlationId,
-        preLoginId,
-        loginInfo,
-        oauthProvider,
-        telemetryOptOut,
-        markAsTestEvent,
-      } = diagnostics;
-      const failed = outcome?.success === false;
-      const statusCode = failed
-        ? (outcome.error as {statusCode?: unknown} | null | undefined)?.statusCode
-        : undefined;
-      const networkError = statusCode === 0;
-      const hasHttpCode =
-        typeof statusCode === 'number' &&
-        Number.isInteger(statusCode) &&
-        statusCode >= 100 &&
-        statusCode <= 599;
-      const errors = failed
-        ? [
-            {
-              name: networkError ? 'network-error' : 'service-api-error',
-              category: networkError ? 'network' : 'signaling',
-              fatal: false,
-              shownToUser: false,
-              errorDescription: 'Limited catalog lookup failed',
-              ...(hasHttpCode ? {httpCode: statusCode} : {}),
-            },
-          ]
-        : undefined;
-
-      await metrics.submitClientEvent({
-        name: outcome
-          ? 'client.u2c.limited-catalog.response'
-          : 'client.u2c.limited-catalog.request',
-        options: {diagnosticType: 'auth', correlationId, ...(preLoginId ? {preLoginId} : {})},
-        payload: {
-          loginInfo,
-          ...(oauthProvider ? {oauthProvider} : {}),
-          ...(telemetryOptOut ? {telemetryOptOut} : {}),
-          ...(markAsTestEvent ? {eventData: {markAsTestEvent}} : {}),
-          ...(errors ? {errors} : {}),
-        },
-      });
-    } catch {
-      this.logger.warn('Could not submit preauth catalog diagnostics');
-    }
   },
 
   /**

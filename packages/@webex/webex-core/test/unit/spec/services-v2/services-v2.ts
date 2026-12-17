@@ -954,23 +954,12 @@ describe('webex-core', () => {
         telemetryOptOut: 'manual',
         markAsTestEvent: true,
       } as const;
-      const options = {
-        diagnosticType: 'auth',
-        correlationId: diagnostics.correlationId,
-        preLoginId: diagnostics.preLoginId,
-      };
-      const payload = {
-        loginInfo: diagnostics.loginInfo,
-        oauthProvider: diagnostics.oauthProvider,
-        telemetryOptOut: diagnostics.telemetryOptOut,
-        eventData: {markAsTestEvent: true},
-      };
       let request: sinon.SinonStub;
       let submitEvent: sinon.SinonStub;
 
       beforeEach(() => {
         request = sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
-        submitEvent = sinon.stub(webex.internal.newMetrics, 'submitClientEvent').resolves();
+        submitEvent = sinon.stub(webex.internal.newMetrics, 'submitAuthClientEvent').resolves();
       });
 
       afterEach(() => {
@@ -992,7 +981,7 @@ describe('webex-core', () => {
         };
         const lookup = services.collectPreauthCatalog({email}, false, context);
 
-        assert.calledOnceWithExactly(submitEvent, {name: requestName, options, payload});
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, context: diagnostics});
         assert.calledOnce(request);
         assert.callOrder(submitEvent, request);
 
@@ -1002,8 +991,8 @@ describe('webex-core', () => {
 
         assert.isUndefined(await lookup);
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, options, payload}],
-          [{name: responseName, options, payload}],
+          [{name: requestName, context: diagnostics}],
+          [{name: responseName, context: diagnostics}],
         ]);
         assert.isTrue(catalog.status.preauth.ready);
         assert.isFalse(catalog.status.preauth.collecting);
@@ -1033,13 +1022,12 @@ describe('webex-core', () => {
 
           assert.strictEqual(await assert.isRejected(lookup), error);
           assert.deepEqual(submitEvent.args, [
-            [{name: requestName, options, payload}],
+            [{name: requestName, context: diagnostics}],
             [
               {
                 name: responseName,
-                options,
+                context: diagnostics,
                 payload: {
-                  ...payload,
                   errors: [
                     {
                       category,
@@ -1059,16 +1047,17 @@ describe('webex-core', () => {
         }
       );
 
-      it('omits optional event fields when the caller provides only a correlation ID and login info', async () => {
-        const {correlationId} = diagnostics;
-        const loginInfo = {loginType: 'web-client', signInSignUpType: 'sign-up'} as const;
-        const requiredOptions = {diagnosticType: 'auth', correlationId};
+      it('passes on the context when the caller provides only required fields', async () => {
+        const context = {
+          correlationId: diagnostics.correlationId,
+          loginInfo: {loginType: 'web-client', signInSignUpType: 'sign-up'},
+        } as const;
 
-        await services.collectPreauthCatalog({email}, false, {correlationId, loginInfo});
+        await services.collectPreauthCatalog({email}, false, context);
 
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, options: requiredOptions, payload: {loginInfo}}],
-          [{name: responseName, options: requiredOptions, payload: {loginInfo}}],
+          [{name: requestName, context}],
+          [{name: responseName, context}],
         ]);
       });
 
@@ -1076,6 +1065,44 @@ describe('webex-core', () => {
         assert.isUndefined(await services.collectPreauthCatalog({email}));
         assert.calledOnce(request);
         assert.notCalled(submitEvent);
+      });
+
+      it('submits both catalog events through the shared auth reporter', async () => {
+        const metrics = webex.internal.newMetrics;
+        submitEvent.restore();
+        metrics.isReady = true;
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        const options = {
+          diagnosticType: 'auth',
+          correlationId: diagnostics.correlationId,
+          preLoginId: diagnostics.preLoginId,
+        };
+        const payload = {
+          loginInfo: diagnostics.loginInfo,
+          oauthProvider: diagnostics.oauthProvider,
+          telemetryOptOut: diagnostics.telemetryOptOut,
+          eventData: {markAsTestEvent: true},
+        };
+
+        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.deepEqual(submitClientEvent.args, [
+          [{name: requestName, options, payload}],
+          [{name: responseName, options, payload}],
+        ]);
+      });
+
+      it('collects the catalog with an older metrics plugin that has no auth reporter', async () => {
+        const metrics = webex.internal.newMetrics;
+        submitEvent.restore();
+        sinon.stub(metrics, 'submitAuthClientEvent').value(undefined);
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        const warn = services.logger.warn;
+
+        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.calledOnce(request);
+        assert.notCalled(submitClientEvent);
+        assert.notCalled(warn);
+        assert.isTrue(catalog.status.preauth.ready);
       });
 
       it('reports the tracked lookup while it waits for an existing request', async () => {
@@ -1091,7 +1118,7 @@ describe('webex-core', () => {
         const trackedLookup = services.collectPreauthCatalog({email}, false, diagnostics);
 
         assert.calledOnce(request);
-        assert.calledOnceWithExactly(submitEvent, {name: requestName, options, payload});
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, context: diagnostics});
 
         resolveRequest({body: serviceHostmapV2});
 
@@ -1100,8 +1127,8 @@ describe('webex-core', () => {
           undefined,
         ]);
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, options, payload}],
-          [{name: responseName, options, payload}],
+          [{name: requestName, context: diagnostics}],
+          [{name: responseName, context: diagnostics}],
         ]);
       });
 

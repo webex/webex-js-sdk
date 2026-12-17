@@ -16,6 +16,7 @@ import {
   MetricEventProduct,
   MetricEventAgent,
   MetricEventVerb,
+  SubmitAuthClientEventArgs,
   SubmitClientEventArgs,
   LegacyClientEventArgs,
   FeatureEvent,
@@ -406,6 +407,53 @@ class Metrics extends WebexPlugin {
       options,
       delaySubmitEvent: this.delaySubmitClientEvents,
     });
+  }
+
+  /**
+   * Submit an authentication diagnostic for a caller that supplied attempt context.
+   * @param args - Event name, attempt context, and optional event-specific data.
+   * @returns A promise that resolves even if telemetry submission fails.
+   */
+  public async submitAuthClientEvent({
+    name,
+    context,
+    payload,
+    triggeredTime,
+  }: SubmitAuthClientEventArgs): Promise<void> {
+    try {
+      if (!context?.correlationId || !context.loginInfo?.loginType) {
+        return;
+      }
+
+      const {
+        correlationId,
+        preLoginId,
+        loginInfo,
+        oauthProvider,
+        telemetryOptOut,
+        markAsTestEvent,
+      } = context;
+
+      await this.submitClientEvent({
+        name,
+        options: {
+          diagnosticType: 'auth',
+          correlationId,
+          ...(preLoginId ? {preLoginId} : {}),
+          ...(triggeredTime ? {triggeredTime} : {}),
+        },
+        payload: {
+          ...payload,
+          loginInfo: {...payload?.loginInfo, ...loginInfo},
+          ...(oauthProvider ? {oauthProvider} : {}),
+          ...(telemetryOptOut ? {telemetryOptOut} : {}),
+          ...(markAsTestEvent ? {eventData: {...payload?.eventData, markAsTestEvent}} : {}),
+        },
+      });
+    } catch {
+      // @ts-ignore
+      this.webex.logger.warn('NewMetrics: Could not submit auth diagnostic', name);
+    }
   }
 
   /**
