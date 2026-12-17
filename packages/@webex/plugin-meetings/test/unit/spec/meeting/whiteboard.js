@@ -1311,6 +1311,73 @@ describe('Meeting whiteboard start permission', () => {
   }
 });
 
+describe('Meeting whiteboard PDF download permission', () => {
+  const boardUrl = 'https://board.example.test/channels/active';
+  const settingsFor = (value) => ({'enable-whiteboard-save-as-pdf': {value}});
+  const ready = {status: 'ready', hasContentShare: false, share: {boardUrl}};
+
+  for (const [label, overrides, expected] of [
+    ['allows a participant when the received organization setting uses its default', {}, true],
+    [
+      'allows a participant when the organization setting is true',
+      {settings: settingsFor(true)},
+      true,
+    ],
+    ['accepts the WDM string form of true', {settings: settingsFor(' True ')}, true],
+    ['blocks an organization denial', {settings: settingsFor(false)}, false],
+    ['blocks a WDM string denial', {settings: settingsFor('false')}, false],
+    ['blocks an invalid policy value', {settings: settingsFor(1)}, false],
+    ['waits for the device settings', {settings: undefined}, false],
+    ['requires a registered device', {registered: false}, false],
+    ['requires the device organization', {orgId: undefined}, false],
+    ['requires the meeting organization', {meetingInfo: {}}, false],
+    [
+      'blocks export for a restricted external participant',
+      {meetingInfo: {orgId: 'external-org', externalUserWBSave: false}},
+      false,
+    ],
+    [
+      'allows export for an external participant with meeting permission',
+      {meetingInfo: {orgId: 'external-org', externalUserWBSave: true, externalUserWBShare: false}},
+      true,
+    ],
+    [
+      'uses the default meeting policy if the external setting is omitted',
+      {meetingInfo: {orgId: 'external-org'}},
+      true,
+    ],
+    [
+      'blocks export while the meeting is synchronizing',
+      {snapshot: {status: 'synchronizing'}},
+      false,
+    ],
+    [
+      'blocks export from a replaced editor',
+      {snapshot: {...ready, share: {boardUrl: `${boardUrl}-replacement`}}},
+      false,
+    ],
+  ]) {
+    it(label, () => {
+      const {
+        snapshot = ready,
+        meetingInfo = {orgId: 'local-org', externalUserWBSave: false},
+        ...deviceOverrides
+      } = overrides;
+      const device = {registered: true, orgId: 'local-org', settings: {}, ...deviceOverrides};
+      const meeting = {
+        meetingInfo,
+        getWhiteboardSnapshot: () => snapshot,
+        getWebexObject: () => ({internal: {device}}),
+      };
+
+      assert.strictEqual(
+        Meeting.prototype.canDownloadWhiteboardPdf.call(meeting, boardUrl),
+        expected
+      );
+    });
+  }
+});
+
 describe('Whiteboard SDK host session', () => {
   const boardUrl = 'https://board.example.test/channels/first';
   const socketUrl = 'wss://mercury.example.test/socket';
@@ -1401,13 +1468,16 @@ describe('Whiteboard SDK host session', () => {
       const editorOrigin = 'https://whiteboard.webex.com';
 
       webex.internal.services.get = sandbox.stub().returns(editorOrigin);
+      Object.assign(webex.internal.device, {registered: true, orgId: 'local-org', settings: {}});
       sandbox.stub(global, 'window').value({location: new URL(appUrl), isSecureContext: true});
       sandbox.stub(frame, 'getBoundingClientRect').returns({width: 640, height: 480});
       document.body.appendChild(frame);
 
       const meeting = {
         selfId: 'viewer',
+        meetingInfo: {orgId: 'local-org'},
         getWebexObject: () => webex,
+        canDownloadWhiteboardPdf: Meeting.prototype.canDownloadWhiteboardPdf,
         getWhiteboardSnapshot: () => ({
           status: 'ready',
           hasContentShare: false,
@@ -1460,6 +1530,22 @@ describe('Whiteboard SDK host session', () => {
           editorOrigin
         );
         assert.notProperty(postMessage.firstCall.args[0].params, 'ciToken');
+
+        receiveFromEditor({
+          method: 'whiteboard.getCapability',
+          id: 'pdf-export-capability',
+          params: {capabilities: ['warhol-download']},
+        });
+        await clock.tickAsync(0);
+        assert.calledWithExactly(
+          postMessage,
+          {
+            jsonrpc: '2.0',
+            id: 'pdf-export-capability',
+            result: {capabilities: {'warhol-download': 'true'}},
+          },
+          editorOrigin
+        );
 
         receiveFromEditor({method: 'whiteboard.getContent', id: 'snapshot'});
         await clock.tickAsync(0);
@@ -1520,6 +1606,52 @@ describe('Whiteboard SDK host session', () => {
         sandbox.restore();
       }
     });
+  });
+
+  it('keeps the editor download capability disabled if no download permission is supplied', async () => {
+    const {webex} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+
+    try {
+      const response = await session.networking.handleRequest(
+        'whiteboard.getCapability',
+        {capabilities: ['warhol-download']},
+        signal
+      );
+
+      assert.deepEqual(response, {capabilities: {'warhol-download': 'false'}});
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('only advertises the editor download capability while the current policy allows it', async () => {
+    const {webex} = fixture();
+    const canDownloadPdf = sinon.stub().returns(true);
+    const session = createHostWhiteboardSession(webex, boardUrl, undefined, canDownloadPdf);
+    const {signal} = new AbortController();
+    const getCapabilities = () =>
+      session.networking.handleRequest(
+        'whiteboard.getCapability',
+        {capabilities: ['warhol-download', 'unrelated-capability']},
+        signal
+      );
+
+    try {
+      assert.notCalled(canDownloadPdf);
+      assert.deepEqual(await getCapabilities(), {
+        capabilities: {'warhol-download': 'true', 'unrelated-capability': 'false'},
+      });
+      assert.calledOnceWithExactly(canDownloadPdf);
+
+      canDownloadPdf.returns(false);
+      assert.deepEqual(await getCapabilities(), {
+        capabilities: {'warhol-download': 'false', 'unrelated-capability': 'false'},
+      });
+    } finally {
+      await session.close();
+    }
   });
 
   it('loads a snapshot from a catalog host with a distinct socket path and relays activity', async () => {

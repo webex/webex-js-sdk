@@ -188,6 +188,14 @@ The editor applies its own parent-origin policy after signaling readiness. If it
 request or loading callback after the SDK posts context, Open times out at `editor-context`. Preview
 deployments need an origin trusted by the editor as well as secure HTTPS.
 
+The editor's built-in PDF download uses the private `warhol-download` capability. The SDK checks
+that the iframe's board is still the confirmed presentation, then uses the authenticated device's
+WDM `enable-whiteboard-save-as-pdf` setting and the meeting's separate `externalUserWBSave` policy.
+An omitted setting uses the service default after the settings record and both organizations are
+known. An explicit WDM denial also applies when the Web Client's rollout feature flag is absent.
+The editor reads the capability during initialization and generates the file locally. Verify
+policy changes by opening a new editor. Customer applications use the existing `open()` API.
+
 `getState()` reads the committed presentation and current permissions synchronously. The UI consumes
 `status`, `hasShare`, `canStartSharing`, `canStopSharing`, and `startBlockedReason`. During
 `synchronizing`, keep the last confirmed editor while the SDK recovers. The [customer integration

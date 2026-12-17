@@ -26,6 +26,10 @@ the request. Locus releases the board active when it processes the request, so a
 replacement may also close. The saved board remains available. The localhost pilot requires
 screen sharing to end before starting or replacing a board.
 
+The editor shows **Export as PDF** for participants whose device and meeting settings allow it.
+Click the editor's download button to save a snapshot. The SDK supplies the permission through the
+existing `open({iframe})` flow. Each download uses the board visible in that editor.
+
 ```js
 function attachWhiteboard(meeting, container, renderState, reportError) {
   const whiteboard = meeting.whiteboard;
@@ -148,6 +152,10 @@ editor's parent-origin policy on that URL. Record the origin and build revision 
    editors close after the meeting update and participants stay in the meeting. Race Close with
    **New Whiteboard** and check that every client follows the confirmed floor. In the local
    pilot, exercise Close with screen sharing idle and verify that screen sharing disables New.
+9. Open a board with export permitted and verify the editor's download button saves a PDF
+   containing both participants' drawings. Continue drawing after the download. Repeat from
+   a newly opened editor with the organization policy disabled and with a participant blocked
+   by the meeting's external export policy. The download button should be unavailable in both cases.
 
 The isolated localhost pilot uses an integration editor and legacy floor requests. Record the
 hosted build revision and the result of each live scenario.

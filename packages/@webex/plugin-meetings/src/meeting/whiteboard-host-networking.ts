@@ -238,12 +238,14 @@ function nextPage(header: unknown): string | undefined {
  * @param {HostWebex} webex The signed-in SDK instance.
  * @param {string} boardUrl The authoritative meeting presentation URL.
  * @param {string} displayName Name of the signed-in participant from current meeting state.
+ * @param {Function} canDownloadPdf Reads the participant's current PDF download permission.
  * @returns {HostWhiteboardSession} The private editor session.
  */
 export default function createHostWhiteboardSession(
   webex: HostWebex,
   boardUrl: string,
-  displayName?: string
+  displayName?: string,
+  canDownloadPdf?: () => boolean
 ): HostWhiteboardSession {
   try {
     validateBoardUrl(webex, boardUrl);
@@ -1164,7 +1166,7 @@ export default function createHostWhiteboardSession(
         names.map(async (name) => {
           const value = feature
             ? await wait(webex.internal.feature.getFeature('developer', name), signal)
-            : false;
+            : name === 'warhol-download' && canDownloadPdf?.() === true;
 
           result[name] =
             typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number'

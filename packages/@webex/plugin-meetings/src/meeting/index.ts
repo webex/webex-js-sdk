@@ -1956,7 +1956,9 @@ export default class Meeting extends StatelessWebexPlugin {
           if (!editorUrl) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
 
           const self = this.members.membersCollection.get(this.selfId);
-          const session = createHostWhiteboardSession(webex, boardUrl, self?.name);
+          const session = createHostWhiteboardSession(webex, boardUrl, self?.name, () =>
+            this.canDownloadWhiteboardPdf(boardUrl)
+          );
 
           return {
             url: editorUrl.href,
@@ -1971,6 +1973,53 @@ export default class Meeting extends StatelessWebexPlugin {
     }
 
     return this.whiteboardController.facade;
+  }
+
+  /**
+   * Resolves the signed-in participant's export policy for the confirmed board.
+   * @param {string} boardUrl The editor session's board reference.
+   * @returns {boolean} Whether the editor may offer its built-in PDF download.
+   */
+  private canDownloadWhiteboardPdf(boardUrl: string): boolean {
+    const snapshot = this.getWhiteboardSnapshot();
+
+    if (
+      snapshot.status !== 'ready' ||
+      snapshot.hasContentShare ||
+      snapshot.share?.boardUrl !== boardUrl
+    ) {
+      return false;
+    }
+
+    const {device} = this.getWebexObject().internal;
+    const {orgId: meetingOrgId, externalUserWBSave} = this.meetingInfo ?? {};
+    const {registered, orgId, settings} = device ?? {};
+
+    if (
+      !registered ||
+      typeof orgId !== 'string' ||
+      !orgId ||
+      typeof meetingOrgId !== 'string' ||
+      !meetingOrgId ||
+      !settings ||
+      typeof settings !== 'object' ||
+      Array.isArray(settings)
+    ) {
+      return false;
+    }
+
+    const pdfSetting = settings['enable-whiteboard-save-as-pdf'];
+    const value = pdfSetting?.value;
+    // The WDM setting defaults to true when omitted from the registered device's settings.
+    const deviceAllowsDownload =
+      pdfSetting === undefined ||
+      value === true ||
+      (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+
+    return (
+      deviceAllowsDownload &&
+      (meetingOrgId === orgId || externalUserWBSave === undefined || externalUserWBSave === true)
+    );
   }
 
   /**
