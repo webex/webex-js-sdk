@@ -9,6 +9,7 @@ import {CALL_EVENT_KEYS, CallEvent, RoapEvent, RoapMessage} from '../../Events/t
 import {
   DEFAULT_LOCAL_CALL_ID,
   DEFAULT_SESSION_TIMER,
+  DUMMY_METRICS,
   ICE_CANDIDATES_TIMEOUT,
   ICE_LITE_CANDIDATES_TIMEOUT,
 } from '../constants';
@@ -33,7 +34,12 @@ import {
   TransferType,
   MUTE_TYPE,
 } from './types';
-import {mediaConnection, getTestUtilsWebex, flushPromises} from '../../common/testUtil';
+import {
+  mediaConnection,
+  getTestUtilsWebex,
+  flushPromises,
+  getSampleRawAndParsedMediaStats,
+} from '../../common/testUtil';
 import {getCallManager} from './callManager';
 import {waitForMsecs} from '../../common/Utils';
 import log from '../../Logger';
@@ -59,6 +65,8 @@ const mockInternalMediaCoreModule = InternalMediaCoreModule as jest.Mocked<
 const defaultServiceIndicator = ServiceIndicator.CALLING;
 const activeUrl = 'FakeActiveUrl';
 const mockLineId = 'e4e8ee2a-a154-4e52-8f11-ef4cde2dce72';
+// captured before the parser is spied on, so tests can still run the real implementation
+const actualParseMediaQualityStatistics = Utils.parseMediaQualityStatistics;
 
 describe('Call Tests', () => {
   const deviceId = '55dfb53f-bed2-36da-8e85-cee7f02aa68e';
@@ -285,6 +293,33 @@ describe('Call Tests', () => {
 
     /* After call ends, call manager should have 0 record */
     expect(Object.keys(callManager.getActiveCalls()).length).toBe(0);
+  });
+
+  it('sends parsed RTP stats in the DELETE body when the call ends before any inbound RTP', async () => {
+    webex.request.mockReturnValue({statusCode: 200, body: {}});
+    const warnSpy = jest.spyOn(log, 'warn');
+    const {raw, parsed} = getSampleRawAndParsedMediaStats().statsWithOutboundPcmuAndNoInboundRtp;
+    const call = callManager.createCall(CallDirection.OUTBOUND, deviceId, mockLineId, dest);
+
+    parseMediaQualityStatisticsMock.mockImplementationOnce(actualParseMediaQualityStatistics);
+    call.mediaConnection = {
+      getStats: jest.fn().mockResolvedValue(new Map(raw.map((report) => [report.id, report]))),
+      close: jest.fn(),
+    } as unknown as InternalMediaCoreModule.RoapMediaConnection;
+
+    call.end();
+    await waitForMsecs(50);
+
+    const {metrics} = webex.request.mock.calls[0][0].body;
+
+    expect(metrics).toStrictEqual(parsed);
+    expect(metrics).not.toStrictEqual(DUMMY_METRICS);
+    expect(metrics['rtp-txstat'].VQMetrics.VoTxCodec).toBe('PCMU');
+    expect(metrics['rtp-rxstat'].VQMetrics.VoRxCodec).toBe('unknown');
+    expect(warnSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining('Caught error while parsing RTP stats'),
+      expect.anything()
+    );
   });
 
   it('Check whether media requests succeed or not', async () => {
