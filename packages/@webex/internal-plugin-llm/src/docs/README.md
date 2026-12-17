@@ -61,8 +61,7 @@ Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
 
 - The main meeting opts in when it creates its LLM channel. The channel uses its own registration
   endpoint and current Data Channel token. Webinar practice sessions keep their existing
-  connection policy. Sharing registration requests, responses, or cooldown state across channels
-  is pending service confirmation.
+  connection policy. Meetings and practice sessions use separate registrations and recovery state.
 - Three consecutive qualifying setup failures request a fresh assignment. Mercury reports one
   outcome per attempt, including when the browser emits both an error and a close for the same
   connection. A visible LLM `4404` triggers a lookup during setup or after authorization without
@@ -77,11 +76,13 @@ Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
   offline, the channel waits for it to come online. For Data Channel `429` or `503`, the next
   lookup also honors a valid future `Retry-After` response header, even beyond the cooldown.
   Malformed or expired values leave the normal cooldown in effect. The first registration `404`
-  allows one retry on the same registration URL when the existing scheduler permits it. The exact
-  `404` retry delay is still open, so there is no additional status-specific timer. A repeated
-  `404`, or any registration `403` or `410`, stops automatic retries for that recovery. The stop
-  state survives the end of Mercury reconnect attempts. The channel and its Meetings caller skip
-  same-URL registration until the meeting context changes or the channel is torn down. A `404`
+  allows one retry on the same registration URL at least 60 seconds after the failed POST reached
+  the transport. Token refresh before dispatch does not count toward that interval.
+  Recreating the SDK channel for the same meeting Data Channel retains the deadline, any in-flight
+  POST, and retry state. Its first POST for that recovery uses the same scheduler. If the dispatched
+  `404` retry fails or times out, it ends automatic retries for that recovery, including after
+  channel recreation. A registration `403` or `410` also stops automatic retries. Leaving the
+  meeting releases the retained state. A `404`
   or `410` does not signal that Locus will supply a new endpoint. If core reports a registration
   `401` followed by an access-token refresh `403`, recovery uses the original `401`. These client
   rules are separate from the service-side rate limit.

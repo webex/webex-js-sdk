@@ -90,9 +90,12 @@ describe('LLM recovery with inherited Mercury', () => {
 
   async function connectLLM(options = {enableFailover: true}) {
     channel = webex.internal.llm.createChannel(options);
-    request = sinon
-      .stub(channel, 'request')
-      .resolves(assignmentResponse(llmSocketUrl, originalBinding));
+    request = sinon.stub().resolves(assignmentResponse(llmSocketUrl, originalBinding));
+    sinon.stub(channel, 'request').callsFake((options) => {
+      options.onRequestDispatch?.();
+
+      return request(options);
+    });
 
     await channel.registerAndConnect(locusUrl, datachannelUrl);
 

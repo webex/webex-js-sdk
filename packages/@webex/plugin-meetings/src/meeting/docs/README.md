@@ -519,6 +519,11 @@ sequenceDiagram
 
 Diagram 7 — the LLM data channel:
 
+The meeting tracks registration recovery state by Locus-provided Data Channel URL.
+If it recreates an LLM channel for the same URL, the replacement observes the outstanding request,
+deadline, and retry limit. Each registration URL has independent state. Permanent meeting cleanup
+releases the retained state and cancels pending channel recovery.
+
 ```mermaid
 sequenceDiagram
   participant M as Meeting

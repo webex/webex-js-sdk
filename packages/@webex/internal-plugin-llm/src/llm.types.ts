@@ -13,7 +13,17 @@ type RegisterAndConnectTiming = {
   clientLLMWebSocketConnectTime?: number;
 };
 
-type LLMChannelOptions = {enableFailover?: boolean};
+type LLMRegistrationRecovery = {
+  datachannelUrl: string;
+  lookupNotBefore: number;
+  registrationRetry: 'available' | 'retrying404' | 'stopped';
+  lookupInFlight?: Promise<void>;
+};
+
+type LLMChannelOptions = {
+  enableFailover?: boolean;
+  registrationRecovery?: LLMRegistrationRecovery;
+};
 
 /**
  * ILLMChannel — interface for a single LLM WebSocket connection.
@@ -103,5 +113,6 @@ export type {
   ILLMPlugin,
   LLMChannelOptions,
   DataChannelTokenKey,
+  LLMRegistrationRecovery,
   RegisterAndConnectTiming,
 };

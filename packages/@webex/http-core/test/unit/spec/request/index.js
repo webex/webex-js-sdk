@@ -55,4 +55,43 @@ describe('request', () => {
     assert.isTrue(interceptStub.calledTwice);
     assert.isFalse(requestStub.called);
   });
+
+  ['built-in', 'custom'].forEach((transportType) => {
+    it(`calls the dispatch hook after async request preparation and before the ${transportType} transport`, async () => {
+      const transport = transportType === 'built-in' ? requestStub : sinon.stub();
+      const prepared = sinon.spy();
+      const dispatch = sinon.spy();
+      const options = {
+        url: 'http://example.com',
+        interceptors: [
+          {
+            logOptions: sinon.stub(),
+            async onRequest() {
+              await Promise.resolve();
+              prepared();
+            },
+          },
+        ],
+        onRequestDispatch: dispatch,
+        ...(transportType === 'custom' && {request: transport}),
+      };
+
+      transport.resolves('response');
+
+      assert.strictEqual(await request(options), 'response');
+      assert.calledOnce(dispatch);
+      sinon.assert.callOrder(prepared, dispatch, transport);
+    });
+  });
+
+  it('skips the transport when the dispatch hook throws', async () => {
+    const options = {
+      url: 'http://example.com',
+      interceptors: [],
+      onRequestDispatch: sinon.stub().throws(new Error('Request cancelled')),
+    };
+
+    await assert.isRejected(request(options), 'Request cancelled');
+    assert.notCalled(requestStub);
+  });
 });

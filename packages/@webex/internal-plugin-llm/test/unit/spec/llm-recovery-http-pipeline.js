@@ -28,7 +28,9 @@ describe('LLM registration through the Meetings HTTP pipeline', () => {
   const retryAfter = 120_000;
   const leaveClose = {code: 3050, reason: 'done (permanent)'};
   let clock;
+  let webex;
   let channel;
+  let registrationRecovery;
   let recoveryResponses;
   let recoveryPosts;
   let refreshDataChannelToken;
@@ -58,7 +60,7 @@ describe('LLM registration through the Meetings HTTP pipeline', () => {
 
       assert.exists(response, 'unexpected extra recovery POST');
 
-      return {headers: {}, options, ...response};
+      return {headers: {}, options, ...(await response)};
     };
     const connectionConfig = {
       ...config.llm,
@@ -66,7 +68,7 @@ describe('LLM registration through the Meetings HTTP pipeline', () => {
       backoffTimeMax: 4,
       maxRetries: 10,
     };
-    const webex = new WebexCore({
+    webex = new WebexCore({
       config: {
         defaultRequestOptions: {request: transport},
         llm: connectionConfig,
@@ -96,10 +98,30 @@ describe('LLM registration through the Meetings HTTP pipeline', () => {
       return Promise.resolve();
     });
 
-    channel = webex.internal.llm.createChannel({enableFailover: true});
+    registrationRecovery = {
+      datachannelUrl: registrationUrl,
+      lookupNotBefore: 0,
+      registrationRetry: 'available',
+    };
     refreshDataChannelToken = sinon.stub().resolves({body: {token: dataChannelToken}});
-    channel.setRefreshHandler(refreshDataChannelToken);
+    channel = createChannel();
   });
+
+  function createChannel() {
+    const nextChannel = webex.internal.llm.createChannel({
+      enableFailover: true,
+      registrationRecovery,
+    });
+
+    nextChannel.setRefreshHandler(refreshDataChannelToken);
+
+    return nextChannel;
+  }
+
+  async function recreateChannel() {
+    await channel.disconnect(leaveClose);
+    channel = createChannel();
+  }
 
   afterEach(async () => {
     try {
@@ -169,5 +191,180 @@ describe('LLM registration through the Meetings HTTP pipeline', () => {
     assert.isTrue(channel.isRegistrationRetryStopped());
     assert.notCalled(refreshDataChannelToken);
     assert.notCalled(refreshCredentials);
+  });
+
+  it('carries the HTTP 404 cooldown and retry limit across channel recreation', async () => {
+    recoveryResponses = [{statusCode: 404}, {statusCode: 404}];
+    await startRecovery();
+    const firstPost = recoveryPosts[0].at;
+
+    await clock.tickAsync(firstPost + 20_000 - clock.now);
+    await recreateChannel();
+    channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken).catch(() => undefined);
+    await clock.tickAsync(firstPost + cooldown - 1 - clock.now);
+    assert.lengthOf(recoveryPosts, 1);
+    await clock.tickAsync(1);
+
+    assert.deepEqual(recoveryPosts, [
+      {at: firstPost, url: registrationUrl},
+      {at: firstPost + cooldown, url: registrationUrl},
+    ]);
+    assert.isTrue(channel.isRegistrationRetryStopped());
+    assert.isFalse(channel.isConnected());
+
+    await recreateChannel();
+    channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken).catch(() => undefined);
+    await clock.tickAsync(cooldown * 2);
+
+    assert.lengthOf(recoveryPosts, 2);
+    assert.isTrue(channel.isRegistrationRetryStopped());
+    assert.isFalse(channel.isConnected());
+  });
+
+  it('does not retry a second time if the allowed 404 retry times out during recreation', async () => {
+    let timeOutRetry;
+
+    recoveryResponses = [
+      {statusCode: 404},
+      new Promise((resolve, reject) => {
+        timeOutRetry = reject;
+      }),
+      {statusCode: 200, body: newAssignment},
+    ];
+    await startRecovery();
+    const firstPost = recoveryPosts[0].at;
+
+    await clock.tickAsync(firstPost + cooldown - clock.now);
+    assert.deepEqual(recoveryPosts, [
+      {at: firstPost, url: registrationUrl},
+      {at: firstPost + cooldown, url: registrationUrl},
+    ]);
+
+    await recreateChannel();
+    const connection = channel
+      .registerAndConnect(locusUrl, registrationUrl, dataChannelToken)
+      .catch(() => undefined);
+
+    timeOutRetry(Object.assign(new Error('XMLHttpRequest timeout'), {statusCode: 0}));
+    await clock.tickAsync(cooldown * 2);
+    await connection;
+
+    assert.lengthOf(recoveryPosts, 2);
+    assert.isTrue(channel.isRegistrationRetryStopped());
+    assert.isFalse(channel.isConnected());
+  });
+
+  it('starts the 404 cooldown at the POST dispatch after a delayed token refresh', async () => {
+    const tokenRefreshDelay = 10_000;
+    // An unsigned synthetic JWT with exp set to one second, inside the expiry buffer.
+    const expiringToken = 'eyJhbGciOiJub25lIn0.eyJleHAiOjF9.';
+
+    await channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken);
+    channel.setDatachannelToken(expiringToken);
+    refreshDataChannelToken.callsFake(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(
+            () => resolve({body: {datachannelToken: dataChannelToken}}),
+            tokenRefreshDelay
+          );
+        })
+    );
+    recoveryResponses = [{statusCode: 404}, {statusCode: 200, body: newAssignment}];
+
+    const closedAt = clock.now;
+
+    channel.getSocket().emit('close', {code: 4404, reason: 'Registration not found'});
+    await clock.tickAsync(tokenRefreshDelay - 1);
+    assert.calledOnce(refreshDataChannelToken);
+    assert.isEmpty(recoveryPosts);
+    await clock.tickAsync(1);
+    assert.deepEqual(recoveryPosts, [{at: closedAt + tokenRefreshDelay, url: registrationUrl}]);
+    const firstPost = recoveryPosts[0].at;
+
+    await clock.tickAsync(20_000);
+    await recreateChannel();
+    const retry = channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken);
+
+    await clock.tickAsync(firstPost + cooldown - 1 - clock.now);
+    assert.lengthOf(recoveryPosts, 1);
+    await clock.tickAsync(1);
+    await retry;
+
+    assert.deepEqual(recoveryPosts, [
+      {at: firstPost, url: registrationUrl},
+      {at: firstPost + cooldown, url: registrationUrl},
+    ]);
+    assert.equal(channel.getBinding(), newAssignment.binding);
+  });
+
+  it('honors the prior registration Retry-After deadline after channel recreation', async () => {
+    recoveryResponses = [
+      {statusCode: 503, headers: {'retry-after': '120'}},
+      {statusCode: 200, body: newAssignment},
+    ];
+    await startRecovery();
+    const firstPost = recoveryPosts[0].at;
+
+    await recreateChannel();
+    const retry = channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken);
+
+    await clock.tickAsync(firstPost + retryAfter - 1 - clock.now);
+    assert.lengthOf(recoveryPosts, 1);
+    await clock.tickAsync(1);
+    await retry;
+
+    assert.deepEqual(recoveryPosts, [
+      {at: firstPost, url: registrationUrl},
+      {at: firstPost + retryAfter, url: registrationUrl},
+    ]);
+    assert.equal(channel.getBinding(), newAssignment.binding);
+  });
+
+  it('waits for the prior request to settle before the replacement channel registers', async () => {
+    let finishRequest;
+
+    recoveryResponses = [
+      new Promise((resolve) => {
+        finishRequest = resolve;
+      }),
+      {statusCode: 200, body: newAssignment},
+    ];
+    await startRecovery();
+    const firstPost = recoveryPosts[0].at;
+    const retiredChannel = channel;
+
+    await recreateChannel();
+    const retry = channel.registerAndConnect(locusUrl, registrationUrl, dataChannelToken);
+
+    await clock.tickAsync(firstPost + cooldown + 1 - clock.now);
+    assert.lengthOf(recoveryPosts, 1);
+    finishRequest({statusCode: 200, body: initialAssignment});
+    await clock.tickAsync(0);
+    await retry;
+
+    assert.deepEqual(recoveryPosts, [
+      {at: firstPost, url: registrationUrl},
+      {at: firstPost + cooldown + 1, url: registrationUrl},
+    ]);
+    assert.isFalse(retiredChannel.isConnected());
+    assert.equal(channel.getBinding(), newAssignment.binding);
+  });
+
+  it('cancels a replacement channel waiting to retry the same registration when leaving', async () => {
+    recoveryResponses = [{statusCode: 404}];
+    await startRecovery();
+    await recreateChannel();
+    const retry = channel
+      .registerAndConnect(locusUrl, registrationUrl, dataChannelToken)
+      .catch(() => undefined);
+
+    await clock.tickAsync(0);
+    await channel.disconnect(leaveClose);
+    await clock.tickAsync(cooldown * 2);
+    await retry;
+
+    assert.lengthOf(recoveryPosts, 1);
+    assert.isFalse(channel.isConnected());
   });
 });
