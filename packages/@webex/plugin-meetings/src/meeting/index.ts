@@ -620,6 +620,48 @@ export function storeEventForDebugging(
   }
 }
 
+type WhiteboardPermissionLookup = {
+  locusId: string;
+  status: 'requesting' | 'retry-pending' | 'finished' | 'unavailable';
+  retryTimer?: ReturnType<typeof setTimeout>;
+};
+
+const WHITEBOARD_PERMISSION_RETRY_DELAY_MS = 1000;
+const WHITEBOARD_PERMISSION_MAX_RETRY_DELAY_MS = 30000;
+
+/**
+ * @param {any} error The meeting info provider's failure.
+ * @returns {number | undefined} A bounded retry delay for a transient failure.
+ */
+function getWhiteboardPermissionRetryDelay(error): number | undefined {
+  if (
+    error instanceof MeetingInfoV2PolicyError ||
+    error instanceof MeetingInfoV2JoinWebinarError ||
+    error instanceof MeetingInfoV2JoinForbiddenError ||
+    error instanceof MeetingInfoV2PasswordError ||
+    error instanceof MeetingInfoV2CaptchaError
+  ) {
+    return undefined;
+  }
+
+  const statusCode = error?.statusCode;
+
+  if (statusCode === 429) {
+    const retryAfter = error.headers?.['retry-after'];
+    const delay = /^\d+$/.test(retryAfter)
+      ? Number(retryAfter) * 1000
+      : Date.parse(retryAfter) - Date.now();
+
+    if (delay > WHITEBOARD_PERMISSION_MAX_RETRY_DELAY_MS) return undefined;
+
+    return Math.max(WHITEBOARD_PERMISSION_RETRY_DELAY_MS, delay || 0);
+  }
+
+  return !statusCode || statusCode === 408 || (statusCode >= 500 && statusCode < 600)
+    ? WHITEBOARD_PERMISSION_RETRY_DELAY_MS
+    : undefined;
+}
+
 /**
  * @description Meeting is the crux of the plugin
  * @export
@@ -789,7 +831,7 @@ export default class Meeting extends StatelessWebexPlugin {
   private whiteboardController?: WhiteboardController;
   private whiteboardSuspended = false;
   private whiteboardLifecycle = 0;
-  private whiteboardPermissionLookupLocusId?: string;
+  private whiteboardPermissionLookup?: WhiteboardPermissionLookup;
 
   voiceaListenerCallbacks: object = {
     [VOICEAEVENTS.VOICEA_ANNOUNCEMENT]: (payload: Transcription['languageOptions']) => {
@@ -1971,6 +2013,16 @@ export default class Meeting extends StatelessWebexPlugin {
       }
 
       this.whiteboardController = new WhiteboardController(dependencies);
+
+      if (dependencies.sharing && this.locusId && this.isJoined()) {
+        const {locusId, whiteboardLifecycle} = this;
+
+        queueMicrotask(() => {
+          if (this.locusId === locusId && this.whiteboardLifecycle === whiteboardLifecycle) {
+            this.refreshWhiteboardStartPermission();
+          }
+        });
+      }
     }
 
     return this.whiteboardController.facade;
@@ -2044,7 +2096,12 @@ export default class Meeting extends StatelessWebexPlugin {
     const canShareWhiteBoard = this.inMeetingActions?.canShareWhiteBoard;
 
     if (supportWhiteboard != null && supportWhiteboard !== true) return 'denied';
-    if (this.selfUserPolicies == null || canShareWhiteBoard == null) return 'pending';
+    if (this.selfUserPolicies == null || canShareWhiteBoard == null) {
+      return this.whiteboardPermissionLookup?.locusId === this.locusId &&
+        this.whiteboardPermissionLookup?.status === 'unavailable'
+        ? 'unavailable'
+        : 'pending';
+    }
 
     return canShareWhiteBoard ? 'allowed' : 'denied';
   }
@@ -2059,21 +2116,99 @@ export default class Meeting extends StatelessWebexPlugin {
     if (
       !this.whiteboardController?.hasSharingAdapter ||
       !this.locusId ||
-      this.whiteboardPermissionLookupLocusId === this.locusId ||
+      this.networkStatus === NETWORK_STATUS.DISCONNECTED ||
       this.conversationUrl
     ) {
       return;
     }
-    const snapshot = this.getWhiteboardSnapshot();
+    if (
+      this.getWhiteboardSnapshot().status === 'unavailable' ||
+      this.getWhiteboardStartPermission() !== 'pending'
+    ) {
+      return;
+    }
 
-    if (snapshot.status === 'unavailable') return;
+    const existing = this.whiteboardPermissionLookup;
 
-    const permission =
-      snapshot.status === 'ready' ? snapshot.startPermission : this.getWhiteboardStartPermission();
+    if (existing?.locusId === this.locusId) {
+      if (existing.status === 'retry-pending' && existing.retryTimer === undefined) {
+        this.runWhiteboardPermissionLookup(existing, false);
+      }
 
-    if (permission !== 'pending') return;
-    this.whiteboardPermissionLookupLocusId = this.locusId;
-    this.fetchMeetingInfo({extraParams: this.meetingInfoExtraParams}).catch(() => undefined);
+      return;
+    }
+
+    this.clearWhiteboardPermissionLookup();
+    const lookup: WhiteboardPermissionLookup = {locusId: this.locusId, status: 'requesting'};
+
+    this.whiteboardPermissionLookup = lookup;
+    this.runWhiteboardPermissionLookup(lookup, true);
+  }
+
+  /**
+   * @param {WhiteboardPermissionLookup} lookup The current joined meeting's lookup.
+   * @param {boolean} mayRetry Whether this is the first attempt.
+   * @returns {Promise<void>}
+   */
+  private async runWhiteboardPermissionLookup(
+    lookup: WhiteboardPermissionLookup,
+    mayRetry: boolean
+  ): Promise<void> {
+    lookup.status = 'requesting';
+    const isCurrent = () =>
+      this.whiteboardPermissionLookup === lookup &&
+      this.locusId === lookup.locusId &&
+      this.isJoined() &&
+      !this.whiteboardSuspended;
+    const needsPermission = () => this.getWhiteboardStartPermission() === 'pending';
+    const {meetingInfo} = this;
+
+    try {
+      await this.fetchMeetingInfoInternal(
+        {
+          destination: this.destination,
+          destinationType: this.destinationType,
+          extraParams: this.meetingInfoExtraParams,
+        },
+        () => isCurrent() && needsPermission() && this.meetingInfo === meetingInfo
+      );
+    } catch (error) {
+      const retryDelay = mayRetry ? getWhiteboardPermissionRetryDelay(error) : undefined;
+
+      if (isCurrent() && needsPermission() && retryDelay !== undefined) {
+        lookup.status = 'retry-pending';
+        lookup.retryTimer = setTimeout(() => {
+          lookup.retryTimer = undefined;
+          if (isCurrent()) this.refreshWhiteboardStartPermission();
+        }, retryDelay);
+
+        return;
+      }
+    }
+
+    if (!isCurrent()) return;
+    if (!needsPermission()) {
+      lookup.status = 'finished';
+
+      return;
+    }
+
+    lookup.status = 'unavailable';
+    LoggerProxy.logger.warn(
+      'Meeting:index#refreshWhiteboardStartPermission --> Whiteboard sharing permission is unavailable.'
+    );
+    Trigger.trigger(
+      this,
+      {file: 'meeting/index', function: 'refreshWhiteboardStartPermission'},
+      EVENT_TRIGGERS.MEETING_ACTIONS_UPDATE,
+      this.inMeetingActions.get()
+    );
+  }
+
+  /** @returns {void} */
+  private clearWhiteboardPermissionLookup(): void {
+    clearTimeout(this.whiteboardPermissionLookup?.retryTimer);
+    this.whiteboardPermissionLookup = undefined;
   }
 
   /** @returns {WhiteboardSnapshot} The current authoritative presentation, when available. */
@@ -2161,7 +2296,7 @@ export default class Meeting extends StatelessWebexPlugin {
   resetWhiteboard() {
     this.whiteboardLifecycle += 1;
     this.whiteboardSuspended = true;
-    this.whiteboardPermissionLookupLocusId = undefined;
+    this.clearWhiteboardPermissionLookup();
     this.whiteboardController?.reset();
   }
 
@@ -2397,18 +2532,23 @@ export default class Meeting extends StatelessWebexPlugin {
   /**
    * Internal method for fetching meeting info
    *
+   * @param {object} options
+   * @param {Function} [shouldApplyWhiteboardPermission] Guards background updates for a joined meeting.
    * @returns {Promise}
    */
-  private async fetchMeetingInfoInternal({
-    destination,
-    destinationType,
-    password = null,
-    captchaCode = null,
-    extraParams = {},
-    sendCAevents = false,
-    registrationId = null,
-    classificationId = null,
-  }): Promise<void> {
+  private async fetchMeetingInfoInternal(
+    {
+      destination,
+      destinationType,
+      password = null,
+      captchaCode = null,
+      extraParams = {},
+      sendCAevents = false,
+      registrationId = null,
+      classificationId = null,
+    },
+    shouldApplyWhiteboardPermission?: () => boolean
+  ): Promise<void> {
     try {
       const captchaInfo = captchaCode
         ? {code: captchaCode, id: this.requiredCaptcha.captchaId}
@@ -2429,11 +2569,20 @@ export default class Meeting extends StatelessWebexPlugin {
         classificationId
       );
 
+      if (
+        shouldApplyWhiteboardPermission &&
+        (!info?.body?.permissionToken || info.errors?.length || !shouldApplyWhiteboardPermission())
+      ) {
+        return Promise.resolve();
+      }
+
       this.parseMeetingInfo(info?.body, this.destination, info?.errors);
       this.setMeetingInfo(info?.body, info?.url);
 
       return Promise.resolve();
     } catch (err) {
+      if (shouldApplyWhiteboardPermission) throw err;
+
       this.updateMeetingActions();
 
       if (err instanceof MeetingInfoV2PolicyError) {
@@ -3134,6 +3283,10 @@ export default class Meeting extends StatelessWebexPlugin {
    * @memberof Meeting
    */
   private setNetworkStatus(networkStatus?: NETWORK_STATUS) {
+    const reconnected =
+      networkStatus === NETWORK_STATUS.CONNECTED &&
+      this.networkStatus === NETWORK_STATUS.DISCONNECTED;
+
     if (networkStatus === NETWORK_STATUS.DISCONNECTED) {
       Trigger.trigger(
         this,
@@ -3143,10 +3296,7 @@ export default class Meeting extends StatelessWebexPlugin {
         },
         EVENT_TRIGGERS.MEETINGS_NETWORK_DISCONNECTED
       );
-    } else if (
-      networkStatus === NETWORK_STATUS.CONNECTED &&
-      this.networkStatus === NETWORK_STATUS.DISCONNECTED
-    ) {
+    } else if (reconnected) {
       Trigger.trigger(
         this,
         {
@@ -3159,6 +3309,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
     this.networkStatus = networkStatus;
     this.whiteboardController?.reconcile();
+    if (reconnected) this.refreshWhiteboardStartPermission();
   }
 
   /**
@@ -5424,6 +5575,7 @@ export default class Meeting extends StatelessWebexPlugin {
     // this.locus = mtgLocus;
     this.mediaConnections = data.mediaConnections;
     this.locusUrl = data.locusUrl;
+    if (this.locusId !== data.locusId) this.clearWhiteboardPermissionLookup();
     this.locusId = data.locusId;
     this.selfId = data.selfId;
     this.mediaId = data.mediaId;

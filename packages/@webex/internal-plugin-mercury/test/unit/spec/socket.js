@@ -169,6 +169,7 @@ describe('plugin-mercury', () => {
       [
         ['authorization', 'INVALID_STATE_ERROR'],
         ['authorization', 'Fixture authorization send failed'],
+        ['ping', 'INVALID_STATE_ERROR'],
         ['ping', 'Fixture initial ping failed'],
       ].forEach(([type, message]) => {
         it(`rejects Open when sending ${type} fails with ${message}`, async () => {
@@ -195,6 +196,24 @@ describe('plugin-mercury', () => {
             send.restore();
           }
         });
+      });
+
+      it('rejects Open if the transport is closing when registration arrives', async () => {
+        const opening = assert.isRejected(
+          socket.open('ws://example.com', mockoptions),
+          /INVALID_STATE_ERROR/
+        );
+
+        mockWebSocket.readyState = 1;
+        mockWebSocket.emit('open');
+        mockWebSocket.readyState = 2;
+        mockWebSocket.emit('message', {
+          data: JSON.stringify({id: 'registration', data: {eventType: 'mercury.registration_status'}}),
+        });
+
+        await opening;
+        assert.equal(socket.listenerCount('message'), 0);
+        assert.equal(socket.listenerCount('pong'), 0);
       });
 
       it('keeps waiting for registration after an unrelated message', async () => {

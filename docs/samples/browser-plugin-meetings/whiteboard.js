@@ -32,7 +32,7 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
   };
 
   const startBlockedMessages = {
-    unavailable: 'Starting a whiteboard requires hosted sharing support.',
+    unavailable: 'Whiteboard sharing is unavailable in this meeting or environment.',
     synchronizing: 'Waiting for the meeting to synchronize.',
     'screen-share-active': 'This meeting’s whiteboard integration cannot replace the active screen share.',
     'whiteboard-active': 'A whiteboard is already shared. Start a new board after the current share ends.',
@@ -459,7 +459,17 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
     }
   });
   window.addEventListener('resize', visibilityChanged);
-  window.addEventListener('pagehide', () => setClient(undefined));
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) setClient(undefined);
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+
+    const previous = current;
+    visibilityChanged();
+    select();
+    if (current === previous) queueOpen();
+  });
   updateVisibility();
   controls();
   return {select, joined: joinedMeeting, reset, setClient, visibilityChanged};

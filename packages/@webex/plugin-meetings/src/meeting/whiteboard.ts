@@ -26,6 +26,7 @@ export type WhiteboardOpenResult =
 export type WhiteboardStartPermission =
   | 'allowed'
   | 'pending'
+  | 'unavailable'
   | 'denied'
   | 'sharing-blocked'
   | 'external-organization'
@@ -36,7 +37,6 @@ export type WhiteboardStartPermission =
 /** Reason New Whiteboard is currently disabled. */
 export type WhiteboardStartBlockedReason =
   | Exclude<WhiteboardStartPermission, 'allowed'>
-  | 'unavailable'
   | 'synchronizing'
   | 'screen-share-active'
   | 'whiteboard-active'
@@ -86,9 +86,9 @@ type ReadySnapshot = Extract<WhiteboardSnapshot, {status: 'ready'}>;
 /** These outcomes require a definitive service result, not a transport failure. */
 type WhiteboardMutationOutcome = 'accepted' | 'rejected';
 
-/** Only authorization records created for this operation may be revoked. */
+/** An owned authorization can be revoked even when its bearer is missing. */
 interface WhiteboardShareAuthorization {
-  resourceToken: string;
+  resourceToken?: string;
   revokeOwnedGrants(): Promise<void>;
 }
 
@@ -210,7 +210,11 @@ function requireWhiteboardSharePermission(
   snapshot: WhiteboardSnapshot
 ): asserts snapshot is ReadySnapshot {
   if (snapshot.status === 'unavailable') throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
-  if (snapshot.status !== 'ready' || snapshot.startPermission === 'pending') {
+  if (
+    snapshot.status !== 'ready' ||
+    snapshot.startPermission === 'pending' ||
+    snapshot.startPermission === 'unavailable'
+  ) {
     throw new WhiteboardError('WHITEBOARD_STATE_UNAVAILABLE');
   }
   if (snapshot.startPermission !== 'allowed') {
@@ -229,6 +233,7 @@ interface ShareIntent {
   authorization?: WhiteboardShareAuthorization;
   start: 'not-started' | 'uncertain' | 'confirmed';
   presentation?: WhiteboardPresentation;
+  releasedByStop?: true;
   cleanup?: {promise: Promise<void>; settled: boolean};
 }
 
@@ -265,6 +270,14 @@ interface FloorWaiter {
  */
 function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * @param {unknown} value The requested operation deadline in milliseconds.
+ * @returns {boolean} Whether this value can be used as the timeout.
+ */
+function isPositiveFiniteTimeout(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 /**
@@ -352,12 +365,9 @@ export default class WhiteboardController {
    */
   constructor(dependencies: WhiteboardDependencies) {
     this.dependencies = dependencies;
-    this.timeoutMs =
-      typeof dependencies.timeoutMs === 'number' &&
-      Number.isFinite(dependencies.timeoutMs) &&
-      dependencies.timeoutMs > 0
-        ? dependencies.timeoutMs
-        : 30000;
+    this.timeoutMs = isPositiveFiniteTimeout(dependencies.timeoutMs)
+      ? dependencies.timeoutMs
+      : 30000;
     this.facade = Object.freeze({
       getState: () => this.getState(),
       createAndShare: (options?: WhiteboardCreateAndShareOptions) => this.createAndShare(options),
@@ -756,7 +766,8 @@ export default class WhiteboardController {
             .finally(() => {
               // A bounded caller wait can expire while the revoke request is still pending.
               attempt.settled = true;
-            })
+            }),
+          nonempty(authorization.resourceToken) ? undefined : 'authorize'
         ),
       };
 
@@ -769,14 +780,13 @@ export default class WhiteboardController {
   /**
    * Cleanup has its own deadline and consumes late adapter rejections.
    * @param {Promise<void>} promise Targeted authorization cleanup.
+   * @param {'authorize'} [stage] The stage of an unusable grant.
    * @returns {Promise<void>} Its bounded sanitized result.
    */
-  private boundedCleanup(promise: Promise<void>): Promise<void> {
+  private boundedCleanup(promise: Promise<void>, stage?: 'authorize'): Promise<void> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new WhiteboardError('WHITEBOARD_CLEANUP_FAILED')),
-        this.timeoutMs
-      );
+      const error = new WhiteboardError('WHITEBOARD_CLEANUP_FAILED', {stage});
+      const timer = setTimeout(() => reject(error), this.timeoutMs);
 
       promise.then(
         () => {
@@ -785,7 +795,7 @@ export default class WhiteboardController {
         },
         () => {
           clearTimeout(timer);
-          reject(new WhiteboardError('WHITEBOARD_CLEANUP_FAILED'));
+          reject(error);
         }
       );
     });
@@ -1008,11 +1018,11 @@ export default class WhiteboardController {
       );
     }
     this.assertCurrent(operation);
-    const {authorization} = intent;
+    const resourceToken = intent.authorization?.resourceToken;
 
-    if (!authorization || !nonempty(authorization.resourceToken)) {
+    if (!nonempty(resourceToken)) {
       await WhiteboardController.cancellable(this.cleanup(intent), operation);
-      throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED');
+      throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED', {stage: 'authorize'});
     }
     try {
       snapshot = this.readySnapshot();
@@ -1044,7 +1054,7 @@ export default class WhiteboardController {
         return sharing.start(
           {
             boardUrl,
-            resourceToken: authorization.resourceToken,
+            resourceToken,
             memberId: captured.memberId,
             deviceId: captured.deviceId,
             operationId: captured.operationId,
@@ -1110,7 +1120,16 @@ export default class WhiteboardController {
     if (!stop) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
     const snapshot = this.readySnapshot();
 
-    if (!snapshot.share) return;
+    if (!snapshot.share) {
+      // A previous Stop can confirm release before the authorization revoke fails.
+      const cleanups = [...this.intents]
+        .filter((intent) => intent.releasedByStop && intent.cleanup)
+        .map((intent) => this.cleanup(intent, true));
+
+      await WhiteboardController.cancellable(Promise.all(cleanups), operation);
+
+      return;
+    }
     if (!this.canStop(snapshot)) throw new WhiteboardError('WHITEBOARD_NOT_OWNER');
     const captured = {...snapshot.share};
     const floor = this.waitForFloor(
@@ -1144,14 +1163,15 @@ export default class WhiteboardController {
 
     this.assertCurrent(operation);
     if (confirmed.share) throw new WhiteboardError('WHITEBOARD_CONFLICT');
-    await WhiteboardController.cancellable(
-      Promise.all(
-        [...this.intents]
-          .filter((intent) => samePresentation(intent.presentation, captured))
-          .map((intent) => this.cleanup(intent))
-      ),
-      operation
-    );
+    const cleanups = [...this.intents]
+      .filter((intent) => samePresentation(intent.presentation, captured))
+      .map((intent) => {
+        intent.releasedByStop = true;
+
+        return this.cleanup(intent);
+      });
+
+    await WhiteboardController.cancellable(Promise.all(cleanups), operation);
   }
 
   /**

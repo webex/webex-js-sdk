@@ -3,9 +3,17 @@ import Board from '@webex/internal-plugin-board';
 import {Mercury, Socket} from '@webex/internal-plugin-mercury';
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
-import {CONTENT, FLOOR_ACTION, WHITEBOARD} from '@webex/plugin-meetings/src/constants';
+import {
+  CONTENT,
+  EVENT_TRIGGERS,
+  FLOOR_ACTION,
+  NETWORK_STATUS,
+  WHITEBOARD,
+} from '@webex/plugin-meetings/src/constants';
+import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
 import MediaSharesUtils from '@webex/plugin-meetings/src/locus-info/mediaSharesUtils';
 import Meeting from '@webex/plugin-meetings/src/meeting';
+import {MeetingInfoV2CaptchaError} from '@webex/plugin-meetings/src/meeting-info/meeting-info-v2';
 import {
   resolveHostedWhiteboardEditorUrl,
   WhiteboardEditorOpenError,
@@ -130,6 +138,7 @@ describe('WhiteboardController', () => {
     ['unavailable', {status: 'unavailable'}, 'unavailable', false, false],
     ['synchronizing', {status: 'synchronizing'}, 'synchronizing', false, false],
     ['pending policy', {startPermission: 'pending'}, 'pending', false, false],
+    ['unavailable policy', {startPermission: 'unavailable'}, 'unavailable', false, false],
     ['away', {startPermission: 'away'}, 'away', false, false],
     ['screen share', {hasContentShare: true}, 'screen-share-active', false, false],
     [
@@ -156,6 +165,25 @@ describe('WhiteboardController', () => {
       assert.notCalled(getEditor);
     });
   });
+
+  for (const [timeoutMs, expectedTimeout] of [
+    [800, 800],
+    [Infinity, 30_000],
+    ['800', 30_000],
+  ]) {
+    it(`applies the ${expectedTimeout} ms deadline for timeout ${timeoutMs}`, async () => {
+      snapshot = {...snapshot, share: presentation};
+      controller = new WhiteboardController({getSnapshot: () => snapshot, sharing, timeoutMs});
+      const stopped = assert.isRejected(controller.facade.stopSharing());
+      const finished = sinon.spy();
+
+      stopped.then(finished);
+      await clock.tickAsync(expectedTimeout - 1);
+      assert.notCalled(finished);
+      await clock.tickAsync(1);
+      assert.propertyVal(await stopped, 'code', 'WHITEBOARD_TIMEOUT');
+    });
+  }
 
   it('prepares authorization and waits for the matching floor and editor readiness', async () => {
     const createdAndShared = sinon.spy();
@@ -245,6 +273,7 @@ describe('WhiteboardController', () => {
   for (const [startPermission, code] of [
     ['denied', 'WHITEBOARD_SHARE_NOT_ALLOWED'],
     ['pending', 'WHITEBOARD_STATE_UNAVAILABLE'],
+    ['unavailable', 'WHITEBOARD_STATE_UNAVAILABLE'],
   ]) {
     it(`prevents board creation with startPermission=${startPermission}`, async () => {
       snapshot = {...snapshot, startPermission};
@@ -1018,6 +1047,50 @@ describe('WhiteboardController', () => {
       assert.propertyVal(await opening, 'status', 'ready');
     });
 
+    for (const loss of ['iframe reload', 'terminal Board disconnect']) {
+      it(`opens the same meeting board in a fresh frame after ${loss}`, async () => {
+        const {opening} = await startOpening();
+
+        sendFromEditor({method: 'whiteboard.ready'});
+        await clock.tickAsync(0);
+        sendFromEditor({method: 'whiteboard.onLoadComplete', id: 'loaded', params: {boardUrl}});
+        sendFromEditor({method: 'whiteboard.onWhiteboardLoaded'});
+        assert.propertyVal(await opening, 'status', 'ready');
+
+        iframe.dispatchEvent(new window.Event('load'));
+        sendFromEditor({method: 'whiteboard.iframeReady'});
+        await clock.tickAsync(0);
+        assert.calledOnce(getContext);
+        assert.equal(iframe.getAttribute('src'), editorUrl);
+
+        if (loss === 'iframe reload') {
+          iframe.dispatchEvent(new window.Event('load'));
+        } else {
+          const [, sendMercuryState] = subscribe.firstCall.args;
+
+          sendMercuryState('terminal');
+        }
+        assert.isFalse(iframe.hasAttribute('src'));
+        assert.calledOnce(unsubscribe);
+        assert.notCalled(sharing.stop);
+        assert.propertyVal(controller.facade.getState(), 'hasShare', true);
+
+        iframe.remove();
+        iframe = document.createElement('iframe');
+        document.body.appendChild(iframe);
+        sinon.stub(iframe, 'getBoundingClientRect').returns({width: 640, height: 480});
+        const {opening: reopening} = await startOpening();
+
+        iframe.dispatchEvent(new window.Event('load'));
+        sendFromEditor({method: 'whiteboard.ready'});
+        await clock.tickAsync(0);
+        sendFromEditor({method: 'whiteboard.onLoadComplete', id: 'reloaded', params: {boardUrl}});
+        sendFromEditor({method: 'whiteboard.onWhiteboardLoaded'});
+        assert.propertyVal(await reopening, 'status', 'ready');
+        assert.calledTwice(getContext);
+      });
+    }
+
     for (const reconnect of [false, true]) {
       it(`buffers activity until a subsequent snapshot finishes${
         reconnect ? ' after reconnect' : ''
@@ -1321,24 +1394,186 @@ describe('Meeting whiteboard start permission', () => {
     });
   }
 
-  it('starts one permission lookup when a late join is still synchronizing its presentation', () => {
+  describe('background meeting info lookup', () => {
+    let sandbox;
+    let clock;
+    let meeting;
+    let fetchMeetingInfo;
+    const locusId = 'active-locus';
+    const destination = 'meeting@example.test';
     const extraParams = {locale: 'en_US'};
-    const meeting = {
-      locusId: 'active-locus',
-      whiteboardController: {hasSharingAdapter: true},
-      meetingInfoExtraParams: extraParams,
-      getWhiteboardSnapshot: sinon.stub().returns({status: 'synchronizing'}),
-      getWhiteboardStartPermission: Meeting.prototype.getWhiteboardStartPermission,
-      fetchMeetingInfo: sinon.stub().resolves(),
-    };
+    const meetingInfo = {meetingNumber: '123', permissionToken: 'fixture-token'};
 
-    Meeting.prototype.refreshWhiteboardStartPermission.call(meeting);
-    assert.calledOnceWithExactly(meeting.fetchMeetingInfo, {extraParams});
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      clock = sandbox.useFakeTimers();
+      fetchMeetingInfo = sandbox.stub().resolves({body: meetingInfo, url: 'fixture-lookup-url'});
+      meeting = Object.assign(Object.create(Meeting.prototype), {
+        attrs: {meetingInfoProvider: {fetchMeetingInfo}},
+        whiteboardController: {
+          hasSharingAdapter: true,
+          reset: sandbox.stub(),
+          reconcile: sandbox.stub(),
+        },
+        whiteboardLifecycle: 0,
+        locusId,
+        destination,
+        destinationType: 'SIP_URI',
+        callStateForMetrics: {correlationId: 'fixture-correlation-id'},
+        meetingInfoExtraParams: extraParams,
+        isJoined: () => true,
+        getWhiteboardSnapshot: sandbox.stub().returns({status: 'synchronizing'}),
+        parseMeetingInfo: sandbox.stub(),
+        updateMeetingActions: sandbox.stub(),
+        inMeetingActions: {canShareWhiteBoard: true, get: () => ({canShareWhiteBoard: true})},
+        trigger: sandbox.stub(),
+      });
+      Object.defineProperty(meeting, 'config', {value: {}});
+      meeting.setMeetingInfo = sandbox.stub().callsFake((details) => {
+        meeting.meetingInfo = details;
+        meeting.selfUserPolicies = {};
+      });
+      sandbox.stub(LoggerProxy.logger, 'warn');
+      sandbox.stub(LoggerProxy.logger, 'debug');
+    });
 
-    meeting.getWhiteboardSnapshot.returns({status: 'ready', startPermission: 'pending'});
-    Meeting.prototype.refreshWhiteboardStartPermission.call(meeting);
+    afterEach(() => sandbox.restore());
 
-    assert.calledOnceWithExactly(meeting.fetchMeetingInfo, {extraParams});
+    it('starts one permission lookup while an ongoing meeting is synchronizing', async () => {
+      meeting.refreshWhiteboardStartPermission();
+      meeting.getWhiteboardSnapshot.returns({status: 'ready', share: null});
+      meeting.refreshWhiteboardStartPermission();
+
+      assert.calledOnceWithExactly(
+        fetchMeetingInfo,
+        destination,
+        'SIP_URI',
+        null,
+        null,
+        undefined,
+        locusId,
+        extraParams,
+        {meetingId: undefined, sendCAevents: false, correlationId: 'fixture-correlation-id'},
+        null,
+        null,
+        null
+      );
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(meeting.setMeetingInfo, meetingInfo, 'fixture-lookup-url');
+      assert.strictEqual(meeting.getWhiteboardStartPermission(), 'allowed');
+    });
+
+    it('starts the first lookup on facade access after join even without an active board', async () => {
+      meeting.whiteboardController = undefined;
+      meeting.getWhiteboardSnapshot.resetBehavior();
+      meeting.getWhiteboardSnapshot.callsFake(() => ({
+        status: 'ready',
+        share: null,
+        hasContentShare: false,
+        startPermission: meeting.getWhiteboardStartPermission(),
+        memberId: 'fixture-member',
+        deviceId: 'fixture-device',
+      }));
+      sandbox.stub(global, 'window').value({
+        location: new URL('https://whiteboard-sdk.webex.com/'),
+        isSecureContext: true,
+      });
+      const facade = meeting.whiteboard;
+
+      assert.strictEqual(meeting.whiteboard, facade);
+      assert.propertyVal(facade.getState(), 'startBlockedReason', 'pending');
+      assert.notCalled(fetchMeetingInfo);
+      await clock.tickAsync(0);
+      assert.calledOnce(fetchMeetingInfo);
+      assert.propertyVal(facade.getState(), 'canStartSharing', true);
+    });
+
+    it('coalesces a single transient retry and resumes it on a connected network', async () => {
+      fetchMeetingInfo.onFirstCall().rejects({statusCode: 503});
+      meeting.refreshWhiteboardStartPermission();
+      meeting.networkStatus = NETWORK_STATUS.DISCONNECTED;
+      await clock.tickAsync(2_000);
+
+      assert.calledOnce(fetchMeetingInfo);
+      assert.strictEqual(meeting.getWhiteboardStartPermission(), 'pending');
+      meeting.setNetworkStatus(NETWORK_STATUS.CONNECTED);
+      meeting.refreshWhiteboardStartPermission();
+      await clock.tickAsync(0);
+
+      assert.calledTwice(fetchMeetingInfo);
+      assert.strictEqual(meeting.getWhiteboardStartPermission(), 'allowed');
+    });
+
+    for (const [name, error, attempts] of [
+      ['a failed retry', {statusCode: 503}, 2],
+      ['a permission denial', {statusCode: 401}, 1],
+      ['a capped service backoff', {statusCode: 429, headers: {'retry-after': '300'}}, 1],
+      ['a CAPTCHA challenge', new MeetingInfoV2CaptchaError(0, {}), 1],
+    ]) {
+      it(`keeps join state intact and reports unavailable after ${name}`, async () => {
+        fetchMeetingInfo.rejects(error);
+        meeting.refreshWhiteboardStartPermission();
+        await clock.tickAsync(30_000);
+        meeting.refreshWhiteboardStartPermission();
+
+        assert.callCount(fetchMeetingInfo, attempts);
+        assert.notCalled(meeting.parseMeetingInfo);
+        assert.notCalled(meeting.updateMeetingActions);
+        assert.isUndefined(meeting.requiredCaptcha);
+        assert.strictEqual(meeting.getWhiteboardStartPermission(), 'unavailable');
+        assert.calledOnceWithExactly(meeting.trigger, EVENT_TRIGGERS.MEETING_ACTIONS_UPDATE, {
+          canShareWhiteBoard: true,
+        });
+        meeting.selfUserPolicies = {};
+        assert.strictEqual(meeting.getWhiteboardStartPermission(), 'allowed');
+      });
+    }
+
+    it('cancels the pending retry when the meeting is reset', async () => {
+      fetchMeetingInfo.rejects({statusCode: 503});
+      meeting.refreshWhiteboardStartPermission();
+      await clock.tickAsync(0);
+      meeting.resetWhiteboard();
+      await clock.tickAsync(2_000);
+
+      assert.calledOnce(fetchMeetingInfo);
+      assert.notCalled(meeting.trigger);
+    });
+
+    for (const [name, invalidate, permission] of [
+      ['the meeting resets', (instance) => instance.resetWhiteboard(), 'pending'],
+      [
+        'the Locus changes',
+        (instance) => {
+          instance.locusId = 'another-locus';
+        },
+        'pending',
+      ],
+      [
+        'an authoritative policy arrives',
+        (instance) => {
+          instance.selfUserPolicies = {};
+        },
+        'allowed',
+      ],
+      [
+        'newer meeting info arrives',
+        (instance) => {
+          instance.meetingInfo = {meetingNumber: '123'};
+        },
+        'unavailable',
+      ],
+    ]) {
+      it(`ignores a previously requested lookup result after ${name}`, async () => {
+        meeting.refreshWhiteboardStartPermission();
+        invalidate(meeting);
+        await clock.tickAsync(0);
+
+        assert.notCalled(meeting.parseMeetingInfo);
+        assert.notCalled(meeting.setMeetingInfo);
+        assert.strictEqual(meeting.getWhiteboardStartPermission(), permission);
+      });
+    }
   });
 });
 
@@ -1486,6 +1721,28 @@ describe('Whiteboard SDK host session', () => {
     };
   }
 
+  function captureActivity(connection, payload) {
+    const envelope = {
+      headers: {route: connection.binding},
+      data: {
+        eventType: 'board.activity',
+        envelope: {channelId: 'first', encryptionKeyUrl: key},
+        payload,
+      },
+    };
+
+    connection.socket.emit('message', {data: envelope});
+
+    return envelope;
+  }
+
+  function completeActivity(connection, envelope, payload = envelope.data.payload) {
+    const [, receive] = connection.on.withArgs('event:board.activity').firstCall.args;
+
+    envelope.data.payload = payload;
+    receive(envelope);
+  }
+
   [
     ['https://whiteboard-sdk.webex.com/samples/browser-plugin-meetings/', true],
     ['https://pr-preview.example.test/samples/browser-plugin-meetings/', false],
@@ -1498,7 +1755,7 @@ describe('Whiteboard SDK host session', () => {
       const host = frame.ownerDocument.defaultView;
       const editorOrigin = 'https://whiteboard.webex.com';
       let startPermission = 'pending';
-      const fetchMeetingInfo = sandbox.stub().callsFake(async () => {
+      const fetchMeetingInfoInternal = sandbox.stub().callsFake(async () => {
         startPermission = 'allowed';
       });
 
@@ -1512,10 +1769,14 @@ describe('Whiteboard SDK host session', () => {
         selfId: 'viewer',
         locusId: 'active-locus',
         meetingInfo: {orgId: 'local-org'},
-        fetchMeetingInfo,
+        isJoined: () => true,
+        fetchMeetingInfoInternal,
         getWebexObject: () => webex,
         canDownloadWhiteboardPdf: Meeting.prototype.canDownloadWhiteboardPdf,
         refreshWhiteboardStartPermission: Meeting.prototype.refreshWhiteboardStartPermission,
+        clearWhiteboardPermissionLookup: Meeting.prototype.clearWhiteboardPermissionLookup,
+        runWhiteboardPermissionLookup: Meeting.prototype.runWhiteboardPermissionLookup,
+        getWhiteboardStartPermission: () => startPermission,
         getWhiteboardSnapshot: () => ({
           status: 'ready',
           hasContentShare: false,
@@ -1595,9 +1856,9 @@ describe('Whiteboard SDK host session', () => {
         assert.propertyVal(facade.getState(), 'canStartSharing', canStartSharing);
 
         if (canStartSharing) {
-          assert.calledOnce(fetchMeetingInfo);
+          assert.calledOnce(fetchMeetingInfoInternal);
         } else {
-          assert.notCalled(fetchMeetingInfo);
+          assert.notCalled(fetchMeetingInfoInternal);
           const error = await assert.isRejected(facade.createAndShare());
 
           assert.propertyVal(error, 'code', 'WHITEBOARD_UNAVAILABLE');
@@ -1876,6 +2137,277 @@ describe('Whiteboard SDK host session', () => {
       await session.close();
     }
   });
+
+  it('delivers Board activity in socket order when Mercury finishes the second transform first', async () => {
+    const {webex, connection} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const received = sinon.spy();
+    const clock = sinon.useFakeTimers();
+
+    session.networking.subscribe(received);
+    try {
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      const first = captureActivity(connection, 'first ciphertext');
+      const second = captureActivity(connection, 'second ciphertext');
+
+      second.data = {...second.data, payload: {message: 'second'}};
+      completeActivity(connection, second);
+      connection.socket.emit('message', {data: second});
+      completeActivity(connection, second);
+      await clock.tickAsync(0);
+      assert.notCalled(received);
+
+      completeActivity(connection, first, {message: 'first'});
+      await clock.tickAsync(0);
+      assert.deepEqual(received.args, [['{"message":"first"}'], ['{"message":"second"}']]);
+    } finally {
+      await session.close();
+      clock.restore();
+    }
+  });
+
+  for (const failure of ['invalid activity', 'failed decryption', 'stalled transform']) {
+    it(`recovers a live board from ${failure} without delivering superseded activity`, async () => {
+      const {webex, connection, decryptText, getContents} = fixture();
+      const session = createHostWhiteboardSession(webex, boardUrl);
+      const {signal} = new AbortController();
+      const received = sinon.spy();
+      const mercuryState = sinon.spy();
+      const clock = sinon.useFakeTimers();
+
+      decryptText.withArgs(key, 'unreadable ciphertext').rejects(new Error('Fixture error'));
+      session.networking.subscribe(received, mercuryState);
+      try {
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        const original = captureActivity(
+          connection,
+          failure === 'invalid activity' ? null : 'unreadable ciphertext'
+        );
+
+        if (failure === 'failed decryption') completeActivity(connection, original);
+        if (failure === 'stalled transform') {
+          await clock.tickAsync(14_999);
+          assert.notCalled(mercuryState);
+          await clock.tickAsync(1);
+        } else {
+          await clock.tickAsync(0);
+        }
+        assert.deepEqual(mercuryState.args, [['offline'], ['online']]);
+        assert.notCalled(received);
+
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        completeActivity(connection, original, {message: 'superseded'});
+        const current = captureActivity(connection, 'current ciphertext');
+
+        completeActivity(connection, current, {message: 'current'});
+        await clock.tickAsync(0);
+        assert.calledTwice(getContents);
+        assert.calledOnceWithExactly(received, '{"message":"current"}');
+      } finally {
+        await session.close();
+        clock.restore();
+      }
+    });
+  }
+
+  it('follows a validated Board pagination cursor without adding the first page query again', async () => {
+    const {webex, request, getContents, decryptText} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const next = `${boardUrl}/contents?contentsLimit=100&cursor=opaque%3Dvalue`;
+    const secondPage = request.withArgs(sinon.match({method: 'GET', uri: next}));
+
+    getContents.resolves({
+      headers: {link: `<${next}>; rel="next"`},
+      body: {items: [{encryptionKeyUrl: key, payload: 'first page'}]},
+    });
+    secondPage.resolves({body: {items: [{encryptionKeyUrl: key, payload: 'second page'}]}});
+    decryptText.withArgs(key, 'first page').resolves('first');
+    decryptText.withArgs(key, 'second page').resolves('second');
+    session.networking.subscribe(sinon.spy());
+
+    try {
+      assert.deepEqual(
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal),
+        {content: ['first', 'second']}
+      );
+      assert.calledOnceWithExactly(getContents, {
+        method: 'GET',
+        uri: `${boardUrl}/contents`,
+        qs: {contentsLimit: 100},
+        disableTransform: true,
+      });
+      assert.calledOnceWithExactly(secondPage, {method: 'GET', uri: next, disableTransform: true});
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('encrypts and publishes outgoing Board activity in RPC order', async () => {
+    const {webex, encryptText, publishEncrypted} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const clock = sinon.useFakeTimers();
+    let finishEncrypting;
+    let finishPublishing;
+
+    encryptText.withArgs(key, 'first').returns(
+      new Promise((resolve) => {
+        finishEncrypting = resolve;
+      })
+    );
+    encryptText.withArgs(key, 'second').resolves('encrypted second');
+    publishEncrypted.onFirstCall().returns(
+      new Promise((resolve) => {
+        finishPublishing = resolve;
+      })
+    );
+    session.networking.subscribe(sinon.spy());
+
+    try {
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      const outgoing = ['first', 'second'].map((message) =>
+        session.networking.handleRequest('whiteboard.publishRealtimeMessage', {message}, signal)
+      );
+      const published = Promise.all(outgoing);
+
+      published.catch(() => undefined);
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(encryptText, key, 'first');
+      assert.notCalled(publishEncrypted);
+      finishEncrypting('encrypted first');
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(encryptText, key, 'first');
+      assert.calledOnce(publishEncrypted);
+      finishPublishing();
+      await published;
+      assert.deepEqual(
+        publishEncrypted.getCalls().map(({args}) => args[1].payload),
+        ['encrypted first', 'encrypted second']
+      );
+    } finally {
+      await session.close();
+      clock.restore();
+    }
+  });
+
+  it('publishes for the recovered socket without sending activity encrypted before the gap', async () => {
+    const {webex, connection, encryptText, publishEncrypted} = fixture();
+    const session = createHostWhiteboardSession(webex, boardUrl);
+    const {signal} = new AbortController();
+    const clock = sinon.useFakeTimers();
+    let finishEncrypting;
+
+    encryptText.withArgs(key, 'stale').returns(
+      new Promise((resolve) => {
+        finishEncrypting = resolve;
+      })
+    );
+    session.networking.subscribe(sinon.spy());
+
+    try {
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      const stale = assert.isRejected(
+        session.networking.handleRequest(
+          'whiteboard.publishRealtimeMessage',
+          {message: 'stale'},
+          signal
+        )
+      );
+
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(encryptText, key, 'stale');
+      connection.socket.emit('sequence-mismatch');
+      await stale;
+      await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+      await session.networking.handleRequest(
+        'whiteboard.publishRealtimeMessage',
+        {message: 'current'},
+        signal
+      );
+      finishEncrypting('encrypted stale');
+      await clock.tickAsync(0);
+      assert.calledOnceWithExactly(
+        publishEncrypted,
+        sinon.match({channelId: 'first'}),
+        {payload: 'encrypted draft', encryptionKeyUrl: key},
+        'STRING'
+      );
+    } finally {
+      await session.close();
+      clock.restore();
+    }
+  });
+
+  for (const terminal of ['offline.permanent', 'offline.replaced']) {
+    it(`retires only the owned Board connection on ${terminal}`, async () => {
+      const {webex, connection, channels} = fixture();
+      const session = createHostWhiteboardSession(webex, boardUrl);
+      const {signal} = new AbortController();
+      const mercuryState = sinon.spy();
+
+      session.networking.subscribe(sinon.spy(), mercuryState);
+      try {
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        const [, retire] = connection.on.withArgs(terminal).firstCall.args;
+
+        retire();
+        assert.notCalled(mercuryState);
+        assert.notCalled(connection.disconnect);
+
+        connection.connected = false;
+        connection.on.withArgs('offline').firstCall.args[1]();
+        if (terminal === 'offline.replaced') {
+          retire({code: 4001});
+          assert.calledOnceWithExactly(mercuryState, 'offline');
+        }
+        retire();
+        assert.deepEqual(mercuryState.args, [['offline'], ['terminal']]);
+        await session.close();
+        assert.calledOnce(connection.disconnect);
+        assert.isFalse(channels.has('first'));
+        assert.calledOnceWithExactly(connection.off.withArgs(terminal), terminal, retire);
+      } finally {
+        await session.close();
+      }
+    });
+  }
+
+  for (const reconnects of [true, false]) {
+    it(`${reconnects ? 'cancels' : 'enforces'} the Board deadline when reconnect ${
+      reconnects ? 'succeeds' : 'never completes'
+    }`, async () => {
+      const {webex, connection} = fixture();
+      const session = createHostWhiteboardSession(webex, boardUrl);
+      const {signal} = new AbortController();
+      const mercuryState = sinon.spy();
+      const clock = sinon.useFakeTimers();
+
+      session.networking.subscribe(sinon.spy(), mercuryState);
+      try {
+        await session.networking.handleRequest('whiteboard.getContent', {}, signal);
+        connection.connected = false;
+        connection.on.withArgs('offline').firstCall.args[1]();
+        await clock.tickAsync(59_999);
+        assert.calledOnceWithExactly(mercuryState, 'offline');
+        assert.notCalled(connection.disconnect);
+
+        if (reconnects) {
+          connection.connected = true;
+          connection.on.withArgs('online').firstCall.args[1]();
+        }
+        await clock.tickAsync(1);
+
+        assert.deepEqual(mercuryState.args, [['offline'], [reconnects ? 'online' : 'terminal']]);
+        if (reconnects) assert.notCalled(connection.disconnect);
+        else assert.calledOnce(connection.disconnect);
+      } finally {
+        await session.close();
+        clock.restore();
+      }
+    });
+  }
 
   ['sequence gap', 'socket reconnect', 'socket switchover'].forEach((recovery) => {
     it(`drops activity decrypted after a ${recovery} when it arrived before recovery`, async () => {
@@ -2599,6 +3131,7 @@ describe('Whiteboard sharing adapter', () => {
           uri: whiteboardFloorUrl,
           resourceUrl: boardUrl,
           resourceToken: 'fixture-resource-token',
+          skipLocusRetry: true,
         });
 
         if (previousOwner) {
@@ -2726,41 +3259,114 @@ describe('Whiteboard sharing adapter', () => {
     );
   });
 
-  it('holds an ambiguous injector request and does not try to authorize it twice', async () => {
-    const {request, removeAuthorization, sharing} = fixture();
+  it('retries a definitively rejected Board authorization on the same saved board', async () => {
+    const {createChannel, decryptKmsMessage, request, sharing} = fixture();
     const {signal} = new AbortController();
-    const operationId = 'uncertain-grant';
+    const operationId = 'rejected-grant';
 
-    request.rejects(new Error('Fixture lost the service response'));
-    await sharing.create({operationId}, signal);
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      const error = await assert.isRejected(sharing.prepare({boardUrl, operationId}, signal));
-
-      assert.include(error, {code: 'WHITEBOARD_OUTCOME_UNKNOWN', stage: 'authorize'});
-    }
-    assert.calledOnce(request);
-    assert.notCalled(removeAuthorization);
-  });
-
-  it('revokes only the returned grant when authorization has no usable bearer', async () => {
-    const {decryptKmsMessage, changeMeetingFloor, removeAuthorization, sharing} = fixture();
-    const {signal} = new AbortController();
-    const operationId = 'missing-bearer';
-
-    decryptKmsMessage.resolves({authorizations: [{authId: 'fixture-auth'}]});
+    request.onFirstCall().rejects(Object.assign(new Error('Fixture rejection'), {statusCode: 403}));
     await sharing.create({operationId}, signal);
 
     const error = await assert.isRejected(sharing.prepare({boardUrl, operationId}, signal));
 
-    assert.include(error, {code: 'WHITEBOARD_OPERATION_FAILED', stage: 'authorize'});
-    assert.calledOnceWithExactly(removeAuthorization, {
-      authId: 'fixture-auth',
-      kroUri: 'fixture-kro',
+    assert.include(error, {
+      code: 'WHITEBOARD_OPERATION_FAILED',
+      stage: 'authorize',
+      statusCode: 403,
     });
-    assert.notCalled(changeMeetingFloor);
+    assert.propertyVal(
+      await sharing.prepare({boardUrl, operationId}, signal),
+      'resourceToken',
+      'fixture-resource-token'
+    );
+    assert.calledOnce(createChannel);
+    assert.calledTwice(request);
+    assert.calledOnce(decryptKmsMessage);
   });
+
+  for (const [label, failedStub, extra] of [
+    ['losing the HTTP response', 'request', {}],
+    ['a Board service failure', 'request', {statusCode: 503}],
+    ['KMS decryption failure after an accepted PUT', 'decryptKmsMessage', {statusCode: 403}],
+  ]) {
+    it(`holds the uncertain grant without authorizing it twice after ${label}`, async () => {
+      const state = fixture();
+      const {signal} = new AbortController();
+      const operationId = 'uncertain-grant';
+
+      state[failedStub].rejects(Object.assign(new Error('Fixture authorization failed'), extra));
+      await state.sharing.create({operationId}, signal);
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const error = await assert.isRejected(
+          state.sharing.prepare({boardUrl, operationId}, signal)
+        );
+
+        assert.include(error, {code: 'WHITEBOARD_OUTCOME_UNKNOWN', stage: 'authorize'});
+      }
+      assert.calledOnce(state.request);
+      assert.notCalled(state.removeAuthorization);
+    });
+  }
+
+  for (const [initialRevokeFailed, code] of [
+    [false, 'WHITEBOARD_OPERATION_FAILED'],
+    [true, 'WHITEBOARD_CLEANUP_FAILED'],
+  ]) {
+    it(`revokes only the grant with missing bearer when the first revoke ${
+      initialRevokeFailed ? 'fails' : 'succeeds'
+    }`, async () => {
+      const {
+        getSnapshot,
+        sharing,
+        whiteboard,
+        createChannel,
+        decryptKmsMessage,
+        changeMeetingFloor,
+        removeAuthorization,
+      } = fixture();
+      const sandbox = sinon.createSandbox();
+      const clock = sandbox.useFakeTimers();
+      const controller = new WhiteboardController({getSnapshot, sharing});
+      const exactGrant = {authId: 'invalid-bearer-grant', kroUri: 'fixture-kro'};
+
+      decryptKmsMessage.onFirstCall().resolves({authorizations: [{authId: exactGrant.authId}]});
+      if (initialRevokeFailed) {
+        removeAuthorization.onFirstCall().rejects(new Error('Fixture revoke failure'));
+      }
+
+      try {
+        assert.include(await assert.isRejected(controller.facade.createAndShare()), {
+          code,
+          stage: 'authorize',
+        });
+        assert.calledOnceWithExactly(removeAuthorization, exactGrant);
+        assert.notCalled(changeMeetingFloor);
+
+        const starting = controller.facade.createAndShare();
+
+        starting.catch(() => undefined);
+        await clock.tickAsync(0);
+        assert.calledOnce(createChannel);
+        assert.calledTwice(decryptKmsMessage);
+        assert.callCount(removeAuthorization, initialRevokeFailed ? 2 : 1);
+        assert.alwaysCalledWithExactly(removeAuthorization, exactGrant);
+        assert.calledOnce(changeMeetingFloor);
+
+        whiteboard.resourceUrl = boardUrl;
+        whiteboard.floor = {
+          disposition: FLOOR_ACTION.GRANTED,
+          beneficiary: {id: memberId, devices: [{url: deviceId}]},
+        };
+        controller.reconcile();
+        await starting;
+      } finally {
+        controller.reset();
+        sandbox.restore();
+      }
+    });
+  }
 
   it('uses Locus sharing restrictions even when the whiteboard capability is granted', async () => {
     const {meeting, createChannel, sharing} = fixture();
@@ -2836,6 +3442,7 @@ describe('Whiteboard sharing adapter', () => {
       uri: whiteboardFloorUrl,
       resourceUrl: boardUrl,
       resourceToken: 'fixture-resource-token',
+      skipLocusRetry: true,
     });
   });
 
@@ -2922,6 +3529,7 @@ describe('Whiteboard sharing adapter', () => {
       uri: whiteboardFloorUrl,
       resourceUrl: boardUrl,
       resourceToken: 'fixture-resource-token',
+      skipLocusRetry: true,
     });
     await grant.revokeOwnedGrants();
     assert.calledOnceWithExactly(removeAuthorization, {
@@ -2963,6 +3571,7 @@ describe('Whiteboard sharing adapter', () => {
         uri: whiteboardFloorUrl,
         resourceUrl: boardUrl,
         resourceToken: 'fixture-resource-token',
+        skipLocusRetry: true,
       });
     });
   }
@@ -3098,6 +3707,55 @@ describe('Whiteboard sharing adapter', () => {
         authId: 'fixture-auth',
         kroUri: 'fixture-kro',
       });
+    });
+
+    it('retries the failed authorization cleanup after Stop without issuing another release', async () => {
+      state.removeAuthorization.onFirstCall().rejects(new Error('Fixture revoke failure'));
+      const stopping = assert.isRejected(controller.facade.stopSharing());
+
+      await clock.tickAsync(0);
+      state.whiteboard.floor = {disposition: FLOOR_ACTION.RELEASED};
+      controller.reconcile();
+      assert.propertyVal(await stopping, 'code', 'WHITEBOARD_CLEANUP_FAILED');
+      assert.calledOnce(state.removeAuthorization);
+      assert.calledTwice(state.changeMeetingFloor);
+
+      await controller.facade.stopSharing();
+      assert.calledTwice(state.removeAuthorization);
+      assert.alwaysCalledWithExactly(state.removeAuthorization, {
+        authId: 'fixture-auth',
+        kroUri: 'fixture-kro',
+      });
+      assert.calledTwice(state.changeMeetingFloor);
+    });
+
+    it('waits for an in-flight timed-out revoke to settle before retrying', async () => {
+      let rejectRevoke;
+
+      state.removeAuthorization.onFirstCall().returns(
+        new Promise((resolve, reject) => {
+          rejectRevoke = reject;
+        })
+      );
+      const stopping = assert.isRejected(controller.facade.stopSharing());
+
+      await clock.tickAsync(0);
+      state.whiteboard.floor = {disposition: FLOOR_ACTION.RELEASED};
+      controller.reconcile();
+      await clock.tickAsync(30_001);
+      await stopping;
+
+      const retry = assert.isRejected(controller.facade.stopSharing());
+
+      assert.propertyVal(await retry, 'code', 'WHITEBOARD_CLEANUP_FAILED');
+      assert.calledOnce(state.removeAuthorization);
+      assert.calledTwice(state.changeMeetingFloor);
+
+      rejectRevoke(new Error('Fixture delayed revoke failure'));
+      await clock.tickAsync(0);
+      await controller.facade.stopSharing();
+      assert.calledTwice(state.removeAuthorization);
+      assert.calledTwice(state.changeMeetingFloor);
     });
 
     it('closes the original share after another signed-in participant joins', async () => {

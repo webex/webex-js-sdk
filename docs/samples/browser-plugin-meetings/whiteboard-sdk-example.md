@@ -39,15 +39,20 @@ function attachWhiteboard(meeting, container, renderState, reportError) {
     'meeting:startedSharingRemote',
     'meeting:stoppedSharingRemote',
     'meeting:actionsUpdate',
+    'meeting:meetingInfoAvailable',
     'meeting:reconnectionSuccess',
   ];
   let editor;
   let disposed = false;
   let opening = Promise.resolve();
 
+  function renderControls() {
+    if (!disposed) renderState(whiteboard.getState());
+  }
+
   function refresh() {
     if (disposed) return;
-    renderState(whiteboard.getState());
+    renderControls();
     opening = opening.then(async () => {
       if (disposed) return;
       const state = whiteboard.getState();
@@ -80,6 +85,16 @@ function attachWhiteboard(meeting, container, renderState, reportError) {
     }).catch((error) => { if (!disposed) reportError(error); });
   }
 
+  async function mutate(action) {
+    try {
+      const operation = action();
+      renderControls();
+      return await operation;
+    } finally {
+      renderControls();
+    }
+  }
+
   async function dispose() {
     if (disposed) return;
     disposed = true;
@@ -101,8 +116,8 @@ function attachWhiteboard(meeting, container, renderState, reportError) {
   refresh();
 
   return {
-    create: (title) => whiteboard.createAndShare({title}),
-    stop: () => whiteboard.stopSharing(),
+    create: (title) => mutate(() => whiteboard.createAndShare({title})),
+    stop: () => mutate(() => whiteboard.stopSharing()),
     refresh,
     dispose,
   };

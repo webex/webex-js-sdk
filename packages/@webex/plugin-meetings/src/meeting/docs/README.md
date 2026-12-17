@@ -203,8 +203,10 @@ example](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-e
 the same facade and events as the Meetings sample.
 
 Viewing an active board and starting a new board use separate permissions. After joining, the SDK
-can fetch missing start permissions while the presentation is synchronizing. An app that first
-opens the editor after joining can also trigger this lookup. The SDK requires the Locus
+can fetch missing start permissions on first access to `meeting.whiteboard`, including when the
+presentation is synchronizing or no board has been shared. It coalesces lookups for the joined
+Locus, retries one transient failure, and ignores responses from a departed meeting. A failed
+lookup leaves starting unavailable and preserves access to confirmed shares. The SDK requires the Locus
 `SHARE_WHITEBOARD` display hint and a participant policy response. An omitted or null
 `supportWhiteboard` field within a received policy response uses the service default. Explicit
 participant and meeting restrictions still apply.
@@ -213,7 +215,7 @@ The production start route uses the approved editor on a trusted HTTPS `*.webex.
 An eligible `createAndShare()` request creates a fresh board and can replace an active screen share
 or whiteboard. The currently presenting participant and other eligible participants use the same
 action. The SDK checks the current board, presenter, device, and pending link before creating or
-granting a replacement. Locus receives one grant request and decides the outcome of requests that
+granting a replacement. Locus receives one grant request with delayed status retry disabled and decides the outcome of requests that
 race after those checks. The current board stays visible until Locus confirms the new board,
 participant, and device. The SDK holds an authorization that is still referenced by a pending link.
 After confirmation, the outgoing editor has up to two seconds to finish writes to its own board
@@ -231,8 +233,9 @@ dispatches a release and a start for whiteboard replacement. The SDK requests th
 so an unsuccessful replacement can leave the previous board presented.
 Requests with uncertain outcomes require reconciliation before the SDK can send another mutation.
 Authorization cleanup retains the operation's exact grant until its revoke request succeeds.
-A settled cleanup failure can be retried explicitly without creating another board. If the bounded
-cleanup wait expires while the revoke is still pending, retries do not issue an overlapping revoke.
+A definitive authorization refusal can be retried against the same saved board. A second Stop
+after confirmed release can retry failed cleanup without releasing the floor again. If the bounded
+cleanup wait expires while the revoke is still pending, retries wait on the same request.
 A hosted preview requires a parent origin approved by the editor. The
 [customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#hosted-acceptance)
 cover whiteboard-to-whiteboard, screen-to-board, and board-to-screen transitions, competing starts,
@@ -261,7 +264,10 @@ service discovery or the registered device's Mercury origin. An editor retry ret
 connection before opening a new one. The SDK removes only the owned channel even if socket cleanup
 fails. After a Mercury reconnect or a sequence gap on a connected socket, the editor fetches a
 fresh saved snapshot of the same board. Activity received on a retired socket or before the gap
-is discarded even if its decryption completes later. Writes from one SDK client stay in order
+is discarded even if its decryption completes later. Incoming activity follows socket arrival
+order and outgoing activity follows editor request order. A failed or stalled live update triggers
+snapshot recovery. A permanent Board socket loss or an editor document reload retires the local
+editor and leaves the meeting running. Writes from one SDK client stay in order
 across editor timeouts and reopens. If a save is still pending, the editor can load the saved
 snapshot and receive incoming activity. The SDK rejects outbound edits until that request settles
 and the editor loads a fresh snapshot. A participant who joined through signaling alone can

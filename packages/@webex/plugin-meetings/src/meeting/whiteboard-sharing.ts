@@ -18,6 +18,16 @@ type WhiteboardSharingOptions =
   | {localPilot: false; isEditorAvailable(): boolean};
 
 /**
+ * @param {unknown} error A Board request failure.
+ * @returns {number | undefined} The HTTP status for a definitive refusal.
+ */
+function boardRejectionStatus(error: unknown): number | undefined {
+  const {statusCode} = (error || {}) as {statusCode?: number};
+
+  return statusCode && [400, 401, 403, 404, 422].includes(statusCode) ? statusCode : undefined;
+}
+
+/**
  * Uses the existing Board and Locus services. Hosted Start can replace the current presentation
  * with a single grant. Stop requests release of the meeting's active whiteboard floor.
  * @param {Meeting} meeting The selected meeting.
@@ -197,9 +207,9 @@ export default function createWhiteboardSharing(
           }
         );
       } catch (error) {
-        const {statusCode} = (error || {}) as {statusCode?: number};
+        const statusCode = boardRejectionStatus(error);
 
-        if (statusCode && [400, 401, 403, 404, 422].includes(statusCode)) {
+        if (statusCode) {
           attemptedCreations.delete(operationId);
           throw new WhiteboardError('WHITEBOARD_CREATE_REJECTED', {statusCode});
         }
@@ -223,6 +233,7 @@ export default function createWhiteboardSharing(
       const saved = {channelUrl: url.href, kmsResourceUrl: created.kmsResourceUrl};
 
       boards.set(operationId, saved);
+      attemptedCreations.delete(operationId);
 
       return {boardUrl: saved.channelUrl};
     },
@@ -255,15 +266,29 @@ export default function createWhiteboardSharing(
 
       requireMeetingFloor(signal, expectedShare);
       attemptedGrants.add(operationId);
-      let authorizations;
+      let response;
 
       try {
-        const response = await webex.request({
+        response = await webex.request({
           uri: `${board.channelUrl}/sharePolicies/transcoder`,
           method: 'PUT',
           body: {kmsMessage: request.wrapped},
         });
+      } catch (error) {
+        const statusCode = boardRejectionStatus(error);
 
+        if (statusCode) {
+          attemptedGrants.delete(operationId);
+          throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED', {
+            stage: 'authorize',
+            statusCode,
+          });
+        }
+        throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN', {stage: 'authorize'});
+      }
+      let authorizations;
+
+      try {
         ({authorizations} = await kms.decryptKmsMessage(response.body.kmsResponse));
       } catch {
         throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN', {stage: 'authorize'});
@@ -277,19 +302,9 @@ export default function createWhiteboardSharing(
       if (typeof authId !== 'string' || !authId) {
         throw new WhiteboardError('WHITEBOARD_OUTCOME_UNKNOWN', {stage: 'authorize'});
       }
-      if (typeof bearer !== 'string' || !bearer) {
-        // The direct response identified this grant. No Start could use it without a bearer.
-        try {
-          await kms.removeAuthorization({authId, kroUri: board.kmsResourceUrl});
-          attemptedGrants.delete(operationId);
-        } catch {
-          throw new WhiteboardError('WHITEBOARD_CLEANUP_FAILED', {stage: 'authorize'});
-        }
-        throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED', {stage: 'authorize'});
-      }
 
       return {
-        resourceToken: bearer,
+        resourceToken: typeof bearer === 'string' ? bearer : undefined,
         async revokeOwnedGrants() {
           const current = mediaShares().find(({name}) => name === WHITEBOARD);
           const differentBoardGranted =
@@ -338,6 +353,7 @@ export default function createWhiteboardSharing(
           uri: whiteboard.url,
           resourceUrl: boardUrl,
           resourceToken,
+          skipLocusRetry: true,
         });
       } catch (error) {
         if (!floorRequestRejected(error)) throw error;

@@ -134,7 +134,7 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
   },
   devtool: env && env.NODE_ENV === 'development' ? 'eval-cheap-module-source-map' : 'source-map',
   devServer: {
-    https: sampleHttpsOptions(),
+    https: env?.WEBPACK_SERVE ? sampleHttpsOptions() : true,
     ...(isLocalWhiteboardTest(env) ? {host: 'localhost'} : {}),
     port: process.env.PORT || 8000,
     static: [

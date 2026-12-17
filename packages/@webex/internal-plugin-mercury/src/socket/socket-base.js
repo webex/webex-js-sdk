@@ -510,7 +510,7 @@ export default class Socket extends EventEmitter {
    * Sends a ping up the socket and confirms we get it back
    * @param {string} [id] The ping identifier.
    * @param {object} [options] The ping options.
-   * @param {boolean} [options.failOnSendError] Propagate a send failure to authorization.
+   * @param {boolean} [options.failOnSendError] Reject authorization if the initial ping cannot be sent.
    * @private
    * @returns {Promise<void>}
    */
@@ -520,7 +520,7 @@ export default class Socket extends EventEmitter {
     const socket = sockets.get(this);
 
     if (this._closing || !socket || socket.readyState !== SOCKET_READY_STATE.OPEN) {
-      return Promise.resolve();
+      return failOnSendError ? Promise.reject(new Error('INVALID_STATE_ERROR')) : Promise.resolve();
     }
 
     let pongTimer;
@@ -618,14 +618,14 @@ export default class Socket extends EventEmitter {
       id,
       type: 'ping',
     }).catch((error) => {
+      if (failOnSendError) {
+        cleanup();
+        throw error;
+      }
       if (error.message === 'INVALID_STATE_ERROR') {
         cleanup();
 
         return;
-      }
-      if (failOnSendError) {
-        cleanup();
-        throw error;
       }
 
       // On an established connection the pong deadline handles heartbeat failure.

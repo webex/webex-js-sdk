@@ -53,7 +53,7 @@ const hostRequestMethods = [
 export type WhiteboardHostRequestMethod = (typeof hostRequestMethods)[number];
 
 /** @internal */
-export type WhiteboardMercuryState = 'offline' | 'online';
+export type WhiteboardMercuryState = 'offline' | 'online' | 'terminal';
 
 /** @internal */
 export interface WhiteboardHostNetworking {
@@ -318,6 +318,8 @@ export default class WhiteboardFrame {
 
   private navigation?: URL;
 
+  private navigationLoaded = false;
+
   private contextRequest?: AbortController;
 
   private contextSent = false;
@@ -424,6 +426,7 @@ export default class WhiteboardFrame {
         this.navigation = url;
         this.frameWindow = frameWindow;
         host.addEventListener('message', this.handleMessage);
+        this.iframe.addEventListener('load', this.handleFrameLoad);
         this.timer = host.setTimeout(() => this.failOpenTimeout(), OPEN_TIMEOUT_MS);
         usedFrames.add(this.iframe);
         // The editor validates the embedding origin. Keep the app's URL path out of its referrer.
@@ -438,6 +441,17 @@ export default class WhiteboardFrame {
 
     return this.opening;
   }
+
+  /** @returns {void} Retires the session if the iframe loads another document. */
+  private handleFrameLoad = (): void => {
+    // WindowProxy and src stay the same when the editor reloads its own document.
+    if (this.navigationLoaded) {
+      this.fail(this.pendingOpenStage());
+
+      return;
+    }
+    this.navigationLoaded = true;
+  };
 
   /**
    * Cancels a pending Open and requests a bounded local editor exit.
@@ -857,6 +871,11 @@ export default class WhiteboardFrame {
   private sendHostMercuryState = (state: WhiteboardMercuryState): void => {
     if (!this.hostBridgeIsActive()) return;
 
+    if (state === 'terminal') {
+      this.fail('board-realtime');
+
+      return;
+    }
     if (state === 'offline') {
       this.hostMercuryGeneration += 1;
       this.hostContentLoaded = false;
@@ -1010,6 +1029,7 @@ export default class WhiteboardFrame {
       this.contextRequest?.abort();
     }
     this.host?.removeEventListener('message', this.handleMessage);
+    this.iframe?.removeEventListener('load', this.handleFrameLoad);
 
     const hasNewNavigation = this.frameObserver
       ?.takeRecords()

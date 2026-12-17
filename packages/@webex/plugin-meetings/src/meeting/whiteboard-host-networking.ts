@@ -13,6 +13,8 @@ const MAX_BATCH_LENGTH = 8 * MAX_MESSAGE_LENGTH;
 const MAX_MESSAGES = 1024;
 const MAX_PAGES = 1000;
 const CLOSE_TIMEOUT_MS = 3000;
+const ACTIVITY_TIMEOUT_MS = 15_000;
+const RECONNECT_TIMEOUT_MS = 60_000;
 const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const connectionOwners = new WeakMap<object, Map<string, symbol>>();
 
@@ -31,7 +33,6 @@ type BoardChannel = {
   name?: string;
   type?: string;
   creatorId?: string;
-  createdTime?: string;
 };
 type RealtimeSocketEvent = 'message' | 'sequence-mismatch';
 type RealtimeSocket = {
@@ -202,7 +203,7 @@ function readChannel(value: unknown, boardUrl: string): BoardChannel {
     },
   };
 
-  ['displayName', 'name', 'type', 'creatorId', 'createdTime'].forEach((key) => {
+  ['displayName', 'name', 'type', 'creatorId'].forEach((key) => {
     if (typeof value[key] === 'string') {
       Object.assign(channel, {[key]: value[key]});
     }
@@ -261,13 +262,16 @@ export default function createHostWhiteboardSession(
   let channel: BoardChannel | undefined;
   let connection: RealtimeChannel | undefined;
   let ingressSocket: RealtimeSocket | undefined;
-  const ingressGenerations = new WeakMap<object, {socket: RealtimeSocket; generation: number}>();
+  const ingressActivities = new WeakMap<object, ((data?: Dictionary) => void) | undefined>();
   let setup: Promise<void> | undefined;
   let cleanup: Promise<void> | undefined;
   let subscriber: ((message: string) => void) | undefined;
   let mercurySubscriber: ((state: WhiteboardMercuryState) => void) | undefined;
-  let reconnect: {promise: Promise<void>; resolve: () => void} | undefined;
+  let reconnect:
+    | {promise: Promise<void>; resolve: () => void; timer: ReturnType<typeof setTimeout>}
+    | undefined;
   let mercuryGeneration = 0;
+  let activityLifetime = new AbortController();
   let onlineNotificationPending = false;
   let snapshotRecoveryPending = false;
   let loaded = false;
@@ -277,6 +281,7 @@ export default function createHostWhiteboardSession(
   let pendingLength = 0;
   let pendingPersistence: PersistenceQueue | undefined;
   let receiveQueue = Promise.resolve();
+  let publishQueue = Promise.resolve();
   let receiveCount = 0;
   let receiveLength = 0;
 
@@ -374,6 +379,12 @@ export default function createHostWhiteboardSession(
   /** @returns {void} Invalidates the snapshot and activity captured before a Mercury gap. */
   function invalidateSnapshot(): void {
     mercuryGeneration += 1;
+    activityLifetime.abort();
+    activityLifetime = new AbortController();
+    receiveQueue = Promise.resolve();
+    publishQueue = Promise.resolve();
+    receiveCount = 0;
+    receiveLength = 0;
     markDesynced();
     pending = [];
     pendingLength = 0;
@@ -389,6 +400,19 @@ export default function createHostWhiteboardSession(
     );
   }
 
+  /** @returns {void} Ends this editor and its Board connection when recovery fails. */
+  function retireEditor(): void {
+    if (!ownsConnection()) return;
+
+    try {
+      mercurySubscriber?.('terminal');
+    } finally {
+      // close() also removes the listeners that call retireEditor().
+      // eslint-disable-next-line no-use-before-define
+      close();
+    }
+  }
+
   /** @returns {void} Invalidates the current snapshot and its queued realtime activity. */
   function onMercuryOffline(): void {
     if (reconnect || !ownsConnection()) return;
@@ -398,7 +422,8 @@ export default function createHostWhiteboardSession(
       resolve = complete;
     });
 
-    reconnect = {promise, resolve};
+    // Mercury does not emit an event when its reconnect promise exhausts its retries.
+    reconnect = {promise, resolve, timer: setTimeout(retireEditor, RECONNECT_TIMEOUT_MS)};
     snapshotRecoveryPending = false;
     invalidateSnapshot();
     if (!onlineNotificationPending) mercurySubscriber?.('offline');
@@ -417,8 +442,9 @@ export default function createHostWhiteboardSession(
   function onMercuryOnline(): void {
     if (!reconnect || !connection?.connected || !ownsConnection()) return;
 
-    const {resolve} = reconnect;
+    const {resolve, timer} = reconnect;
 
+    clearTimeout(timer);
     reconnect = undefined;
     onlineNotificationPending = true;
     resolve();
@@ -464,15 +490,13 @@ export default function createHostWhiteboardSession(
   function deliver(message: string): void {
     assertActive();
     if (typeof message !== 'string' || message.length > MAX_MESSAGE_LENGTH) {
-      markDesynced();
+      requestSnapshotRecovery();
 
       return;
     }
     if (loading || !loaded) {
       if (pending.length >= MAX_MESSAGES || pendingLength + message.length > MAX_BATCH_LENGTH) {
-        markDesynced();
-        pending = [];
-        pendingLength = 0;
+        requestSnapshotRecovery();
 
         return;
       }
@@ -484,22 +508,129 @@ export default function createHostWhiteboardSession(
   }
 
   /**
-   * Records the original socket and generation before Mercury's asynchronous activity transform.
+   * Validates and reads the Board payload before or after Mercury's activity transform.
+   * @param {Dictionary} data The activity from the dedicated Board route.
+   * @returns {{message: string, encrypted: boolean}} The bounded native message.
+   */
+  function readActivity(data: Dictionary): {message: string; encrypted: boolean; key: string} {
+    const wrapped =
+      isRecord(data.payload) &&
+      typeof data.payload.payload === 'string' &&
+      typeof data.payload.encryptionKeyUrl === 'string'
+        ? data.payload
+        : undefined;
+    const encryptionKeyUrl =
+      wrapped?.encryptionKeyUrl ??
+      (isRecord(data.envelope) ? data.envelope.encryptionKeyUrl : undefined);
+    const payload = wrapped?.payload ?? data.payload;
+    const encrypted = typeof payload === 'string';
+    const message = encrypted
+      ? payload
+      : (isRecord(payload) || Array.isArray(payload)) && JSON.stringify(payload);
+
+    if (
+      typeof message !== 'string' ||
+      message.length > (encrypted ? MAX_MESSAGE_LENGTH * 2 : MAX_MESSAGE_LENGTH) ||
+      !channel ||
+      encryptionKeyUrl !== channel.defaultEncryptionKeyUrl
+    ) {
+      throw hostError();
+    }
+
+    return {message, encrypted, key: channel.defaultEncryptionKeyUrl};
+  }
+
+  /**
+   * @param {Dictionary} envelope The envelope from the Board socket or Mercury.
+   * @returns {boolean} Whether the activity belongs to this Board route and channel.
+   */
+  function isBoardActivity(envelope: Dictionary): envelope is Dictionary & {data: Dictionary} {
+    const {headers, data} = envelope;
+
+    return (
+      isRecord(headers) &&
+      headers.route === connection?.binding &&
+      isRecord(data) &&
+      data.eventType === 'board.activity' &&
+      isRecord(data.envelope) &&
+      data.envelope.channelId === channel?.channelId
+    );
+  }
+
+  /**
+   * Reserves a delivery slot before Mercury's asynchronous activity transform.
    * @param {RealtimeSocket} this The SDK Socket that emitted the event.
    * @param {unknown} event The SDK Socket event containing the original Mercury envelope.
    * @returns {void}
    */
   function recordActivityIngress(this: RealtimeSocket, event?: unknown): void {
     if (
-      this === ingressSocket &&
-      isRecord(event) &&
-      isRecord(event.data) &&
-      isRecord(event.data.data) &&
-      event.data.data.eventType === 'board.activity'
+      this !== ingressSocket ||
+      reconnect ||
+      !ownsConnection() ||
+      !isRecord(event) ||
+      !isRecord(event.data) ||
+      !isBoardActivity(event.data) ||
+      ingressActivities.has(event.data)
     ) {
-      // Mercury forwards this same envelope after processing its payload.
-      ingressGenerations.set(event.data, {socket: this, generation: mercuryGeneration});
+      return;
     }
+
+    const {data: envelope} = event;
+    let length: number;
+
+    // Keep a weak marker to discard repeated ingress or completion of this envelope.
+    ingressActivities.set(envelope, undefined);
+    try {
+      length = readActivity(envelope.data).message.length;
+    } catch {
+      requestSnapshotRecovery();
+
+      return;
+    }
+    if (receiveCount >= MAX_MESSAGES || receiveLength + length > MAX_BATCH_LENGTH * 2) {
+      requestSnapshotRecovery();
+
+      return;
+    }
+
+    const {signal: generation} = activityLifetime;
+    const activity = new AbortController();
+    const cancel = () => activity.abort();
+    const timer = setTimeout(cancel, ACTIVITY_TIMEOUT_MS);
+    const transformed = new Promise<Dictionary | undefined>((complete) => {
+      ingressActivities.set(envelope, complete);
+    });
+
+    generation.addEventListener('abort', cancel, {once: true});
+    receiveCount += 1;
+    receiveLength += length;
+    receiveQueue = receiveQueue
+      .then(async () => {
+        const data = await wait(transformed, activity.signal);
+
+        if (!data) throw hostError();
+
+        const {message, encrypted, key} = readActivity(data);
+        const plaintext = encrypted
+          ? await wait(webex.internal.encryption.decryptText(key, message), activity.signal)
+          : message;
+
+        assertActive(activity.signal);
+        if (this === ingressSocket && ownsConnection()) deliver(plaintext);
+      })
+      .catch(() => {
+        if (!generation.aborted && this === ingressSocket) requestSnapshotRecovery();
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        generation.removeEventListener('abort', cancel);
+        ingressActivities.set(envelope, undefined);
+        if (!generation.aborted) {
+          receiveCount -= 1;
+          receiveLength -= length;
+        }
+      });
   }
 
   /**
@@ -529,95 +660,35 @@ export default function createHostWhiteboardSession(
   }
 
   /**
-   * Verifies the dedicated connection's route before relaying Board activity.
+   * Completes the slot using the same envelope Mercury received from the socket.
    * @param {unknown} event The Board Mercury event.
    * @returns {void}
    */
   function receive(event?: unknown): void {
-    if (reconnect || !isRecord(event) || !isRecord(event.headers) || !isRecord(event.data)) {
-      return;
-    }
-    const ingress = ingressGenerations.get(event);
+    if (!isRecord(event)) return;
 
-    if (!ingress || ingress.socket !== ingressSocket || ingress.generation !== mercuryGeneration) {
-      return;
-    }
+    const complete = ingressActivities.get(event);
 
-    const {data} = event;
+    if (!complete) return;
 
-    if (
-      event.headers.route !== connection?.binding ||
-      !isRecord(data.envelope) ||
-      data.envelope.channelId !== channel?.channelId ||
-      data.eventType !== 'board.activity'
-    ) {
-      return;
-    }
-    const wrapped =
-      isRecord(data.payload) &&
-      typeof data.payload.payload === 'string' &&
-      typeof data.payload.encryptionKeyUrl === 'string'
-        ? data.payload
-        : undefined;
-    const envelope = wrapped ?? data.envelope;
-    const payload = wrapped?.payload ?? data.payload;
-    const encrypted = typeof payload === 'string';
-    let message: string | undefined;
+    ingressActivities.set(event, undefined);
+    complete(isBoardActivity(event) ? event.data : undefined);
+  }
 
-    try {
-      // Mercury's Board handler may have already decrypted and parsed this event.
-      if (typeof payload === 'string') message = payload;
-      else if (isRecord(payload) || Array.isArray(payload)) message = JSON.stringify(payload);
-    } catch {
-      markDesynced();
+  /** @returns {void} Retires the editor if the active Board socket is permanently offline. */
+  function onMercuryTerminal(): void {
+    if (!connection?.connected) retireEditor();
+  }
 
-      return;
-    }
+  /**
+   * @param {unknown} event The socket close event forwarded by Mercury.
+   * @returns {void} Ignores closure of the old socket after a switchover.
+   */
+  function onMercuryReplaced(event?: unknown): void {
+    // Mercury reports an active 4001 as permanent, and a retired 4001 as replaced.
+    if (isRecord(event) && event.code === 4001) return;
 
-    if (
-      typeof message !== 'string' ||
-      message.length > (encrypted ? MAX_MESSAGE_LENGTH * 2 : MAX_MESSAGE_LENGTH) ||
-      !channel ||
-      envelope.encryptionKeyUrl !== channel.defaultEncryptionKeyUrl ||
-      receiveCount >= MAX_MESSAGES ||
-      receiveLength + message.length > MAX_BATCH_LENGTH * 2
-    ) {
-      markDesynced();
-
-      return;
-    }
-    const {defaultEncryptionKeyUrl: key} = channel;
-    const activity = message;
-    const dataLength = activity.length;
-    const {socket, generation} = ingress;
-
-    receiveCount += 1;
-    receiveLength += dataLength;
-
-    receiveQueue = receiveQueue
-      .then(async () => {
-        assertActive();
-        if (generation !== mercuryGeneration || socket !== ingressSocket) return;
-
-        const plaintext = encrypted
-          ? await webex.internal.encryption.decryptText(key, activity)
-          : activity;
-
-        if (generation === mercuryGeneration && socket === ingressSocket) deliver(plaintext);
-      })
-      .catch(() => {
-        if (
-          !lifetime.signal.aborted &&
-          generation === mercuryGeneration &&
-          socket === ingressSocket
-        ) {
-          markDesynced();
-        }
-      })
-      .finally(() => {
-        receiveCount -= 1;
-        receiveLength -= dataLength;
-      });
+    onMercuryTerminal();
   }
 
   /**
@@ -627,6 +698,8 @@ export default function createHostWhiteboardSession(
   function removeListeners(): void {
     connection?.off('event:board.activity', receive);
     connection?.off('offline', onMercuryOffline);
+    connection?.off('offline.permanent', onMercuryTerminal);
+    connection?.off('offline.replaced', onMercuryReplaced);
     connection?.off('online', onMercuryOnline);
     connection?.off('change:socket', observeIngressSocket);
     ingressSocket?.removeListener('message', recordActivityIngress);
@@ -718,6 +791,8 @@ export default function createHostWhiteboardSession(
     }
     connection.on('event:board.activity', receive);
     connection.on('offline', onMercuryOffline);
+    connection.on('offline.permanent', onMercuryTerminal);
+    connection.on('offline.replaced', onMercuryReplaced);
     connection.on('online', onMercuryOnline);
     connection.on('change:socket', observeIngressSocket);
     observeIngressSocket();
@@ -742,6 +817,8 @@ export default function createHostWhiteboardSession(
       if (visited.has(uri) || visited.size >= MAX_PAGES) {
         throw hostError();
       }
+      const firstPage = visited.size === 0;
+
       visited.add(uri);
       // Board.getContents applies a legacy JSON.parse/defaults transform. Native
       // content is an opaque stream, so use the same SDK transport without that transform.
@@ -749,7 +826,9 @@ export default function createHostWhiteboardSession(
         webex.request({
           method: 'GET',
           uri,
-          qs: {contentsLimit: webex.internal.board.config.numberContentsPerPageForGet},
+          ...(firstPage && {
+            qs: {contentsLimit: webex.internal.board.config.numberContentsPerPageForGet},
+          }),
           disableTransform: true,
         }),
         signal,
@@ -997,6 +1076,9 @@ export default function createHostWhiteboardSession(
   function close(): Promise<void> {
     if (!cleanup) {
       lifetime.abort();
+      activityLifetime.abort();
+      if (reconnect) clearTimeout(reconnect.timer);
+      reconnect = undefined;
       subscriber = undefined;
       mercurySubscriber = undefined;
       pendingPersistence?.settledListeners.delete(onPersistenceSettled);
@@ -1054,7 +1136,6 @@ export default function createHostWhiteboardSession(
         format: board.format,
         ...(board.type ? {type: board.type} : {}),
         ...(board.creatorId ? {creatorId: board.creatorId} : {}),
-        ...(board.createdTime ? {createdTime: board.createdTime} : {}),
       },
       adminToggles: {
         disableSystemClipboard: true,
@@ -1086,59 +1167,61 @@ export default function createHostWhiteboardSession(
       return addContents(params, signal);
     }
     if (method === 'whiteboard.publishRealtimeMessage') {
+      const {message} = params;
+      const board = channel;
+
       if (
-        typeof params.message !== 'string' ||
-        params.message.length > MAX_MESSAGE_LENGTH ||
+        typeof message !== 'string' ||
+        message.length > MAX_MESSAGE_LENGTH ||
         !loaded ||
         desynced ||
         pendingPersistence ||
-        !channel
+        !board
       ) {
         throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
       }
-      const board = channel;
-      const generation = mercuryGeneration;
-      const payload = await wait(
-        webex.internal.encryption.encryptText(board.defaultEncryptionKeyUrl, params.message),
-        signal
-      );
+      const {signal: generation} = activityLifetime;
+      const assertCanPublish = () => {
+        assertActive(signal);
+        if (generation.aborted || !loaded || desynced || pendingPersistence || !ownsConnection()) {
+          throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
+        }
+        if (!connection?.connected) {
+          onMercuryOffline();
+          throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
+        }
+      };
+      const publish = publishQueue.then(async () => {
+        assertCanPublish();
+        const {defaultEncryptionKeyUrl: key} = board;
+        const payload = await wait(
+          wait(webex.internal.encryption.encryptText(key, message), signal),
+          generation
+        );
 
-      await wait(
-        Promise.resolve()
-          .then(() => {
-            assertActive(signal);
-            if (
-              desynced ||
-              !loaded ||
-              pendingPersistence ||
-              generation !== mercuryGeneration ||
-              !ownsConnection()
-            ) {
-              throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
-            }
-            if (!connection?.connected) {
-              onMercuryOffline();
-              throw hostError('WHITEBOARD_STATE_UNAVAILABLE');
-            }
+        await wait(
+          Promise.resolve()
+            .then(() => {
+              assertCanPublish();
 
-            return realtime.publishEncrypted(
-              board,
-              {payload, encryptionKeyUrl: board.defaultEncryptionKeyUrl},
-              'STRING'
-            );
-          })
-          .catch((error: unknown) => {
-            if (
-              generation === mercuryGeneration &&
-              isRecord(error) &&
-              error.message === 'INVALID_STATE_ERROR'
-            ) {
-              onMercuryOffline();
-            }
-            throw error;
-          }),
-        signal
-      );
+              return realtime.publishEncrypted(board, {payload, encryptionKeyUrl: key}, 'STRING');
+            })
+            .catch((error: unknown) => {
+              if (
+                !generation.aborted &&
+                isRecord(error) &&
+                error.message === 'INVALID_STATE_ERROR'
+              ) {
+                onMercuryOffline();
+              }
+              throw error;
+            }),
+          signal
+        );
+      });
+
+      publishQueue = publish.catch(() => undefined);
+      await wait(wait(publish, generation), signal);
 
       return {};
     }
