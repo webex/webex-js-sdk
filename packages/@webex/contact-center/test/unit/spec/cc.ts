@@ -56,6 +56,7 @@ import {
 } from '../../../src/services/task/types';
 import {AI_SUMMARY_REQUEST_CANCELLED} from '../../../src/services/task/constants';
 import type {ApiAIAssistant} from '../../../src/services/ApiAiAssistant';
+import {ApiAIAssistant as ApiAIAssistantCtor} from '../../../src/services/ApiAiAssistant';
 import type {AIFeatureFlags} from '../../../src/types';
 import MetricsManager from '../../../src/metrics/MetricsManager';
 import {METRIC_EVENT_NAMES} from '../../../src/metrics/constants';
@@ -165,18 +166,18 @@ jest.mock('../../../src/services/core/WebexRequest', () => ({
 }));
 
 jest.mock('../../../src/services/ApiAiAssistant', () => {
-  class MockApiAIAssistant {
-    public sendEvent = jest.fn();
-    public requestAndWaitForRtd = jest.fn();
-    public resolveFromRtdEvent = jest.fn();
-    public clearAllRtdRequests = jest.fn();
-    public getSuggestedResponse = jest.fn();
-    public fetchHistoricTranscripts = jest.fn();
-    public requestWellnessBreak = jest.fn();
-    public respondToWellnessBreak = jest.fn();
-    public setAIFeatureFlags = jest.fn();
-    public setAgentId = jest.fn();
-  }
+  const MockApiAIAssistant = jest.fn(function (this: any) {
+    this.sendEvent = jest.fn();
+    this.requestAndWaitForRtd = jest.fn();
+    this.resolveFromRtdEvent = jest.fn();
+    this.clearAllRtdRequests = jest.fn();
+    this.getSuggestedResponse = jest.fn();
+    this.fetchHistoricTranscripts = jest.fn();
+    this.requestWellnessBreak = jest.fn();
+    this.respondToWellnessBreak = jest.fn();
+    this.setAIFeatureFlags = jest.fn();
+    this.setAgentId = jest.fn();
+  });
 
   return {
     __esModule: true,
@@ -584,6 +585,20 @@ describe('webex.cc', () => {
     expect(() => new ContactCenter({parent: invalidWebex})).toThrow(
       'Invalid Contact Center configuration: disableWebRTCRegistration cannot be true when allowMultiLogin is false. Enable allowMultiLogin or allow WebRTC registration so an SDK instance can receive Mobius/WebRTC task events.'
     );
+  });
+
+  describe('apiAIAssistant provider', () => {
+    it('constructs ApiAIAssistant with a provider that returns the authenticated agentConfig.agentId', () => {
+      const ctor = ApiAIAssistantCtor as unknown as jest.Mock;
+      const aiAssistantInstance = (webex.cc as any).apiAIAssistant;
+      const ctorIndex = ctor.mock.instances.indexOf(aiAssistantInstance);
+      const provider = ctor.mock.calls[ctorIndex]?.[1] as () => {agentId?: string};
+
+      (webex.cc as any).agentConfig = {agentId: 'auth-agent-id'};
+
+      const context = provider();
+      expect(context.agentId).toBe('auth-agent-id');
+    });
   });
 
   describe('cc.getDeviceId', () => {
@@ -3129,7 +3144,7 @@ describe('webex.cc', () => {
         method: 'stationLogout',
       });
 
-      expect(stationLogoutMock).toHaveBeenCalledWith({data: data});
+      expect(stationLogoutMock).toHaveBeenCalledWith({data: data, useV2: false});
       // SPARK-626777 tracks moving listener cleanup into the future de-register API.
       // expect(mockTaskManager.unregisterIncomingCallEvent).toHaveBeenCalledWith();
       // expect(mockTaskManager.off).toHaveBeenCalledWith(
@@ -6444,6 +6459,20 @@ describe('webex.cc', () => {
         expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
       });
 
+      it('ignores a channel failure for another agent', () => {
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_other',
+          data: {
+            type: 'AgentChannelStateChangeFailed',
+            agentId: 'someone-else',
+            channelType: 'chat',
+          },
+        });
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([]);
+      });
+
       it('emits a channel failure as agent:stateChangeFailed with channelType', () => {
         send({
           type: 'AgentChannelStateChange',
@@ -6488,11 +6517,142 @@ describe('webex.cc', () => {
             lastStateChangeTimestamp: 1795607774776,
             lastIdleCodeChangeTimestamp: 1795607685916,
             channelStates: detailMap,
+            channelsMap: LOGIN_CHANNELS,
             mmProfile: {chat: 2, email: 0, social: 0, telephony: 1},
           })
         );
         expect(event).not.toHaveProperty('agentChannelStateDetailMap');
         expect(webex.cc.agentConfig.manageChannelAvailability).toBe(true);
+      });
+
+      it('clears the channel map when a relogin pins the session to V1', () => {
+        sendLogin();
+        expect(webex.cc['channelStates']).not.toEqual({});
+
+        // A V1 relogin (AgentReloginSuccess, no channel map) during recovery must drop the
+        // stale V2 map so channelStates matches the pinned version.
+        send({
+          type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          trackingId: 'notifs_relogin_v1',
+          data: {
+            type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(false);
+        expect(webex.cc['channelStates']).toEqual({});
+      });
+
+      it('keeps channelStates and channelsMap for a V2 relogin without a detail map', () => {
+        sendLogin();
+        const seeded = {...webex.cc['channelStates']};
+
+        // AgentChannelReloginSuccess with no agentChannelStateDetailMap still pins V2, so the
+        // payload shape is keyed off the pin: normalized type, channelStates, channelsMap.
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin_nomap',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+        const [event] = emitted(AGENT_EVENTS.AGENT_RELOGIN_SUCCESS);
+        expect(event).toEqual(
+          expect.objectContaining({
+            type: CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            channelStates: seeded,
+            channelsMap: LOGIN_CHANNELS,
+          })
+        );
+      });
+
+      it('seeds channelStates from channelsMap on a fresh V2 relogin without a detail map', () => {
+        // Fresh instance recovering an existing V2 session: no prior channelStates and the
+        // relogin omits agentChannelStateDetailMap. Seed from channelsMap so the pinned session
+        // still has channels and a later setAgentState is not wrongly rejected NO_ACTIVE_CHANNELS.
+        expect(webex.cc['channelStates']).toEqual({});
+
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin_fresh',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+        // LOGIN_CHANNELS has telephony + chat with capacity; email/social are empty.
+        expect(Object.keys(webex.cc['channelStates'])).toEqual(['telephony', 'chat']);
+        const [event] = emitted(AGENT_EVENTS.AGENT_RELOGIN_SUCCESS);
+        expect(event.channelStates).toEqual(webex.cc['channelStates']);
+        expect(event.channelsMap).toEqual(LOGIN_CHANNELS);
+      });
+
+      it('preserves existing channel details on a V2 relogin without a detail map and seeds only missing channels', () => {
+        sendLogin();
+
+        // Simulate a populated session carrying per-channel detail (e.g. a disconnect reason
+        // silentRelogin relies on) on a single channel.
+        const existingTelephony = {
+          agentState: 'Available',
+          auxCodeId: '0',
+          pendingIdle: true,
+          stateChangeReason: 'agent-wss-disconnect',
+          lastStateChangeTimestamp: 123,
+        };
+        webex.cc['channelStates'] = {telephony: existingTelephony};
+
+        // A V2 relogin without a detail map must keep the existing telephony detail intact and
+        // only seed the channels that are missing (chat) from channelsMap.
+        send({
+          type: 'AgentChannelReloginSuccess',
+          trackingId: 'notifs_relogin_populated',
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            agentSessionId: SESSION_ID,
+            auxCodeId: 'idle-1',
+            subStatus: 'Idle',
+            channelsMap: LOGIN_CHANNELS,
+          },
+        });
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+        expect(Object.keys(webex.cc['channelStates'])).toEqual(['telephony', 'chat']);
+        // Existing telephony detail is preserved untouched.
+        expect(webex.cc['channelStates'].telephony).toEqual(existingTelephony);
+        // Chat was missing, so it is seeded from channelsMap.
+        expect(webex.cc['channelStates'].chat).toBeDefined();
+      });
+
+      it('drops a channel failure while the session is pinned to V1', () => {
+        sendLogin();
+        webex.cc['routingSessionV2'] = false;
+
+        send({
+          type: 'AgentChannelStateChange',
+          trackingId: 'notifs_fail_v1',
+          data: {type: 'AgentChannelStateChangeFailed', agentId: AGENT_ID, channelType: 'chat'},
+        });
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_FAILED)).toEqual([]);
       });
 
       it.each([
@@ -6501,11 +6661,32 @@ describe('webex.cc', () => {
           'agent:multiLogin',
           {type: CC_EVENTS.AGENT_MULTI_LOGIN, data: {type: 'AgentMultiLoginCloseSession'}},
         ],
-      ])('clears the channel states on %s', (_name, message) => {
+      ])('clears the channel states and routing pin on %s', (_name, message) => {
         sendLogin();
         send(message);
 
         expect(webex.cc['channelStates']).toEqual({});
+        expect(webex.cc['routingSessionV2']).toBeUndefined();
+      });
+
+      it('clears the routing pin on an accepted remote logout carrying session, agent, and org ids', () => {
+        sendLogin();
+        webex.cc.agentConfig.orgId = 'org-v2';
+
+        // This logout is accepted early (clearStationSession resets currentAgentSessionId),
+        // so the routing pin must be reset in that path and not left on the ended session.
+        send({
+          type: CC_EVENTS.AGENT_LOGOUT,
+          data: {
+            type: CC_EVENTS.AGENT_LOGOUT_SUCCESS,
+            agentSessionId: SESSION_ID,
+            agentId: AGENT_ID,
+            orgId: 'org-v2',
+          },
+        });
+
+        expect(webex.cc['channelStates']).toEqual({});
+        expect(webex.cc['routingSessionV2']).toBeUndefined();
       });
     });
 
@@ -6552,10 +6733,24 @@ describe('webex.cc', () => {
             channelType: ['telephony', 'chat'],
             state: 'Available',
             auxCodeId: '0',
-            reason: undefined,
+            reason: '',
             agentId: AGENT_ID,
           },
         });
+      });
+
+      it('rejects a V2 session with no targetable channels instead of sending a V1 request', async () => {
+        // V2 pin but no known channels and no channelType passed: a V2 session never falls
+        // back to the V1 request, so it must reject rather than send one.
+        webex.cc['routingSessionV2'] = true;
+        webex.cc['channelStates'] = {};
+        const stateChange = webex.cc.services.agent.stateChange as jest.Mock;
+
+        await expect(webex.cc.setAgentState({state: 'Available', auxCodeId: '0'})).rejects.toThrow(
+          'NO_ACTIVE_CHANNELS'
+        );
+        expect(stateChangeV2).not.toHaveBeenCalled();
+        expect(stateChange).not.toHaveBeenCalled();
       });
 
       it('resolves on the first channel notification with the V1-shaped response', async () => {
@@ -6647,6 +6842,36 @@ describe('webex.cc', () => {
         expect(webex.cc.agentConfig.manageChannelAvailability).toBe(flag);
       });
 
+      it('normalizes the reload response from the notification type, not the pin', async () => {
+        // Pin is V1 (flag false, no pin set), but the reload is answered by a V2 channel
+        // relogin. The primary-channel normalization must key off the response type.
+        webex.cc.agentConfig = {agentId: AGENT_ID, manageChannelAvailability: false} as Profile;
+        webex.cc['channelStates'] = {
+          telephony: {
+            agentState: 'Idle',
+            auxCodeId: 'primary-aux',
+            pendingIdle: false,
+            totalChannelCount: 1,
+            stateChangeTimestamp: 111,
+            lastIdleCodeChangeTimestamp: 222,
+          },
+        } as any;
+        (webex.cc.services.agent.reload as jest.Mock).mockResolvedValue({
+          data: {
+            type: 'AgentChannelReloginSuccess',
+            agentId: AGENT_ID,
+            deviceType: LoginOption.AGENT_DN,
+            dn: '12345',
+          },
+        });
+
+        await webex.cc['silentRelogin']();
+
+        expect(webex.cc.services.agent.reload).toHaveBeenCalledWith({useV2: false});
+        // withPrimaryChannelState ran (filled the missing auxCodeId from the primary channel).
+        expect(webex.cc.agentConfig.lastStateAuxCodeId).toBe('primary-aux');
+      });
+
       it('stationLogin passes useV2 and returns channelStates', async () => {
         webex.cc.agentConfig = {
           agentId: AGENT_ID,
@@ -6679,6 +6904,72 @@ describe('webex.cc', () => {
             },
           })
         );
+      });
+    });
+
+    describe('routing session pin', () => {
+      const sendRelogin = (type: string, detailMap?: object) =>
+        send({
+          type,
+          trackingId: 'notifs_relogin',
+          data: {
+            type,
+            agentId: AGENT_ID,
+            channelsMap: LOGIN_CHANNELS,
+            ...(detailMap ? {agentChannelStateDetailMap: detailMap} : {}),
+          },
+        });
+
+      beforeEach(() => {
+        (webex.cc.services.agent.stateChange as jest.Mock).mockResolvedValue({
+          data: {auxCodeId: '0'},
+          trackingId: 'state-1',
+        });
+        (webex.cc.services.agent.logout as jest.Mock).mockResolvedValue({trackingId: 'logout-1'});
+      });
+
+      it.each([
+        ['AgentChannelReloginSuccess', false, true],
+        ['AgentReloginSuccess', true, false],
+      ])('follows a %s relogin over the profile flag %p', async (type, profileFlag, useV2) => {
+        webex.cc.agentConfig.manageChannelAvailability = profileFlag;
+        sendRelogin(type, useV2 ? {chat: channelDetail('Idle')} : undefined);
+
+        await webex.cc.setAgentState({state: 'Available', auxCodeId: '0'});
+        await webex.cc.stationLogout({logoutReason: 'end'});
+
+        expect(stateChangeV2).toHaveBeenCalledTimes(useV2 ? 1 : 0);
+        expect(webex.cc.services.agent.stateChange).toHaveBeenCalledTimes(useV2 ? 0 : 1);
+        expect(webex.cc.services.agent.logout).toHaveBeenCalledWith({
+          data: {logoutReason: 'end'},
+          useV2,
+        });
+      });
+
+      it('ignores channel state events while the pin is V1', () => {
+        sendRelogin('AgentReloginSuccess');
+        emitSpy.mockClear();
+
+        send(channelNotification('chat', 'Available', 'req-ignored'));
+
+        expect(emitted(AGENT_EVENTS.AGENT_STATE_CHANGE_SUCCESS)).toEqual([]);
+        expect(webex.cc['channelStates']).toEqual({});
+      });
+
+      it('re-pins from the profile on station login', () => {
+        webex.cc['routingSessionV2'] = false;
+
+        sendLogin();
+
+        expect(webex.cc['routingSessionV2']).toBe(true);
+      });
+
+      it('clears the pin on deregister', async () => {
+        webex.cc['routingSessionV2'] = true;
+
+        await webex.cc.deregister();
+
+        expect(webex.cc['routingSessionV2']).toBeUndefined();
       });
     });
 
