@@ -195,28 +195,30 @@ example](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-e
 the same facade and events as the Meetings sample.
 
 The production start route uses the approved editor on a trusted HTTPS `*.webex.com` app origin.
-An eligible `createAndShare()` request may replace an active screen share, matching the Web Client's
-New Whiteboard behavior. Screen sharing being idle is not a hosted start precondition. Replacing an
-existing whiteboard remains unavailable on the hosted route until its separate contract is approved.
-The sample explains the possible screen-share replacement before the action without adding a confirmation prompt.
-It does not release the screen floor first: Locus decides the grant, including competing requests.
-A successful request still waits for the matching board, participant, and device on the granted
-floor. A rejection or uncertain outcome must not cause a compensating release of another
-presentation. Hosted meeting-wide release remains unavailable until its separate supported
-contract is verified; `canStopSharing` communicates that availability to the app.
-The reference [Web Client menu handler](https://github.com/WebexServices/webex-web-client/blob/c4e09438bd8691c8a653fd1cb332961fed754f99/src/callClient/src/components/In-call/CallControls/CallControlsMenu/index.tsx#L103-L158)
-creates and shares without an active-screen guard or takeover prompt. Its
-[create/share action](https://github.com/WebexServices/webex-web-client/blob/c4e09438bd8691c8a653fd1cb332961fed754f99/src/state/whiteboards/actions.js#L197-L203)
-does not explicitly stop an active screen share. These source paths establish client intent, not
-an atomic ordering guarantee for competing service requests.
+An eligible `createAndShare()` request creates a fresh board and can replace an active screen share
+or whiteboard. The currently presenting participant and other eligible participants use the same
+action. The SDK checks the current board, presenter, device, and pending link before creating or
+granting a replacement. Locus receives one grant request and decides the outcome of requests that
+race after those checks. The current board stays visible until Locus confirms the new board,
+participant, and device. The SDK holds an authorization that is still referenced by a pending link.
+After confirmation, the outgoing editor has up to two seconds to finish writes to its own board
+before the new editor opens. Meeting teardown or loss of the confirmed share ends that window.
+Hosted meeting-wide release remains unavailable until its separate supported contract is verified.
+The app reads `canStopSharing` to determine release availability.
+The [Web Client menu handler](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/callClient/src/components/In-call/CallControls/CallControlsMenu/index.tsx#L103-L158)
+allows eligible participants to start a new board during an active share. Its
+[create/share action](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/state/whiteboards/actions.js#L197-L203)
+dispatches a release and a start for whiteboard replacement. The SDK requests the new grant directly
+so an unsuccessful replacement can leave the previous board presented.
 Requests with uncertain outcomes require reconciliation before the SDK can send another mutation.
 Authorization cleanup retains the operation's exact grant until its revoke request succeeds.
 A settled cleanup failure can be retried explicitly without creating another board. If the bounded
 cleanup wait expires while the revoke is still pending, retries do not issue an overlapping revoke.
-An HTTPS Amplify preview also needs an editor-approved parent origin. No sample configuration can
-bypass the editor's policy. The [customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#amplify-acceptance)
-cover screen-to-board and board-to-screen transitions, competing starts, both media modes, and the
-separate localhost release path. Record the tested origin and build before claiming live parity.
+A hosted preview requires a parent origin approved by the editor. The
+[customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#hosted-acceptance)
+cover whiteboard-to-whiteboard, screen-to-board, and board-to-screen transitions, competing starts,
+both media modes, and the separate localhost release path. Record the tested origin and build
+before claiming live parity.
 
 `WEBEX_LOCAL_WHITEBOARD_TEST=1` enables the development server's isolated meeting test at
 `https://localhost:8000/samples/browser-plugin-meetings/`. Use a regular non-Space meeting. Each

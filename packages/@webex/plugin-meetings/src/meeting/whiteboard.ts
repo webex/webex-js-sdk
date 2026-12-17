@@ -98,7 +98,7 @@ interface WhiteboardShareAuthorization {
  * An explicit rejected result is definitive. Exceptions can leave the outcome uncertain.
  */
 export interface WhiteboardSharingAdapter {
-  supportsLocalhostReplacement?: true;
+  supportsWhiteboardReplacement?: true;
   supportsContentReplacement?: boolean;
   canStart?(): boolean;
   create(
@@ -342,6 +342,7 @@ export default class WhiteboardController {
   private stopping?: Promise<void>;
   private editor?: Editor;
   private retiring?: Promise<void>;
+  private drainingEditor?: {frame: WhiteboardFrame; replacementBoardUrl: string};
   private pendingOpen?: PendingOpen;
 
   /**
@@ -416,7 +417,7 @@ export default class WhiteboardController {
     if (pending) return 'operation-pending';
     if (snapshot.hasContentShare && !sharing.supportsContentReplacement)
       return 'screen-share-active';
-    if (snapshot.share && !sharing.supportsLocalhostReplacement) return 'whiteboard-active';
+    if (snapshot.share && !sharing.supportsWhiteboardReplacement) return 'whiteboard-active';
     if (snapshot.startPermission !== 'allowed') return snapshot.startPermission;
     if (!nonempty(snapshot.memberId) || !nonempty(snapshot.deviceId)) return 'synchronizing';
 
@@ -433,11 +434,14 @@ export default class WhiteboardController {
     try {
       snapshot = this.snapshot();
     } catch {
+      this.cancelReplacementSaveDrain();
       // A failed lookup is not proof that the last confirmed share has ended.
+
       return;
     }
 
     if (snapshot.status === 'synchronizing') {
+      this.cancelReplacementSaveDrain();
       if (this.pendingOpen) {
         WhiteboardController.abort(
           this.pendingOpen.operation,
@@ -460,6 +464,9 @@ export default class WhiteboardController {
     const current = snapshot;
     const visibleShare = current.hasContentShare ? null : current.share;
 
+    if (this.drainingEditor?.replacementBoardUrl !== visibleShare?.boardUrl) {
+      this.cancelReplacementSaveDrain();
+    }
     if (this.pendingOpen && this.pendingOpen.boardUrl !== visibleShare?.boardUrl) {
       WhiteboardController.abort(
         this.pendingOpen.operation,
@@ -467,7 +474,7 @@ export default class WhiteboardController {
       );
     }
     if (this.editor && this.editor.boardUrl !== visibleShare?.boardUrl) {
-      this.retireEditor().catch(() => undefined);
+      this.retireEditor(visibleShare?.boardUrl).catch(() => undefined);
     }
     this.waiters.forEach((waiter) => {
       if (waiter.matches(current)) waiter.resolve(current);
@@ -875,7 +882,7 @@ export default class WhiteboardController {
 
     if (
       (snapshot.hasContentShare && !supportsContentReplacement) ||
-      (expectedShare && !sharing.supportsLocalhostReplacement)
+      (expectedShare && !sharing.supportsWhiteboardReplacement)
     ) {
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
@@ -1288,18 +1295,34 @@ export default class WhiteboardController {
   }
 
   /**
-   * Retire only this controller's editor; frame.close invalidates immediately.
+   * Cancel the previous editor's save window as soon as the replacement context changes.
+   * @returns {void}
+   */
+  private cancelReplacementSaveDrain(): void {
+    const draining = this.drainingEditor;
+
+    this.drainingEditor = undefined;
+    draining?.frame.close();
+  }
+
+  /**
+   * Retire only this controller's editor. A confirmed replacement can finish its old-board saves.
+   * @param {string} replacementBoardUrl The newly confirmed board, when there is one.
    * @returns {Promise<void>} Shared bounded teardown result.
    */
-  private retireEditor(): Promise<void> {
+  private retireEditor(replacementBoardUrl?: string): Promise<void> {
     const {editor} = this;
 
     this.editor = undefined;
     if (!editor) return this.retiring || Promise.resolve();
     let closing: Promise<void>;
+    const draining =
+      replacementBoardUrl && editor.ready ? {frame: editor.frame, replacementBoardUrl} : undefined;
+
+    if (draining) this.drainingEditor = draining;
 
     try {
-      closing = editor.frame.close();
+      closing = editor.frame.close(Boolean(draining));
     } catch {
       closing = Promise.reject(new WhiteboardError('WHITEBOARD_OPERATION_FAILED'));
     }
@@ -1309,6 +1332,7 @@ export default class WhiteboardController {
         throw new WhiteboardError('WHITEBOARD_OPERATION_FAILED');
       })
       .finally(() => {
+        if (this.drainingEditor === draining) this.drainingEditor = undefined;
         if (this.retiring === retired) this.retiring = undefined;
       });
 
@@ -1325,6 +1349,7 @@ export default class WhiteboardController {
     const pending = this.pendingOpen;
 
     this.pendingOpen = undefined;
+    this.cancelReplacementSaveDrain();
     if (pending)
       WhiteboardController.abort(pending.operation, new WhiteboardError('WHITEBOARD_ABORTED'));
 

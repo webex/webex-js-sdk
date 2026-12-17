@@ -18,8 +18,8 @@ type WhiteboardSharingOptions =
   | {localPilot: false; isEditorAvailable(): boolean};
 
 /**
- * Uses the existing Board and Locus services. Hosted Start follows the Web Client's screen-share
- * replacement behavior. Legacy whiteboard release stays confined to the localhost pilot.
+ * Uses the existing Board and Locus services. Hosted Start can replace the current presentation
+ * with a single grant. Legacy whiteboard release stays confined to the localhost pilot.
  * @param {Meeting} meeting The selected meeting.
  * @param {Function} getSnapshot Read the latest presentation and presenting device.
  * @param {WhiteboardSharingOptions} options Current deployment capabilities.
@@ -117,7 +117,8 @@ export default function createWhiteboardSharing(
       isIdle(content) ||
       (supportsContentReplacement && content?.floor?.disposition === FLOOR_ACTION.GRANTED);
 
-    if (!whiteboard?.url || !matchingFloor || !canUseContentFloor) {
+    // Two-way Locus can keep the old floor granted while another board is linking.
+    if (!whiteboard?.url || whiteboard.requestedResource || !matchingFloor || !canUseContentFloor) {
       throw new WhiteboardError('WHITEBOARD_CONFLICT');
     }
 
@@ -150,6 +151,7 @@ export default function createWhiteboardSharing(
 
   const sharing: WhiteboardSharingAdapter = {
     supportsContentReplacement,
+    supportsWhiteboardReplacement: true,
     canStart: () => localPilot || !meeting.conversationUrl,
     async create({title, operationId, expectedShare}, signal) {
       requireMeetingFloor(signal, expectedShare);
@@ -282,7 +284,10 @@ export default function createWhiteboardSharing(
             current.resourceUrl &&
             current.resourceUrl !== board.channelUrl;
 
-          if (!isIdle(current) && !differentBoardGranted) {
+          if (
+            current?.requestedResource?.url === board.channelUrl ||
+            (!isIdle(current) && !differentBoardGranted)
+          ) {
             throw new WhiteboardError('WHITEBOARD_CLEANUP_FAILED');
           }
           await kms.removeAuthorization({authId, kroUri: board.kmsResourceUrl});
@@ -310,7 +315,7 @@ export default function createWhiteboardSharing(
       ) {
         return 'rejected';
       }
-      // Locus releases active content as part of the whiteboard grant.
+      // Locus handles presentation replacement as part of the grant.
       if (localPilot) startedBoardUrls.add(boardUrl);
       try {
         await meeting.meetingRequest.changeMeetingFloor({
@@ -336,7 +341,6 @@ export default function createWhiteboardSharing(
 
   return {
     ...sharing,
-    supportsLocalhostReplacement: true,
     canStopLocalhostShare,
     async stop({share, memberId, deviceId}, signal) {
       if (signal.aborted) throw new WhiteboardError('WHITEBOARD_ABORTED');

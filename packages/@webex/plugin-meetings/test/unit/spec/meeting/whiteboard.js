@@ -273,7 +273,7 @@ describe('WhiteboardController', () => {
     assert.calledOnce(revokeOwnedGrants);
   });
 
-  describe('localhost replacement', () => {
+  describe('whiteboard replacement', () => {
     const previousPresentation = {
       boardUrl: 'https://board.example.test/channels/previous',
       memberId: 'other-member',
@@ -281,7 +281,7 @@ describe('WhiteboardController', () => {
     };
 
     beforeEach(() => {
-      sharing.supportsLocalhostReplacement = true;
+      sharing.supportsWhiteboardReplacement = true;
       snapshot = {...snapshot, share: previousPresentation};
     });
 
@@ -342,6 +342,138 @@ describe('WhiteboardController', () => {
       assert.calledWithMatch(postMessage, {method: 'whiteboard.exitRequested'});
       assert.notCalled(sharing.stop);
     });
+
+    async function openPreviousEditor() {
+      const handleRequest = sinon.stub();
+      const unsubscribe = sinon.stub();
+
+      getEditor.withArgs(previousPresentation.boardUrl).resolves({
+        url: editorUrl,
+        origin: editorOrigin,
+        getContext,
+        hostNetworking: {handleRequest, subscribe: sinon.stub().returns(unsubscribe)},
+      });
+      const {opening, postMessage} = await startOpening();
+
+      sendFromEditor({method: 'whiteboard.ready'});
+      await clock.tickAsync(0);
+      sendFromEditor({
+        method: 'whiteboard.onLoadComplete',
+        id: 'previous-load',
+        params: {boardUrl: previousPresentation.boardUrl},
+      });
+      sendFromEditor({method: 'whiteboard.onWhiteboardLoaded'});
+      await opening;
+
+      return {handleRequest, postMessage, unsubscribe};
+    }
+
+    const finalSave = {
+      method: 'whiteboard.addContents',
+      id: 'final-save',
+      params: {messages: ['last stroke'], format: {version: 'v7', capabilities: []}},
+    };
+    const exit = {method: 'whiteboard.exit', id: 'previous-exit', params: {code: 0}};
+
+    it('lets the outgoing editor finish its final save before opening the confirmed replacement', async () => {
+      const {handleRequest, postMessage, unsubscribe} = await openPreviousEditor();
+      let completeSave;
+
+      handleRequest.returns(
+        new Promise((resolve) => {
+          completeSave = resolve;
+        })
+      );
+      const nextFrame = document.createElement('iframe');
+
+      document.body.appendChild(nextFrame);
+      sinon.stub(nextFrame, 'getBoundingClientRect').returns({width: 640, height: 480});
+      try {
+        snapshot = {...snapshot, share: presentation};
+        const opening = controller.facade.open({iframe: nextFrame});
+
+        opening.catch(() => undefined);
+        controller.reconcile();
+        assert.lengthOf(
+          postMessage.getCalls().filter(({args}) => args[0].method === 'whiteboard.exitRequested'),
+          1
+        );
+        sendFromEditor(finalSave, 'https://other.example.test');
+        sendFromEditor(finalSave, editorOrigin, nextFrame.contentWindow);
+        sendFromEditor({method: 'whiteboard.publishRealtimeMessage', id: 'outgoing-activity'});
+        sendFromEditor(finalSave);
+        await clock.tickAsync(0);
+        const [, , signal] = handleRequest.firstCall.args;
+
+        assert.calledOnceWithExactly(handleRequest, finalSave.method, finalSave.params, signal);
+        assert.isFalse(signal.aborted);
+        sendFromEditor(exit);
+        sendFromEditor({...finalSave, id: 'after-exit'});
+        await clock.tickAsync(0);
+        assert.calledOnce(handleRequest);
+        assert.notCalled(unsubscribe);
+        assert.calledOnce(getEditor);
+        assert.isFalse(nextFrame.hasAttribute('src'));
+
+        completeSave({});
+        await clock.tickAsync(0);
+        assert.calledWithExactly(
+          postMessage,
+          {jsonrpc: '2.0', id: finalSave.id, result: {}},
+          editorOrigin
+        );
+        assert.calledOnce(unsubscribe);
+        assert.equal(nextFrame.getAttribute('src'), editorUrl);
+        const sendToNext = (message) =>
+          sendFromEditor(message, editorOrigin, nextFrame.contentWindow);
+
+        sendToNext({method: 'whiteboard.ready'});
+        await clock.tickAsync(0);
+        sendToNext({method: 'whiteboard.onLoadComplete', id: 'new-load', params: {boardUrl}});
+        sendToNext({method: 'whiteboard.onWhiteboardLoaded'});
+        assert.propertyVal(await opening, 'status', 'ready');
+      } finally {
+        nextFrame.remove();
+      }
+    });
+
+    for (const [name, endDrain] of [
+      ['the original exit deadline', () => clock.tickAsync(2_000)],
+      [
+        'meeting access becomes unavailable',
+        () => {
+          snapshot = {status: 'unavailable'};
+          controller.reconcile();
+        },
+      ],
+      ['meeting reset', () => controller.reset()],
+    ]) {
+      it(`cancels final saves and drops late results after ${name}`, async () => {
+        const {handleRequest, postMessage, unsubscribe} = await openPreviousEditor();
+        let completeSave;
+
+        handleRequest.returns(
+          new Promise((resolve) => {
+            completeSave = resolve;
+          })
+        );
+        snapshot = {...snapshot, share: presentation};
+        controller.reconcile();
+        sendFromEditor(finalSave);
+        await clock.tickAsync(0);
+        const [, , signal] = handleRequest.firstCall.args;
+
+        assert.isFalse(signal.aborted);
+        assert.notCalled(unsubscribe);
+        await endDrain();
+        assert.isTrue(signal.aborted);
+        assert.calledOnce(unsubscribe);
+        assert.isFalse(iframe.hasAttribute('src'));
+        completeSave({});
+        await clock.tickAsync(0);
+        assert.isFalse(postMessage.calledWithMatch({id: finalSave.id}));
+      });
+    }
 
     for (const [name, change] of [
       [
@@ -603,7 +735,7 @@ describe('WhiteboardController', () => {
   });
 
   it('does not retry a saved board against a different presentation', async () => {
-    sharing.supportsLocalhostReplacement = true;
+    sharing.supportsWhiteboardReplacement = true;
     sharing.prepare.onFirstCall().rejects(new Error('Fixture authorization denied'));
     await assert.isRejected(controller.facade.createAndShare());
 
@@ -1257,9 +1389,9 @@ describe('Whiteboard SDK host session', () => {
   }
 
   [
-    ['https://web-sdk.webex.com/samples/browser-plugin-meetings/', 'whiteboard-active'],
-    ['https://pr-preview.example.test/samples/browser-plugin-meetings/', 'unavailable'],
-  ].forEach(([appUrl, startBlockedReason]) => {
+    ['https://whiteboard-sdk.webex.com/samples/browser-plugin-meetings/', true],
+    ['https://pr-preview.example.test/samples/browser-plugin-meetings/', false],
+  ].forEach(([appUrl, canStartSharing]) => {
     it(`opens a confirmed shared board on ${appUrl} using SDK sign-in`, async () => {
       const {webex, register, getContents} = fixture();
       const sandbox = sinon.createSandbox();
@@ -1303,9 +1435,9 @@ describe('Whiteboard SDK host session', () => {
         assert.deepEqual(facade.getState(), {
           status: 'ready',
           hasShare: true,
-          canStartSharing: false,
+          canStartSharing,
           canStopSharing: false,
-          startBlockedReason,
+          ...(canStartSharing ? {} : {startBlockedReason: 'unavailable'}),
         });
         assert.notCalled(webex.internal.services.get);
         const opening = facade.open({iframe: frame});
@@ -1337,13 +1469,11 @@ describe('Whiteboard SDK host session', () => {
         receiveFromEditor({method: 'whiteboard.onWhiteboardLoaded'});
         assert.deepEqual(await opening, {status: 'ready', canStopSharing: false});
 
-        const error = await assert.isRejected(facade.createAndShare());
+        if (!canStartSharing) {
+          const error = await assert.isRejected(facade.createAndShare());
 
-        assert.propertyVal(
-          error,
-          'code',
-          startBlockedReason === 'unavailable' ? 'WHITEBOARD_UNAVAILABLE' : 'WHITEBOARD_CONFLICT'
-        );
+          assert.propertyVal(error, 'code', 'WHITEBOARD_UNAVAILABLE');
+        }
       } finally {
         const closing = facade.close();
 
@@ -2164,6 +2294,7 @@ describe('Whiteboard SDK host session', () => {
 
 describe('Whiteboard sharing adapter', () => {
   const boardUrl = 'https://board.example.test/channels/first';
+  const previousBoardUrl = 'https://board.example.test/channels/previous';
   const whiteboardFloorUrl = 'https://locus.example.test/floor/whiteboard';
   const memberId = 'presenter';
   const deviceId = 'fixture-device';
@@ -2244,61 +2375,91 @@ describe('Whiteboard sharing adapter', () => {
     };
   }
 
-  it('requests one hosted whiteboard grant to replace an active screen share', async () => {
-    const {meeting, content, whiteboard, getSnapshot, changeMeetingFloor} = fixture();
-    const sandbox = sinon.createSandbox();
-    const clock = sandbox.useFakeTimers();
+  for (const [label, previousOwner] of [
+    ['an active screen share', undefined],
+    ['their own shared board', {id: memberId, deviceUrl: deviceId}],
+    [
+      'a board shared from another device on their account',
+      {id: memberId, deviceUrl: 'other-device'},
+    ],
+    ['another participant’s board', {id: 'viewer', deviceUrl: 'viewer-device'}],
+  ]) {
+    it(`requests one hosted whiteboard grant to replace ${label}`, async () => {
+      const {meeting, content, whiteboard, getSnapshot, changeMeetingFloor} = fixture();
+      const sandbox = sinon.createSandbox();
+      const clock = sandbox.useFakeTimers();
 
-    content.floor = {disposition: FLOOR_ACTION.GRANTED};
-    meeting.getWhiteboardSnapshot = getSnapshot;
-    meeting.getWebexObject().internal.services.get = sandbox
-      .stub()
-      .returns('https://whiteboard.webex.com');
-    sandbox.stub(global, 'window').value({
-      location: new URL('https://web-sdk.webex.com/samples/browser-plugin-meetings/'),
-      isSecureContext: true,
-    });
-    const facade = Object.getOwnPropertyDescriptor(Meeting.prototype, 'whiteboard').get.call(
-      meeting
-    );
-
-    try {
-      assert.include(facade.getState(), {canStartSharing: true, canStopSharing: false});
-
-      const starting = facade.createAndShare();
-
-      starting.catch(() => undefined);
-      await clock.tickAsync(0);
-      assert.calledOnceWithExactly(changeMeetingFloor, {
-        disposition: FLOOR_ACTION.GRANTED,
-        personUrl,
-        deviceUrl: deviceId,
-        uri: whiteboardFloorUrl,
-        resourceUrl: boardUrl,
-        resourceToken: 'fixture-resource-token',
+      if (previousOwner) {
+        whiteboard.floor = {disposition: FLOOR_ACTION.GRANTED, beneficiary: previousOwner};
+        whiteboard.resourceUrl = previousBoardUrl;
+      } else {
+        content.floor = {disposition: FLOOR_ACTION.GRANTED};
+      }
+      meeting.getWhiteboardSnapshot = getSnapshot;
+      meeting.getWebexObject().internal.services.get = sandbox
+        .stub()
+        .returns('https://whiteboard.webex.com');
+      sandbox.stub(global, 'window').value({
+        location: new URL('https://whiteboard-sdk.webex.com/samples/browser-plugin-meetings/'),
+        isSecureContext: true,
       });
-
-      content.floor = {disposition: FLOOR_ACTION.RELEASED};
-      whiteboard.floor = {
-        disposition: FLOOR_ACTION.GRANTED,
-        beneficiary: {id: memberId, deviceUrl: deviceId},
-      };
-      whiteboard.resourceUrl = boardUrl;
-      meeting.whiteboardController.reconcile();
-
-      await starting;
-      assert.include(facade.getState(), {hasShare: true, canStopSharing: false});
-      assert.propertyVal(
-        await assert.isRejected(facade.stopSharing()),
-        'code',
-        'WHITEBOARD_UNAVAILABLE'
+      const facade = Object.getOwnPropertyDescriptor(Meeting.prototype, 'whiteboard').get.call(
+        meeting
       );
-      assert.calledOnce(changeMeetingFloor);
-    } finally {
-      meeting.whiteboardController.reset();
-      sandbox.restore();
-    }
-  });
+
+      try {
+        assert.include(facade.getState(), {canStartSharing: true, canStopSharing: false});
+
+        const starting = facade.createAndShare();
+        const confirmed = sinon.spy();
+
+        starting.then(confirmed, () => undefined);
+        await clock.tickAsync(0);
+        assert.calledOnceWithExactly(changeMeetingFloor, {
+          disposition: FLOOR_ACTION.GRANTED,
+          personUrl,
+          deviceUrl: deviceId,
+          uri: whiteboardFloorUrl,
+          resourceUrl: boardUrl,
+          resourceToken: 'fixture-resource-token',
+        });
+
+        if (previousOwner) {
+          whiteboard.requestedResource = {url: boardUrl};
+          meeting.whiteboardController.reconcile();
+          await clock.tickAsync(0);
+          assert.isTrue(facade.getState().hasShare);
+          assert.strictEqual(whiteboard.resourceUrl, previousBoardUrl);
+          delete whiteboard.requestedResource;
+        }
+        assert.notCalled(confirmed);
+
+        content.floor = {disposition: FLOOR_ACTION.RELEASED};
+        whiteboard.floor = {
+          disposition: FLOOR_ACTION.GRANTED,
+          beneficiary: {id: memberId, deviceUrl: deviceId},
+        };
+        whiteboard.resourceUrl = boardUrl;
+        meeting.whiteboardController.reconcile();
+
+        await starting;
+        assert.include(facade.getState(), {
+          hasShare: true,
+          canStartSharing: true,
+          canStopSharing: false,
+        });
+        assert.propertyVal(
+          await assert.isRejected(facade.stopSharing()),
+          'code',
+          'WHITEBOARD_UNAVAILABLE'
+        );
+        assert.calledOnce(changeMeetingFloor);
+      } finally {
+        meeting.whiteboardController.reset();
+        sandbox.restore();
+      }
+    });
+  }
 
   it('waits for a pending screen-share request before creating a hosted board', async () => {
     const {meeting, content, getSnapshot, createChannel} = fixture();
@@ -2314,6 +2475,60 @@ describe('Whiteboard sharing adapter', () => {
 
     assert.propertyVal(error, 'code', 'WHITEBOARD_STATE_UNAVAILABLE');
     assert.notCalled(createChannel);
+  });
+
+  it('checks pending whiteboard linking before creating, granting, or revoking a hosted board', async () => {
+    const {
+      meeting,
+      whiteboard,
+      getSnapshot,
+      createChannel,
+      changeMeetingFloor,
+      removeAuthorization,
+    } = fixture();
+    const sharing = createWhiteboardSharing(meeting, getSnapshot, {
+      localPilot: false,
+      isEditorAvailable: () => true,
+    });
+    const {signal} = new AbortController();
+    const operationId = 'pending-whiteboard';
+
+    whiteboard.resourceUrl = 'https://board.example.test/channels/previous';
+    whiteboard.floor = {
+      disposition: FLOOR_ACTION.GRANTED,
+      beneficiary: {id: 'viewer', deviceUrl: 'viewer-device'},
+    };
+    const expectedShare = getSnapshot().share;
+    const options = {operationId, expectedShare};
+
+    whiteboard.requestedResource = {url: 'https://board.example.test/channels/pending'};
+    const error = await assert.isRejected(sharing.create(options, signal));
+
+    assert.propertyVal(error, 'code', 'WHITEBOARD_CONFLICT');
+    assert.notCalled(createChannel);
+
+    delete whiteboard.requestedResource;
+    await sharing.create(options, signal);
+    const grant = await sharing.prepare({...options, boardUrl}, signal);
+
+    whiteboard.requestedResource = {url: boardUrl};
+    const start = {...options, boardUrl, memberId, deviceId, resourceToken: grant.resourceToken};
+
+    assert.strictEqual(await sharing.start(start, signal), 'rejected');
+    assert.notCalled(changeMeetingFloor);
+    assert.propertyVal(
+      await assert.isRejected(grant.revokeOwnedGrants()),
+      'code',
+      'WHITEBOARD_CLEANUP_FAILED'
+    );
+    assert.notCalled(removeAuthorization);
+
+    delete whiteboard.requestedResource;
+    await grant.revokeOwnedGrants();
+    assert.calledOnceWithExactly(removeAuthorization, {
+      authId: 'fixture-auth',
+      kroUri: 'fixture-kro',
+    });
   });
 
   it('submits only the encrypted board title', async () => {
@@ -2416,7 +2631,7 @@ describe('Whiteboard sharing adapter', () => {
     };
     const expectedShare = getSnapshot().share;
 
-    assert.isTrue(sharing.supportsLocalhostReplacement);
+    assert.isTrue(sharing.supportsWhiteboardReplacement);
     assert.include(expectedShare, {
       boardUrl: previousBoardUrl,
       memberId: 'viewer',

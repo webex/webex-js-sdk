@@ -354,6 +354,10 @@ export default class WhiteboardFrame {
 
   private resolveClose?: (retirement?: Promise<void>) => void;
 
+  private drainingReplacementSaves = false;
+
+  private exitReceived = false;
+
   /**
    * @param {HTMLIFrameElement} iframe The app-owned iframe.
    * @param {string} boardUrl The authorized Board service reference.
@@ -438,10 +442,13 @@ export default class WhiteboardFrame {
   /**
    * Cancels a pending Open and requests a bounded local editor exit.
    *
+   * @param {boolean} drainReplacementSaves Whether a confirmed board switch allows final saves.
    * @returns {Promise<void>}
    */
-  public close(): Promise<void> {
+  public close(drainReplacementSaves = false): Promise<void> {
     if (this.closing) {
+      if (!drainReplacementSaves && this.drainingReplacementSaves) this.release();
+
       return this.closing;
     }
     if (this.state === 'closed') {
@@ -451,8 +458,10 @@ export default class WhiteboardFrame {
     this.closing = new Promise((resolve) => {
       this.resolveClose = resolve;
     });
+    this.drainingReplacementSaves = drainReplacementSaves && this.isOpen && !!this.hostUnsubscribe;
     this.state = 'closing';
-    this.stopHostNetworking();
+    if (this.drainingReplacementSaves) this.cancelHostRequests(true);
+    else this.stopHostNetworking();
     this.rejectOpen(new Error('The whiteboard was closed before opening.'));
     this.clearTimer();
     if (!this.contextSent) {
@@ -555,7 +564,8 @@ export default class WhiteboardFrame {
       } catch {
         // Local cleanup still runs if the frame cannot receive its reply.
       }
-      this.fail('editor-render');
+      this.exitReceived = true;
+      if (!this.drainingReplacementSaves || !this.hostRequests.size) this.fail('editor-render');
 
       return;
     }
@@ -655,6 +665,19 @@ export default class WhiteboardFrame {
   }
 
   /**
+   * @param {WhiteboardHostRequestMethod} method The allowlisted method.
+   * @returns {boolean} Whether this editor can still issue the request or receive its result.
+   */
+  private canServeHostRequest(method: WhiteboardHostRequestMethod): boolean {
+    return (
+      this.hostBridgeIsActive() ||
+      (this.drainingReplacementSaves &&
+        method === 'whiteboard.addContents' &&
+        this.ownsNavigation())
+    );
+  }
+
+  /**
    * Routes one supported, correlated request to the board's authenticated host session.
    * @param {WhiteboardHostRequestMethod} method The known Warhol method.
    * @param {RequestId} id The request ID.
@@ -664,7 +687,12 @@ export default class WhiteboardFrame {
   private handleHostRequest(method: WhiteboardHostRequestMethod, id: RequestId, params: unknown) {
     const {host} = this;
 
-    if (!host || !this.hostBridgeIsActive() || this.hostRequests.has(id)) {
+    if (
+      !host ||
+      this.exitReceived ||
+      !this.canServeHostRequest(method) ||
+      this.hostRequests.has(id)
+    ) {
       return;
     }
     this.hostRequestReceived = true;
@@ -672,14 +700,14 @@ export default class WhiteboardFrame {
       method === 'whiteboard.getContent' &&
       Array.from(this.hostRequests.values()).some((request) => request.method === method)
     ) {
-      this.postHostResponse(id, {
+      this.postHostResponse(method, id, {
         error: {code: -32000, message: 'A whiteboard snapshot is already pending.'},
       });
 
       return;
     }
     if (this.hostRequests.size >= MAX_HOST_REQUESTS) {
-      this.postHostResponse(id, {
+      this.postHostResponse(method, id, {
         error: {code: -32000, message: 'Too many whiteboard requests are pending.'},
       });
       if (method === 'whiteboard.getContent' && this.state === 'opening') {
@@ -707,7 +735,7 @@ export default class WhiteboardFrame {
     });
     Promise.resolve()
       .then(() => {
-        if (!abort.signal.aborted && this.hostBridgeIsActive()) {
+        if (!abort.signal.aborted && this.canServeHostRequest(method)) {
           return this.deployment.hostNetworking.handleRequest(method, params, abort.signal);
         }
 
@@ -745,7 +773,10 @@ export default class WhiteboardFrame {
 
     this.hostRequests.delete(id);
     this.host?.clearTimeout(request.timer);
-    this.postHostResponse(id, response);
+    this.postHostResponse(request.method, id, response);
+    if (this.drainingReplacementSaves && this.exitReceived && !this.hostRequests.size) {
+      this.release();
+    }
     if (
       request.method !== 'whiteboard.getContent' ||
       this.hostContentLoaded ||
@@ -770,12 +801,17 @@ export default class WhiteboardFrame {
   }
 
   /**
+   * @param {WhiteboardHostRequestMethod} method The request that produced the response.
    * @param {RequestId} id The request ID.
    * @param {Record<string, unknown>} response The result or safe error.
    * @returns {void}
    */
-  private postHostResponse(id: RequestId, response: Record<string, unknown>): void {
-    if (!this.hostBridgeIsActive()) return;
+  private postHostResponse(
+    method: WhiteboardHostRequestMethod,
+    id: RequestId,
+    response: Record<string, unknown>
+  ): void {
+    if (!this.canServeHostRequest(method)) return;
 
     try {
       this.post({id, ...response});
@@ -838,15 +874,26 @@ export default class WhiteboardFrame {
     }
   };
 
-  /** @returns {void} */
-  private stopHostNetworking(): void {
-    this.bufferedHostActivity = [];
-    this.bufferedHostActivityLength = 0;
-    this.hostRequests.forEach(({abort, timer}) => {
+  /**
+   * @param {boolean} preserveSaves Whether to keep old-board saves during the exit handshake.
+   * @returns {void}
+   */
+  private cancelHostRequests(preserveSaves = false): void {
+    this.hostRequests.forEach(({method, abort, timer}, id) => {
+      if (preserveSaves && method === 'whiteboard.addContents') return;
+
+      this.hostRequests.delete(id);
       this.host?.clearTimeout(timer);
       abort.abort();
     });
-    this.hostRequests.clear();
+  }
+
+  /** @returns {void} */
+  private stopHostNetworking(): void {
+    this.drainingReplacementSaves = false;
+    this.bufferedHostActivity = [];
+    this.bufferedHostActivityLength = 0;
+    this.cancelHostRequests();
 
     const unsubscribe = this.hostUnsubscribe;
 

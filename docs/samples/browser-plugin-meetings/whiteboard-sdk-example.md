@@ -9,7 +9,7 @@ code does not grant that approval.
 | SDK method | Use it to |
 | --- | --- |
 | `getState()` | Read whether a board is presented and whether the participant can start or stop sharing. This is a synchronous snapshot. |
-| `createAndShare({title})` | Request a new whiteboard. An eligible hosted start can replace an active screen share. The promise resolves when the SDK confirms the share for the presenting device. |
+| `createAndShare({title})` | Create and request sharing of a fresh board. An eligible hosted start can replace the current screen share or whiteboard. The promise resolves when the SDK confirms the share for the presenting device. |
 | `open({iframe})` | Open the shared board in a mounted, blank iframe. `ready` means the editor loaded. `unchanged` means the current editor is already displaying the board. |
 | `stopSharing()` | Request the end of the current share from its presenting device when `canStopSharing` is true. Hosted meeting-wide release remains unavailable until its separate contract is verified. |
 | `close()` | Close the local editor and release its SDK resources. The saved board and meeting share remain available. |
@@ -17,13 +17,12 @@ code does not grant that approval.
 Call the following after joining a meeting. Connect its `create` and `stop` functions to your buttons,
 and apply `canStartSharing` and `canStopSharing` from `renderState`. Give the container enough space
 for the editor. The `reportError` callback can display a message using the error's stable `code`.
-Explain before the action that a supported hosted **New Whiteboard** may replace an active screen
-share. That route does not require a new confirmation prompt or an explicit screen-share Stop first.
-Replacing an existing whiteboard and **Close for all** remain limited to the isolated localhost
-pilot until their separate hosted contracts are approved. The pilot requires screen sharing to end
-before starting or replacing a board.
-Meeting permissions still decide whether the participant can share. Locus decides competing floor
-requests; keep the confirmed presentation visible while the requested share is unresolved.
+Explain that hosted **New Whiteboard** can replace the current presentation with a fresh board.
+The initiating participant can be the current presenter or any other participant with sharing
+permission. Keep the current presentation visible until Locus confirms the new board. The SDK
+requests a single grant, and Locus decides competing requests. Hosted **Close for all** still
+requires a separate release contract. The localhost pilot supports Close for the presenting device
+and requires screen sharing to end before starting or replacing a board.
 
 ```js
 function attachWhiteboard(meeting, container, renderState, reportError) {
@@ -110,11 +109,11 @@ it was hidden, call `refresh()` again so `open()` can measure the frame. Call `d
 switching meetings. The [Meetings sample](index.html) also demonstrates
 error messages, collapsed panels, remote preview, and reconnect behavior. [Sample controller](whiteboard.js)
 
-## Amplify acceptance
+## Hosted acceptance
 
-Use a hosted preview on an origin trusted by the editor. Verify the Webex OAuth redirect and the
-editor's parent-origin policy on that URL. Hosted creation requires the production Board and Locus
-contracts. Record the origin and release build along with the test result.
+Use the [authorized hosted sample](https://whiteboard-sdk.webex.com/samples/browser-plugin-meetings/)
+or another preview on an origin trusted by the editor. Verify the Webex OAuth redirect and the
+editor's parent-origin policy on that URL. Record the origin and build revision with the test result.
 
 1. Use two browser profiles with separate Webex accounts. Open the default sample in one profile
    and the `?meetings` variant in the other. Join the same meeting and expand **Screen share** in
@@ -135,12 +134,16 @@ contracts. Record the origin and release build along with the test result.
 6. Race a screen-share start with **New Whiteboard**. Verify the UI follows the presentation Webex
    confirms, does not issue an extra release, and does not report an unconfirmed request as success.
    A rejected or uncertain request must preserve the confirmed view and its existing recovery flow.
-7. Verify that another **New Whiteboard** is unavailable while a board is already shared on the
-   hosted route, and that **Close for all** stays unavailable there. Test same-account device
-   handoff without enabling those separately gated operations. In the isolated localhost pilot,
-   separately exercise board replacement and owner-only Close with screen sharing idle, and
-   verify that an active screen share still disables New.
+7. While the first board is shared, use **New Whiteboard** from its presenter, then from a different
+   eligible participant. Include a third signed-in viewer. Verify that each click creates a fresh
+   board and all viewers switch after the grant. Draw on the outgoing board just before switching,
+   then reopen it and check that the last stroke was saved. Verify that the prior share stays
+   visible if the replacement fails. Check that a participant barred by meeting policy cannot
+   create a board. Repeat with the same account moving between devices and race two starts while
+   the old board is visible.
+8. Verify that hosted **Close for all** stays unavailable. In the local pilot, exercise owner-only
+   Close with screen sharing idle, and verify that an active screen share still disables New.
 
-The isolated localhost pilot uses an integration editor and legacy floor requests. These acceptance
-steps are requirements, not a claim that a particular Amplify URL or live takeover has been verified.
+The isolated localhost pilot uses an integration editor and legacy floor requests. Record the
+hosted build revision and the result of each live scenario.
 [SDK contract](../../../packages/@webex/plugin-meetings/src/meeting/docs/README.md)
