@@ -297,7 +297,7 @@ export default class AqmReqs {
    * @returns
    */
   private readonly onMessage = (msg: any) => {
-    let event: Record<string, unknown>;
+    let event;
     try {
       event = JSON.parse(msg);
     } catch {

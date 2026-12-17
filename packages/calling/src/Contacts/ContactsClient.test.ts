@@ -1034,4 +1034,164 @@ describe('ContactClient Tests', () => {
       method: METHODS.GET_CONTACTS,
     });
   });
+
+  describe('concurrent first use without encryptionKey', () => {
+    const mockContactResponse = mockContactResponseBodyOne.contacts[1];
+    const defaultGroupName = `Encrypted ${DEFAULT_GROUP_NAME}`;
+    const kms = webex.internal.encryption.kms;
+
+    const isDefaultGroupPost = (req: {uri: string; body: {displayName?: string}}) =>
+      req.uri === contactServiceGroupUrl && req.body.displayName === defaultGroupName;
+
+    const getDefaultGroupPosts = () =>
+      webex.request.mock.calls.filter(([req]: [{uri: string; body: {displayName?: string}}]) =>
+        isDefaultGroupPost(req)
+      );
+
+    const flushPromises = async () => {
+      for (let i = 0; i < 20; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.resolve();
+      }
+    };
+
+    beforeEach(() => {
+      webex.request.mockReset();
+      kms.createUnboundKeys.mockReset();
+      kms.createResource.mockReset();
+      webex.internal.encryption.encryptText.mockReset();
+
+      contactClient['groups'] = [];
+      contactClient['encryptionKeyUrl'] = '';
+      contactClient['defaultGroupId'] = '';
+
+      kms.createUnboundKeys.mockResolvedValue([mockKmsKey]);
+      kms.createResource.mockResolvedValue(mockKmsKey);
+      webex.internal.encryption.encryptText.mockImplementation(
+        async (_key: string, text: string) => `Encrypted ${text}`
+      );
+      webex.request.mockImplementation(async (req: {uri: string}) => ({
+        statusCode: 201,
+        body: req.uri === contactServiceGroupUrl ? mockGroupResponse : mockContactResponse,
+      }));
+    });
+
+    it('concurrent createContactGroup calls without encryptionKey create a single KMS key and default group', async () => {
+      const responses = await Promise.all([
+        contactClient.createContactGroup('Top Contacts'),
+        contactClient.createContactGroup('Top Contacts'),
+      ]);
+
+      expect(responses.map((res) => res.statusCode)).toEqual([201, 201]);
+      expect(kms.createUnboundKeys).toBeCalledOnceWith({count: 1});
+      expect(kms.createResource).toBeCalledOnceWith({keyUris: [mockKmsKey.uri]});
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+    });
+
+    it('concurrent createContact calls without group and encryptionKey share one KMS key and default group', async () => {
+      const contact = {contactType: 'CUSTOM'} as Contact;
+
+      const responses = await Promise.all([
+        contactClient.createContact(contact),
+        contactClient.createContact(contact),
+      ]);
+
+      expect(responses.map((res) => res.statusCode)).toEqual([201, 201]);
+      expect(kms.createUnboundKeys).toBeCalledOnceWith({count: 1});
+      expect(kms.createResource).toBeCalledOnceWith({keyUris: [mockKmsKey.uri]});
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+      const contactPosts = webex.request.mock.calls.filter(
+        ([req]: [{uri: string}]) => req.uri === contactServiceUrl
+      );
+
+      expect(contactPosts).toHaveLength(2);
+      contactPosts.forEach(([req]: [{body: {encryptionKeyUrl: string; groups: string[]}}]) => {
+        expect(req.body.encryptionKeyUrl).toBe(mockKmsKey.uri);
+        expect(req.body.groups).toEqual([mockGroupResponse.groupId]);
+      });
+    });
+
+    it('createContact arriving after key creation but before default group completes joins the in-flight resolution', async () => {
+      let resolveDefaultGroup: (value: unknown) => void = () => undefined;
+      const defaultGroupDeferred = new Promise((resolve) => {
+        resolveDefaultGroup = resolve;
+      });
+
+      webex.request.mockImplementation(async (req: {uri: string; body: {displayName?: string}}) => {
+        if (isDefaultGroupPost(req)) {
+          return defaultGroupDeferred;
+        }
+
+        return {
+          statusCode: 201,
+          body: req.uri === contactServiceGroupUrl ? mockGroupResponse : mockContactResponse,
+        };
+      });
+      const contact = {contactType: 'CUSTOM'} as Contact;
+
+      const first = contactClient.createContact(contact);
+
+      await flushPromises();
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+      expect(contactClient['encryptionKeyUrl']).toBe(mockKmsKey.uri);
+
+      const second = contactClient.createContact(contact);
+
+      await flushPromises();
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+      expect(webex.request).toBeCalledTimes(1);
+
+      resolveDefaultGroup({statusCode: 201, body: mockGroupResponse});
+      const responses = await Promise.all([first, second]);
+
+      expect(responses.map((res) => res.statusCode)).toEqual([201, 201]);
+      expect(kms.createUnboundKeys).toBeCalledOnceWith({count: 1});
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+      const contactPosts = webex.request.mock.calls.filter(
+        ([req]: [{uri: string}]) => req.uri === contactServiceUrl
+      );
+
+      expect(contactPosts).toHaveLength(2);
+      contactPosts.forEach(([req]: [{body: {encryptionKeyUrl: string; groups: string[]}}]) => {
+        expect(req.body.encryptionKeyUrl).toBe(mockKmsKey.uri);
+        expect(req.body.groups).toEqual([mockGroupResponse.groupId]);
+      });
+
+      const afterSettle = await contactClient.createContactGroup('Top Contacts');
+
+      expect(afterSettle.statusCode).toBe(201);
+      expect(kms.createUnboundKeys).toBeCalledTimes(1);
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+    });
+
+    it('fetchEncryptionKeyUrl retries after a failed key creation', async () => {
+      kms.createUnboundKeys.mockReset();
+      kms.createUnboundKeys
+        .mockRejectedValueOnce(new Error('kms failure'))
+        .mockResolvedValueOnce([mockKmsKey]);
+
+      await expect(contactClient.createContactGroup('Top Contacts')).rejects.toThrow('kms failure');
+
+      const res = await contactClient.createContactGroup('Top Contacts');
+
+      expect(res.statusCode).toBe(201);
+      expect(kms.createUnboundKeys).toBeCalledTimes(2);
+    });
+
+    it('fetchEncryptionKeyUrl retries when default group creation fails after key creation', async () => {
+      webex.internal.encryption.encryptText.mockRejectedValueOnce(new Error('encrypt failure'));
+
+      await expect(contactClient.createContactGroup('Top Contacts')).rejects.toThrow(
+        'encrypt failure'
+      );
+      expect(contactClient['encryptionKeyUrl']).toBe('');
+      expect(getDefaultGroupPosts()).toHaveLength(0);
+
+      const res = await contactClient.createContactGroup('Top Contacts');
+
+      expect(res.statusCode).toBe(201);
+      expect(kms.createUnboundKeys).toBeCalledTimes(2);
+      expect(getDefaultGroupPosts()).toHaveLength(1);
+    });
+  });
 });

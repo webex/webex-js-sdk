@@ -1,4 +1,4 @@
-import {BrowserContext, Page, WebSocketRoute} from '@playwright/test';
+import {BrowserContext, WebSocketRoute} from '@playwright/test';
 
 export const MOBIUS_WS_MESSAGE = {
   AUTH: 'auth',
@@ -192,30 +192,6 @@ export class MobiusWsInterceptor {
     return nextValue;
   }
 }
-
-export const normalizeWsUrl = (url: string): string => (url.endsWith('/') ? url : `${url}/`);
-
-export const isKnownWsUrl = (url: string | undefined, urls: string[]): boolean => {
-  if (!url) {
-    return false;
-  }
-
-  const normalized = normalizeWsUrl(url);
-
-  return urls.map(normalizeWsUrl).some((knownUrl) => normalized.startsWith(knownUrl));
-};
-
-export const getDiscoveredMobiusWsUrls = (
-  page: Page
-): Promise<{primary: string[]; backup: string[]}> =>
-  page.evaluate(() => {
-    const client = (window as any).callingClient;
-
-    return {
-      primary: client?.primaryWssMobiusUris ?? [],
-      backup: client?.backupWssMobiusUris ?? [],
-    };
-  });
 
 export const isMobiusWsActive = (url: string | undefined): boolean =>
   url?.startsWith('wss://') ?? false;

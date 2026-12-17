@@ -53,6 +53,15 @@ export default class AgentConfigService {
    * @public
    */
   public async getAgentConfig(orgId: string, agentId: string): Promise<Profile> {
+    const authenticatedOrgId = this.webexReq.getOrgId();
+    if (orgId !== authenticatedOrgId) {
+      const error = new Error('ORG_ID_MISMATCH');
+      LoggerProxy.error(`getAgentConfig call failed with ${error}`, {
+        module: CONFIG_FILE_NAME,
+        method: METHODS.GET_AGENT_CONFIG,
+      });
+      throw error;
+    }
     try {
       const orgConfigPromise = this.getOrgDesktopLoginConfig(orgId);
       const userConfigPromise = this.getUserDesktopLoginConfig(orgId, agentId);
@@ -105,6 +114,16 @@ export default class AgentConfigService {
         module: CONFIG_FILE_NAME,
         method: METHODS.GET_AGENT_CONFIG,
       });
+
+      const {multiRegionEnabled, homeRegion} = orgConfig.organizationSetting;
+      if (typeof multiRegionEnabled === 'boolean') {
+        const normalizedHomeRegion =
+          typeof homeRegion === 'string' ? homeRegion.trim().toLowerCase() : undefined;
+        response.multiRegionSettings = {
+          multiRegionEnabled,
+          ...(normalizedHomeRegion ? {homeRegion: normalizedHomeRegion} : {}),
+        };
+      }
 
       return response;
     } catch (error) {
@@ -170,6 +189,15 @@ export default class AgentConfigService {
     orgId: string,
     ciUserId: string
   ): Promise<UserDesktopLoginResponse> {
+    const authenticatedOrgId = this.webexReq.getOrgId();
+    if (orgId !== authenticatedOrgId) {
+      const error = new Error('ORG_ID_MISMATCH');
+      LoggerProxy.error(`getUserDesktopLoginConfig call failed with ${error}`, {
+        module: CONFIG_FILE_NAME,
+        method: METHODS.GET_USER_DESKTOP_LOGIN_CONFIG,
+      });
+      throw error;
+    }
     LoggerProxy.info('Fetching user desktop-login configuration', {
       module: CONFIG_FILE_NAME,
       method: METHODS.GET_USER_DESKTOP_LOGIN_CONFIG,
@@ -601,7 +629,11 @@ export default class AgentConfigService {
       if (attributes) queryParams.push(`attributes=${encodeURIComponent(attributes)}`);
 
       const queryString = queryParams.length > 0 ? queryParams.join('&') : '';
-      const resource = endPointMap.outdialAniEntries(orgId, encodeURIComponent(outdialANI), queryString);
+      const resource = endPointMap.outdialAniEntries(
+        orgId,
+        encodeURIComponent(outdialANI),
+        queryString
+      );
 
       const response = await this.webexReq.request({
         service: WCC_API_GATEWAY,
