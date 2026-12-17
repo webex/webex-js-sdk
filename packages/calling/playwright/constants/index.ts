@@ -23,22 +23,14 @@ export const EXPECTED_BACKUP_REGION = {
   INT: 'us-east-1-istio',
 };
 
-// Mobius URLs for the test accounts (from service catalog)
-export const PRIMARY_MOBIUS_URL = {
-  PROD: 'https://mobius.asinwxt-prd-3.p4.prod.infra.webex.com/api/v1/calling/web/',
-  INT: 'https://mobius.aintm-m-5.int.infra.webex.com/api/v1/calling/web/',
-};
-export const BACKUP_MOBIUS_URL = {
-  PROD: 'https://mobius.asydwxt-prd-4.a2.prod.infra.webex.com/api/v1/calling/web/',
-  INT: 'https://mobius.int-first-calling1.ciscospark.com/api/v1/calling/web/',
-};
-
 // OAuth
 export const ENV_PATH = path.resolve(__dirname, '../../../../.env');
 export const DEVELOPER_PORTAL_GETTING_STARTED_URL =
   'https://developer.webex.com/docs/getting-started';
 export const DEVELOPER_PORTAL_INT_GETTING_STARTED_URL =
   'https://developer-portal-intb.ciscospark.com/docs/getting-started';
+// Parallel logins intermittently hit net::ERR_NAME_NOT_RESOLVED on the first attempt.
+export const OAUTH_NAV_ATTEMPTS = 3;
 
 export {CALLING_SELECTORS} from './selectors';
 export {
@@ -49,6 +41,16 @@ export {
   UI_SETTLE_MS,
   POST_ACTION_SETTLE_MS,
   TRANSFER_SUITE_TIMEOUT,
+  OAUTH_SETUP_TIMEOUT,
+  OAUTH_NAV_TIMEOUT,
+  OAUTH_NAV_RETRY_BACKOFF,
+  OAUTH_ELEMENT_TIMEOUT,
+  OAUTH_CLICK_TIMEOUT,
+  OAUTH_COOKIE_BANNER_TIMEOUT,
+  OAUTH_TOKEN_DIALOG_TIMEOUT,
+  OAUTH_TOKEN_DIALOG_POLL_TIMEOUT,
+  OAUTH_LOGIN_REDIRECT_TIMEOUT,
+  OAUTH_TOKEN_RESPONSE_TIMEOUT,
 } from './timeouts';
 export {
   CALL_HISTORY_ANSWERED_DISPOSITIONS,

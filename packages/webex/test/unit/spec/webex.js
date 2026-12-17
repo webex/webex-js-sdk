@@ -73,7 +73,7 @@ describe('webex', () => {
         assert.equal(webex.config.fedramp, false);
       });
 
-      it('sets correct services when fedramp is true', () => {
+      it('selects the government U2C endpoint when fedramp is true', () => {
         webex = Webex.init({
           config: {
             fedramp: true,
@@ -88,7 +88,19 @@ describe('webex', () => {
         assert.property(webex.config.services, 'discovery');
         assert.equal(webex.config.services.discovery.hydra, fedramp.hydra);
         assert.equal(webex.config.services.discovery.u2c, fedramp.u2c);
+        assert.equal(webex.internal.services.get('u2c', 'discovery'), fedramp.u2c);
       });
+
+      it.each([fedramp.u2c, 'https://u2c.svc.webexgov.us/u2c/api/v1'])(
+        'preserves the configured FedRAMP U2C URL %s',
+        (u2c) => {
+          webex = Webex.init({config: {fedramp: true, services: {discovery: {u2c}}}});
+
+          assert.equal(webex.config.services.discovery.hydra, fedramp.hydra);
+          assert.equal(webex.config.services.discovery.u2c, u2c);
+          assert.equal(webex.internal.services.get('u2c', 'discovery'), u2c);
+        }
+      );
     });
   });
 });
@@ -101,6 +113,7 @@ describe('Calling call queue client', () => {
   let logger;
   let options;
   let queue;
+  let dssLoaded;
 
   beforeAll(() => {
     jest.isolateModules(() => {
@@ -113,6 +126,11 @@ describe('Calling call queue client', () => {
       }));
       jest.doMock('@webex/internal-plugin-device', () => ({}));
       jest.doMock('@webex/internal-plugin-mercury', () => ({}));
+      jest.doMock('@webex/internal-plugin-dss', () => {
+        dssLoaded = true;
+
+        return {};
+      });
       jest.doMock('@webex/internal-plugin-encryption', () => ({}));
       jest.doMock('@webex/plugin-logger', () => ({}));
       jest.doMock('@webex/internal-plugin-support', () => ({}));
@@ -122,11 +140,16 @@ describe('Calling call queue client', () => {
     });
   });
 
+  it('loads the DSS plugin for the standalone Calling entry point', () => {
+    assert.isTrue(dssLoaded);
+  });
+
   afterAll(() => {
     [
       '@webex/calling',
       '@webex/internal-plugin-device',
       '@webex/internal-plugin-mercury',
+      '@webex/internal-plugin-dss',
       '@webex/internal-plugin-encryption',
       '@webex/plugin-logger',
       '@webex/internal-plugin-support',

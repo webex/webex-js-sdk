@@ -55,6 +55,20 @@ describe('common', () => {
       assert.calledOnce(spy);
     });
 
+    it('cancels both deadlines and resets the call count', () => {
+      const spy = sinon.spy();
+      const fn = cappedDebounce(spy, 50, {maxWait: 100, maxCalls: 2});
+
+      fn();
+      fn.cancel();
+      assert.equal(clock.countTimers(), 0);
+
+      fn();
+      assert.notCalled(spy);
+      clock.tick(50);
+      assert.calledOnce(spy);
+    });
+
     it('returns a function that will execute once if it continues to be invoked for `wait` ms after `maxWait` ms', () => {
       const spy = sinon.spy();
       const fn = cappedDebounce(spy, 100, {maxWait: 130, maxCalls: 10000});

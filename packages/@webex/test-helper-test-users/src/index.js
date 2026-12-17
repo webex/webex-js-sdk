@@ -33,7 +33,7 @@ if (after) {
 }
 
 /**
- * Helper
+ * Creates test users for the current test suite.
  * @param {Object} options
  * @param {number} options.count amount of users to create
  * @param {boolean} options.whistler use Whistler Service to generate test users

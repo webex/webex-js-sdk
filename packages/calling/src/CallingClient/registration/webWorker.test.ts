@@ -130,6 +130,27 @@ describe('webWorker', () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
+  it('should send SEND_KEEPALIVE on consecutive ticks without waiting for KEEPALIVE_RESULT', async () => {
+    messageHandler({
+      data: {
+        type: WorkerMessageType.START_KEEPALIVE,
+        interval: 1,
+        retryCountThreshold: 3,
+      },
+    } as MessageEvent);
+
+    // First tick fires
+    await capturedIntervalCallback();
+    expect(postMessageSpy).toHaveBeenCalledWith({type: WorkerMessageType.SEND_KEEPALIVE});
+    postMessageSpy.mockClear();
+
+    // Second tick fires immediately without a KEEPALIVE_RESULT in between
+    await capturedIntervalCallback();
+    expect(postMessageSpy).toHaveBeenCalledWith({type: WorkerMessageType.SEND_KEEPALIVE});
+
+    messageHandler({data: {type: WorkerMessageType.CLEAR_KEEPALIVE}} as MessageEvent);
+  });
+
   it('improve coverage: should not clear keepalive timer on receiving CLEAR_KEEPALIVE message without keepTimer', async () => {
     jest.spyOn(global, 'setInterval').mockReturnValue(undefined);
 

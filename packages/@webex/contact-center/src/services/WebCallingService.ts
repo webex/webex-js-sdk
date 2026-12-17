@@ -1,6 +1,7 @@
 import EventEmitter from 'events';
 import {
   createClient,
+  createMicrophoneStream,
   ICall,
   ICallingClient,
   ILine,
@@ -32,7 +33,7 @@ import {
 import LoggerProxy from '../logger-proxy';
 import {
   DEFAULT_RTMS_DOMAIN,
-  ALLOWED_RTMS_DOMAIN,
+  ALLOWED_RTMS_DOMAINS,
   POST_AUTH,
   WCC_CALLING_RTMS_DOMAIN,
   DEREGISTER_WEBCALLING_LINE_MSG,
@@ -358,7 +359,7 @@ export default class WebCallingService extends EventEmitter {
     try {
       const hostname = new URL(rtmsURL).hostname.toLowerCase();
 
-      if (!isAllowedUrlHost(rtmsURL, [ALLOWED_RTMS_DOMAIN])) {
+      if (!isAllowedUrlHost(rtmsURL, ALLOWED_RTMS_DOMAINS)) {
         LoggerProxy.error(
           `Non-allow-listed RTMS host from u2c catalogue: ${hostname} so falling back to default domain`,
           {
@@ -384,6 +385,27 @@ export default class WebCallingService extends EventEmitter {
     }
   }
 
+  /** Keep active Calling lines and restart missing, failed or unregistered browser lines. */
+  public ensureWebCallingLine(): void {
+    const {lineStatus} = this.voiceConnectionState;
+    if (
+      !this.browserVoiceRequired ||
+      lineStatus === VoiceLineStatus.CONNECTING ||
+      (this.line &&
+        lineStatus !== VoiceLineStatus.ERROR &&
+        lineStatus !== VoiceLineStatus.UNREGISTERED)
+    ) {
+      return;
+    }
+
+    this.registerWebCallingLine().catch(() => {
+      LoggerProxy.error('Failed to register browser Calling line during regional recovery', {
+        module: WEB_CALLING_SERVICE_FILE,
+        method: METHODS.REGISTER_WEB_CALLING_LINE,
+      });
+    });
+  }
+
   /**
    * Registers the WebCalling line for receiving calls
    * Sets up event listeners for line events and initializes the calling client
@@ -403,13 +425,41 @@ export default class WebCallingService extends EventEmitter {
     this.lineRetryable = undefined;
     this.updateVoiceConnectionState({lineStatus: VoiceLineStatus.CONNECTING});
 
+    let localAudioStream: LocalMicrophoneStream | undefined;
+    const releaseMicrophoneStream = (): void => {
+      try {
+        localAudioStream?.stop();
+      } catch (error) {
+        LoggerProxy.error(`Failed to release registration microphone stream: ${error}`, {
+          module: WEB_CALLING_SERVICE_FILE,
+          method: METHODS.REGISTER_WEB_CALLING_LINE,
+        });
+      } finally {
+        localAudioStream = undefined;
+      }
+    };
+
     try {
       const rtmsDomain = await this.getRTMSDomain(); // get the RTMS domain from the u2c catalogue
       if (registrationGeneration !== this.registrationGeneration) {
         return;
       }
 
+      try {
+        localAudioStream = await createMicrophoneStream();
+      } catch (error) {
+        LoggerProxy.error(`Registration microphone capture failed: ${error}`, {
+          module: WEB_CALLING_SERVICE_FILE,
+          method: METHODS.REGISTER_WEB_CALLING_LINE,
+        });
+      }
+      if (registrationGeneration !== this.registrationGeneration) {
+        return;
+      }
+      this.registrationListenerCleanup.push(releaseMicrophoneStream);
+
       const callingClientConfig = {
+        ...(localAudioStream ? {localAudioStream} : {}),
         logger: {
           level: LOGGER.INFO,
         },
@@ -519,6 +569,9 @@ export default class WebCallingService extends EventEmitter {
         this.updateVoiceConnectionState({lineStatus: VoiceLineStatus.ERROR});
       }
       throw error;
+    } finally {
+      // Discovery-only audio; WebRTC.accept() captures a separate stream for each call.
+      releaseMicrophoneStream();
     }
   }
 

@@ -6,7 +6,14 @@ import '@webex/internal-plugin-device';
 
 import {assert} from '@webex/test-helper-chai';
 import sinon from 'sinon';
-import WebexCore, {ServiceUrl} from '@webex/webex-core';
+import WebexCore, {
+  ServiceUrl,
+  Services,
+  ServicesV2,
+  ServiceInterceptor,
+  ServerErrorInterceptor,
+  registerInternalPlugin,
+} from '@webex/webex-core';
 import testUsers from '@webex/test-helper-test-users';
 
 /* eslint-disable no-underscore-dangle */
@@ -17,6 +24,22 @@ describe('webex-core', () => {
     let services;
     let catalog;
 
+    const registerServices = (plugin) =>
+      registerInternalPlugin('services', plugin, {
+        interceptors: {
+          ServiceInterceptor: ServiceInterceptor.create,
+          ServerErrorInterceptor: ServerErrorInterceptor.create,
+        },
+        replace: true,
+      });
+
+    // These specs cover services v1, which is no longer the default plugin.
+    before('register services v1', () => registerServices(Services));
+
+    after('restore the default services plugin', () => registerServices(ServicesV2));
+
+    after('log out fixture clients', () => webex?.logout({noRedirect: true}));
+
     before('create users', () =>
       testUsers
         .create({count: 1})
@@ -26,11 +49,6 @@ describe('webex-core', () => {
               setTimeout(() => {
                 webexUser = user;
                 webex = new WebexCore({credentials: user.token});
-                // Tests below replace the postauth catalog with fixtures that lack `metrics`.
-                // Any client metric from this instance then fails waitForService('metrics'),
-                // which submits JS_SDK_SERVICE_NOT_FOUND, which is POSTed in turn - forever,
-                // keeping the node process alive after the suite finishes.
-                sinon.stub(webex.internal.metrics, 'submitClientMetrics');
                 services = webex.internal.services;
                 catalog = services._getCatalog();
                 resolve();

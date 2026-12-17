@@ -37,14 +37,18 @@ export const navigateToCallingApp = async (page: Page): Promise<void> => {
  *    - calling.register() is called automatically
  *    - After register, registerElm is enabled and callingClient + line are set up
  */
-export const initializeCallingSDK = async (page: Page, accessToken: string): Promise<void> => {
+export const initializeCallingSDK = async (
+  page: Page,
+  accessToken: string,
+  mobiusWss: boolean = isMobiusWsMode()
+): Promise<void> => {
   if (!accessToken) {
     throw new Error('Access token is required to initialize Calling SDK');
   }
 
-  if (isMobiusWsMode()) {
-    await setMobiusWebSocket(page, true);
-  }
+  // Always pin the override: leaving it unset lets the backend flag choose the
+  // transport, and HTTP route interceptors silently never fire over WebSocket.
+  await setMobiusWebSocket(page, mobiusWss);
 
   // Fill in the access token
   await page
@@ -58,6 +62,31 @@ export const initializeCallingSDK = async (page: Page, accessToken: string): Pro
   await expect(page.locator(CALLING_SELECTORS.AUTH_STATUS)).toHaveText('Saved access token!', {
     timeout: SDK_INIT_TIMEOUT,
   });
+
+  // Confirm the override actually took: when the sample app defers to the backend flag it
+  // can pick WebSocket while a test intercepts HTTP (or vice versa), and the only symptom
+  // is every route counter staying at zero until some unrelated poll times out.
+  const expectedTransport = mobiusWss ? 'WebSocket' : 'HTTP';
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const {apiRequest} = (window as any).callingClient ?? {};
+
+          // null (not false) while the client is still coming up, so that waiting for
+          // HTTP does not match a page that has no CallingClient at all.
+          return apiRequest?.isSocketEnabled?.() ?? null;
+        }),
+      {
+        message:
+          `Expected the CallingClient to use the ${expectedTransport} Mobius transport. ` +
+          `${expectedTransport} route interceptors do not fire on the other transport.`,
+        timeout: SDK_INIT_TIMEOUT,
+        intervals: [1000],
+      }
+    )
+    .toBe(mobiusWss);
 };
 
 /**
@@ -128,7 +157,7 @@ export const setServiceIndicator = async (page: Page, service: ServiceIndicator)
  * Must be called before SDK initialization.
  */
 export const setMobiusWebSocket = async (page: Page, enabled: boolean): Promise<void> => {
-  const value = enabled ? 'true' : 'false';
+  const value = String(enabled);
 
   await page.locator(CALLING_SELECTORS.MOBIUS_WSS).selectOption(value, {timeout: AWAIT_TIMEOUT});
 
@@ -146,25 +175,6 @@ export const setMobiusWebSocket = async (page: Page, enabled: boolean): Promise<
       intervals: [500],
     })
     .toBe(value);
-};
-
-/**
- * Verify that the initialized CallingClient is using Mobius WebSocket transport.
- */
-export const verifyMobiusWebSocketEnabled = async (page: Page): Promise<void> => {
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => (window as any).callingClient?.apiRequest?.isSocketEnabled?.() === true
-        ),
-      {
-        message: 'Expected Mobius WebSocket transport to be enabled',
-        timeout: SDK_INIT_TIMEOUT,
-        intervals: [1000],
-      }
-    )
-    .toBe(true);
 };
 
 /**

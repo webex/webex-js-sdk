@@ -218,6 +218,26 @@ describe('plugin-meetings', () => {
       assert.calledOnce(MeetingsUtil.checkH264Support);
     });
 
+    describe('constructor', () => {
+      it('does not try to access webex.config', () => {
+        // WebexCore assigns webex.config only after its plugin children are constructed.
+        Object.defineProperty(webex, 'config', {
+          configurable: true,
+          get: () => {
+            throw new Error('webex.config accessed during Meetings construction');
+          },
+        });
+
+        try {
+          const meetings = new Meetings({}, {parent: webex});
+
+          assert.instanceOf(meetings, Meetings);
+        } finally {
+          delete webex.config;
+        }
+      });
+    });
+
     describe('#getBasicMeetingInformation', () => {
       beforeEach(() => {
         sinon.stub(MeetingUtil, 'cleanUp');
@@ -449,6 +469,17 @@ describe('plugin-meetings', () => {
           webex.meetings._toggleStopIceGatheringAfterFirstRelayCandidate(true);
           assert.equal(webex.meetings.config.stopIceGatheringAfterFirstRelayCandidate, true);
         });
+      });
+    });
+
+    describe('E2EE WASM URL', () => {
+      it('resolves the E2EE WASM URL on ready from config set after construction', () => {
+        const meetings = new Meetings({}, {parent: webex});
+
+        meetings.config.assetsBaseUrl = 'https://cdn.example.com/plugin-meetings/';
+        webex.emit('ready');
+
+        assert.equal(meetings.e2eeManager.wasmUrl, 'https://cdn.example.com/plugin-meetings/e2ee-0.0.1.wasm');
       });
     });
 
@@ -1238,14 +1269,6 @@ describe('plugin-meetings', () => {
       });
 
       describe('virtual background effect', () => {
-        beforeEach(() => {
-          webex.credentials = {
-            supertoken: {
-              access_token: 'fake_token',
-            },
-          };
-        });
-
         it('creates background effect', async () => {
           const result = await webex.meetings.createVirtualBackgroundEffect();
 
@@ -1256,7 +1279,6 @@ describe('plugin-meetings', () => {
             mode: 'BLUR',
             blurStrength: 'STRONG',
             quality: 'LOW',
-            authToken: 'fake_token',
             mirror: false,
           });
           assert.exists(result.enable);
@@ -1281,7 +1303,7 @@ describe('plugin-meetings', () => {
           assert.exists(result);
           assert.instanceOf(result, VirtualBackgroundEffect);
           assert.containsAllKeys(result, ['loadModel', 'isEnabled', 'options']);
-          assert.deepEqual(result.options, {...effectOptions, authToken: 'fake_token'});
+          assert.deepEqual(result.options, effectOptions);
           assert.exists(result.enable);
           assert.exists(result.disable);
           assert.exists(result.dispose);
@@ -1289,14 +1311,6 @@ describe('plugin-meetings', () => {
       });
 
       describe('noise reduction effect', () => {
-        beforeEach(() => {
-          webex.credentials = {
-            supertoken: {
-              access_token: 'fake_token',
-            },
-          };
-        });
-
         it('creates noise reduction effect with BNR model', async () => {
           const result = await webex.meetings.createNoiseReductionEffect({
             audioContext: {addEventListener: sinon.stub()},
@@ -1305,10 +1319,8 @@ describe('plugin-meetings', () => {
           assert.exists(result);
           assert.instanceOf(result, NoiseReductionEffect);
           assert.containsAllKeys(result, ['audioContext', 'isEnabled', 'isReady', 'options']);
-          assert.equal(result.options.authToken, 'fake_token');
           assert.deepEqual(result.options, {
             audioContext: {addEventListener: result.options.audioContext.addEventListener},
-            authToken: 'fake_token',
             mode: 'WORKLET',
             avoidSimd: false,
             model: 'bnr',
@@ -1327,10 +1339,8 @@ describe('plugin-meetings', () => {
           assert.exists(result);
           assert.instanceOf(result, NoiseReductionEffect);
           assert.containsAllKeys(result, ['audioContext', 'isEnabled', 'isReady', 'options']);
-          assert.equal(result.options.authToken, 'fake_token');
           assert.deepEqual(result.options, {
             audioContext: {addEventListener: result.options.audioContext.addEventListener},
-            authToken: 'fake_token',
             mode: 'WORKLET',
             avoidSimd: false,
             model: 'ofmv',
@@ -1353,7 +1363,6 @@ describe('plugin-meetings', () => {
           assert.equal(result.options.mode, 'LEGACY');
           assert.equal(result.options.env, 'int');
           assert.equal(result.options.avoidSimd, true);
-          assert.equal(result.options.authToken, 'fake_token');
           assert.equal(result.options.model, 'bnr');
         });
       });
@@ -3416,7 +3425,11 @@ describe('plugin-meetings', () => {
                     'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
                   );
                 } else {
-                  assert.notCalled(LoggerProxy.logger.info);
+                  assert.notCalled(
+                    LoggerProxy.logger.info.withArgs(
+                      'Meetings:index#createMeeting --> Info Unable to fetch meeting info for test destination.'
+                    )
+                  );
                 }
               });
             }

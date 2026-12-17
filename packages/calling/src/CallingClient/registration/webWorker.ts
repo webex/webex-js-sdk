@@ -3,7 +3,6 @@ import {KeepaliveStatusMessage, WorkerMessageType} from '../../common/types';
 
 let keepaliveTimer: NodeJS.Timeout | undefined;
 let keepAliveRetryCount = 0;
-let keepaliveInFlight = false;
 
 const clearKeepaliveTimer = () => {
   if (keepaliveTimer) {
@@ -19,11 +18,9 @@ const messageHandler = (event: MessageEvent) => {
     const {interval, retryCountThreshold} = event.data;
     clearKeepaliveTimer();
     keepAliveRetryCount = 0;
-    keepaliveInFlight = false;
 
     keepaliveTimer = setInterval(() => {
-      if (keepAliveRetryCount < retryCountThreshold && !keepaliveInFlight) {
-        keepaliveInFlight = true;
+      if (keepAliveRetryCount < retryCountThreshold) {
         postMessage({
           type: WorkerMessageType.SEND_KEEPALIVE,
         });
@@ -32,8 +29,6 @@ const messageHandler = (event: MessageEvent) => {
   }
 
   if (type === WorkerMessageType.KEEPALIVE_RESULT) {
-    keepaliveInFlight = false;
-
     if (event.data.err === undefined) {
       if (keepAliveRetryCount > 0) {
         postMessage({
@@ -55,7 +50,6 @@ const messageHandler = (event: MessageEvent) => {
   if (type === WorkerMessageType.CLEAR_KEEPALIVE) {
     clearKeepaliveTimer();
     keepAliveRetryCount = 0;
-    keepaliveInFlight = false;
   }
 };
 

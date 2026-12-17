@@ -5,6 +5,11 @@
 import EventEmitter from 'events';
 
 import LoggerProxy from '../common/logs/logger-proxy';
+import {
+  LLM_CONNECT_TIMEOUT_MS,
+  PREJOIN_FEATURES_KEY,
+  REGULAR_MERCURY_EVENTS_FEATURE,
+} from './constants';
 import type {
   E2eeKey,
   E2eeRosterMember,
@@ -23,18 +28,14 @@ import type {
   WebE2EEInstance,
 } from './wasm';
 
-const DEFAULT_JOIN_TIMEOUT = 180_000;
-const DEFAULT_COALESCE_WINDOW = 500;
-const DEFAULT_DEVICE_TYPE = 'WEB';
-
 // WASM log levels, indexed by the numeric level the engine emits (see LogLevel in libe2ee).
 const WASM_LOG_LEVELS = ['', 'FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG'];
 
 /** Payloads for each event emitted by {@link MLS}. */
 export interface MLSEventMap {
   joinSuccess: {epoch: number; securityCode: string; sframe: SframeParams; key: E2eeKey};
-  joinFailure: {reason: string};
-  mediaEncryptionRequestFailure: {errorCode: number; message: string};
+  joinFailure: {reason: string; message?: string};
+  mediaEncryptionServiceFailure: {errorCode: number; message: string};
   newKey: E2eeKey;
   useKey: {epoch: number};
   purgeKeys: {epoch: number};
@@ -54,7 +55,7 @@ export type MLSEvent = keyof MLSEventMap;
  * emitted as typed events. This keeps it unit-testable in isolation.
  */
 export default class MLS {
-  private readonly loadModule: () => Promise<ModuleInstance>;
+  private readonly module: ModuleInstance;
 
   private readonly httpClient: IMlsHttpClient;
 
@@ -64,22 +65,25 @@ export default class MLS {
 
   private e2ee: WebE2EEInstance | null = null;
 
+  private readonly waitTimeouts = new Set<ReturnType<typeof setTimeout>>();
+
   private lastSecurityCode = '';
+
+  private requiresLlmBeforeJoin = false;
+
+  private llmConnectedBeforeJoin = false;
+
+  /** Pending only while a join is deferred, waiting for the LLM to connect. */
+  private deferredJoinTimeout?: ReturnType<typeof setTimeout>;
 
   /**
    * @param {Object} deps
+   * @param {ModuleInstance} deps.module - The loaded WASM module used to instantiate the engine.
    * @param {IMlsHttpClient} deps.httpClient - Transport for the engine's protocol requests.
-   * @param {Function} deps.loadModule - Loads the WASM module instance; supplied by the integration layer.
    */
-  constructor({
-    httpClient,
-    loadModule,
-  }: {
-    httpClient: IMlsHttpClient;
-    loadModule: () => Promise<ModuleInstance>;
-  }) {
+  constructor({httpClient, module}: {httpClient: IMlsHttpClient; module: ModuleInstance}) {
     this.httpClient = httpClient;
-    this.loadModule = loadModule;
+    this.module = module;
   }
 
   /**
@@ -113,39 +117,36 @@ export default class MLS {
   }
 
   /**
-   * Loads the WASM module, instantiates the engine, wires its callbacks, and applies credentials,
-   * trust anchors and timeouts. Must be called before {@link join}.
+   * Instantiates the engine, wires its callbacks, and applies credentials, trust anchors and
+   * timeouts. Must be called before {@link join}.
    * @param {MLSConfig} config
-   * @returns {Promise<void>}
+   * @returns {void}
    */
-  async initialize(config: MLSConfig): Promise<void> {
-    LoggerProxy.logger.info('e2ee: MLS --> initialize: loading WASM and instantiating engine');
-    const module = await this.loadModule();
-
-    // When loadModule uses WasmLoader.get(), repeated calls share the in-flight promise or return
-    // the cached module, so this check can stay after loading.
+  initialize(config: MLSConfig): void {
+    LoggerProxy.logger.info('e2ee: MLS --> initialize: instantiating engine');
     if (this.e2ee) {
       LoggerProxy.logger.info('e2ee: MLS --> initialize: already initialized');
 
       return;
     }
 
-    this.e2ee = new module.WebE2EE();
+    this.e2ee = new this.module.WebE2EE();
     this.setupCallbacks();
+    this.requiresLlmBeforeJoin = !MLS.hasRegularMercuryEvents(config.serviceUrl);
 
     this.e2ee.initialize(
       config.participantId,
       config.deviceUrl,
-      config.deviceType || DEFAULT_DEVICE_TYPE,
+      config.deviceType,
       config.correlationId,
       config.displayName,
       config.serviceUrl
     );
 
     if (config.credentials) {
-      const {privateKey, certChain} = config.credentials;
-
-      this.e2ee.addX509Credential(privateKey, certChain);
+      for (const {privateKey, certChain} of config.credentials) {
+        this.e2ee.addX509Credential(privateKey, certChain);
+      }
     }
 
     if (config.trustAnchors) {
@@ -157,8 +158,12 @@ export default class MLS {
       );
     }
 
-    this.e2ee.setJoinTimeout(config.joinTimeout ?? DEFAULT_JOIN_TIMEOUT);
-    this.e2ee.setCoalesceWindow(config.coalesceWindow ?? DEFAULT_COALESCE_WINDOW);
+    if (config.joinTimeout !== undefined) {
+      this.e2ee.setJoinTimeout(config.joinTimeout);
+    }
+    if (config.coalesceWindow !== undefined) {
+      this.e2ee.setCoalesceWindow(config.coalesceWindow);
+    }
 
     LoggerProxy.logger.info('e2ee: MLS --> initialize: engine initialized');
   }
@@ -253,9 +258,12 @@ export default class MLS {
     });
 
     e2ee.setOnWait((milliseconds, handlerId) => {
-      setTimeout(() => {
+      const timeout = setTimeout(() => {
+        this.waitTimeouts.delete(timeout);
         this.e2ee?.completeWait(handlerId);
       }, milliseconds);
+
+      this.waitTimeouts.add(timeout);
     });
 
     e2ee.setOnGotKey((epoch: EpochInfo) => {
@@ -264,7 +272,7 @@ export default class MLS {
         baseKey: new Uint8Array(epoch.base_key),
         index: epoch.index,
         indexBits: epoch.index_bits,
-        canEncrypt: false,
+        canEncrypt: false, // the key can only be used for encryption after onUseKey is called
       });
     });
 
@@ -379,7 +387,7 @@ export default class MLS {
    * `e2ee_negotiation_failure` out of this call when it can't recover from the service's error code
    * or fails to process a successful response; this surfaces in JS as an opaque value with no
    * message. That is unrecoverable for the in-flight operation, so it is reported as
-   * `mediaEncryptionRequestFailure` instead of escaping as an unhandled rejection.
+   * `mediaEncryptionServiceFailure` instead of escaping as an unhandled rejection.
    * @param {number} handlerId
    * @param {boolean} success
    * @param {Uint8Array} body
@@ -400,7 +408,7 @@ export default class MLS {
       LoggerProxy.logger.error(
         `e2ee: MLS --> engine threw while completing HTTP request (success=${success}, errorCode=${errorCode}): ${error}`
       );
-      this.emitEvent('mediaEncryptionRequestFailure', {
+      this.emitEvent('mediaEncryptionServiceFailure', {
         errorCode,
         message: success ? 'Engine failed to process HTTP response' : message,
       });
@@ -430,22 +438,80 @@ export default class MLS {
   }
 
   /**
-   * Starts the MLS join.
+   * Starts the MLS join. When the media-encryption group doesn't advertise the
+   * `regularMercuryEvents` prejoin feature, libe2ee only accepts a join once the LLM channel is
+   * connected, so the join is deferred until {@link llmConnected} is called. If that doesn't
+   * happen within {@link LLM_CONNECT_TIMEOUT_MS}, `joinFailure` is emitted.
    * @returns {void}
    */
   join(): void {
+    const e2ee = this.assertInitialized();
+
+    if (this.requiresLlmBeforeJoin && !this.llmConnectedBeforeJoin) {
+      LoggerProxy.logger.info(
+        `e2ee: MLS --> join: deferring MLS join until LLM connects (group lacks ${REGULAR_MERCURY_EVENTS_FEATURE})`
+      );
+      this.startDeferredJoinTimeout();
+
+      return;
+    }
+
     LoggerProxy.logger.info('e2ee: MLS --> join: starting MLS join');
-    this.assertInitialized().join();
+    this.clearDeferredJoinTimeout();
+    e2ee.join();
   }
 
   /**
-   * Leaves the MLS group.
+   * Leaves the MLS group. A deferred join never reached the engine, so it is only cancelled.
    * @returns {void}
    */
   leave(): void {
     LoggerProxy.logger.info('e2ee: MLS --> leave: leaving MLS group');
+    const e2ee = this.assertInitialized();
+    const joinWasDeferred = this.deferredJoinTimeout !== undefined;
+
     this.transactions.clear();
-    this.assertInitialized().leave();
+    this.resetJoinState();
+
+    if (!joinWasDeferred) {
+      e2ee.leave();
+    }
+  }
+
+  /**
+   * Detaches engine callbacks and releases the WASM engine and wrapper resources.
+   * @returns {void}
+   */
+  cleanUp(): void {
+    this.waitTimeouts.forEach((timeout) => clearTimeout(timeout));
+    this.waitTimeouts.clear();
+    this.transactions.clear();
+    this.lastSecurityCode = '';
+    this.resetJoinState();
+
+    const {e2ee} = this;
+
+    this.e2ee = null;
+
+    if (e2ee) {
+      e2ee.setOnNewTransaction(null);
+      e2ee.setOnCompleteTransaction(null);
+      e2ee.setOnHttpRequest(null);
+      e2ee.setOnWait(null);
+      e2ee.setOnGotKey(null);
+      e2ee.setOnUseKey(null);
+      e2ee.setOnLeader(null);
+      e2ee.setOnPurgeBefore(null);
+      e2ee.setOnEvicted(null);
+      e2ee.setOnAddRoster(null);
+      e2ee.setOnRemoveRoster(null);
+      e2ee.setOnE2eeVersion(null);
+      e2ee.setOnMissingCommit(null);
+      e2ee.setOnLog(null);
+      e2ee.delete();
+    }
+
+    this.emitter.removeAllListeners();
   }
 
   /**
@@ -468,16 +534,39 @@ export default class MLS {
    */
   setLlmConnectedBeforeJoin(connected: boolean): void {
     LoggerProxy.logger.info(`e2ee: MLS --> setLlmConnectedBeforeJoin: ${connected}`);
-    this.assertInitialized().setLlmConnectedBeforeJoin(connected);
+    const e2ee = this.assertInitialized();
+
+    this.llmConnectedBeforeJoin = connected;
+    e2ee.setLlmConnectedBeforeJoin(connected);
   }
 
   /**
-   * Notifies the engine that the signaling channel is now connected.
+   * Notifies the engine that the signaling channel is now connected. If the join was deferred, this
+   * starts it; the join is started from a signaling event handler, so its failure is emitted as
+   * `joinFailure` rather than thrown.
    * @returns {void}
    */
   llmConnected(): void {
     LoggerProxy.logger.info('e2ee: MLS --> llmConnected');
-    this.assertInitialized().llmConnected();
+    const e2ee = this.assertInitialized();
+
+    if (this.deferredJoinTimeout === undefined) {
+      e2ee.llmConnected();
+
+      return;
+    }
+
+    try {
+      this.setLlmConnectedBeforeJoin(true);
+      this.join();
+    } catch (error) {
+      LoggerProxy.logger.error(`e2ee: MLS --> llmConnected: deferred MLS join failed: ${error}`);
+      this.clearDeferredJoinTimeout();
+      this.emitEvent('joinFailure', {
+        reason: 'startFailed',
+        message: error?.message ?? String(error),
+      });
+    }
   }
 
   /**
@@ -513,12 +602,60 @@ export default class MLS {
   }
 
   /**
+   * @returns {void}
+   */
+  private resetJoinState(): void {
+    this.clearDeferredJoinTimeout();
+    this.llmConnectedBeforeJoin = false;
+  }
+
+  /** @returns {void} */
+  private clearDeferredJoinTimeout(): void {
+    clearTimeout(this.deferredJoinTimeout);
+    this.deferredJoinTimeout = undefined;
+  }
+
+  /** @returns {void} */
+  private startDeferredJoinTimeout(): void {
+    this.clearDeferredJoinTimeout();
+    this.deferredJoinTimeout = setTimeout(() => {
+      this.deferredJoinTimeout = undefined;
+      LoggerProxy.logger.error(
+        `e2ee: MLS --> deferred MLS join timed out waiting for LLM after ${LLM_CONNECT_TIMEOUT_MS}ms`
+      );
+      this.emitEvent('joinFailure', {
+        reason: 'llmConnectTimeout',
+        message: `LLM did not connect within ${LLM_CONNECT_TIMEOUT_MS}ms`,
+      });
+    }, LLM_CONNECT_TIMEOUT_MS);
+  }
+
+  /**
+   * @param {string} serviceUrl - Media-encryption group URL, e.g. `<url>#v4&prejoinFeatures=a:b`.
+   * @returns {boolean} whether the group advertises the regularMercuryEvents prejoin feature.
+   */
+  private static hasRegularMercuryEvents(serviceUrl: string): boolean {
+    let hash: string;
+
+    try {
+      ({hash} = new URL(serviceUrl));
+    } catch (error) {
+      return false;
+    }
+
+    // The version (`v4`) parses as a valueless parameter; values are `:`-separated lists.
+    const features = new URLSearchParams(hash.slice(1)).get(PREJOIN_FEATURES_KEY);
+
+    return !!features?.split(':').includes(REGULAR_MERCURY_EVENTS_FEATURE);
+  }
+
+  /**
    * @param {RosterMember} member - raw WASM roster member.
    * @returns {E2eeRosterMember}
    */
   private static toRosterMember(member: RosterMember): E2eeRosterMember {
     return {
-      url: member.url,
+      deviceUrl: member.url,
       displayName: member.display_name,
       deviceType: member.device_type,
       validationResult: member.validation_result,
