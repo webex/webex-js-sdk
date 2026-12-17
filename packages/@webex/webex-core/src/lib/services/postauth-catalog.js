@@ -302,6 +302,27 @@ export function isRedirectedPostauthCatalogRefreshFailure(options, error) {
 }
 
 /**
+ * Check whether a redirected request can replay with an independently rotated OAuth token.
+ * @param {object} options
+ * @returns {boolean}
+ */
+export function canReplayRedirectedCatalogAfterRotation(options) {
+  const attempt = catalogRequests.get(options);
+
+  if (!attempt?.redirected || attempt.canceled || !belongsToCurrentSession(attempt)) return false;
+
+  const {state, credentialRevision, credentials, token} = attempt;
+  const currentToken = credentials?.supertoken;
+
+  return (
+    credentialRevision < state.credentialRevision &&
+    state.refreshRevision === state.credentialRevision &&
+    token !== currentToken &&
+    Boolean(currentToken?.canAuthorize)
+  );
+}
+
+/**
  * Preserve a catalog 401 if its OAuth refresh is denied. Refresh may share
  * its rejection with other requests, so track the status on this request.
  * @param {object} options

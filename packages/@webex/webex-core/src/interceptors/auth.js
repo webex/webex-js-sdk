@@ -5,6 +5,7 @@
 import {Interceptor} from '@webex/http-core';
 import {
   bindPostauthCatalogCredentials,
+  canReplayRedirectedCatalogAfterRotation,
   followPostauthCatalogRefresh,
   isRedirectedPostauthCatalogRefreshFailure,
   recordPostauthCatalogFailure,
@@ -148,6 +149,10 @@ export default class AuthInterceptor extends Interceptor {
 
         if (reason.options.headers) {
           Reflect.deleteProperty(reason.options.headers, 'authorization');
+        }
+
+        if (reason.options === options && canReplayRedirectedCatalogAfterRotation(options)) {
+          return this.replay(options, reason.statusCode);
         }
 
         if (this.webex.credentials.canRefresh) {

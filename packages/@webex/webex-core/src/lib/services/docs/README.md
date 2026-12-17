@@ -180,9 +180,11 @@ If registration cannot extract an organization ID, `getPostauthCatalogAuthError(
 
 Explicit credential invalidation releases an in-flight postauth collection so the next registration can discover its gateway within the existing lookup deadline. The canceled request cannot publish routing, refresh the replacement credential, or release the next collection's status.
 
-A `cisco-location` redirect in the OAuth postauth flow carries the same catalog attempt through each hop and replay. The SDK rechecks credential ownership after the storage wait and before contacting the OAuth broker. A redirected request tied to a replaced credential stops before it can start a refresh or publish routing for the active session. The original broker error still reaches the request caller, while the scoped registration lookup receives the catalog auth outcome.
+A `cisco-location` redirect in the OAuth postauth flow carries the same catalog attempt through each hop and replay. The SDK rechecks credential ownership after the storage wait and before contacting the OAuth broker. A redirected request from a replaced session stops before it can start a refresh or publish routing for the active session. The original broker error still reaches the request caller, while the scoped registration lookup receives the catalog auth outcome.
 
 A successful redirected response can populate the catalog after an OAuth rotation within the same session. A registration can join that session's pending collection before the first redirect arrives. Authorization headers and auth failures still belong to their specific credential. If a new sign-in occurs before an in-flight request first attaches its header, a queued registration can receive the gateway or auth outcome once the collection binds to that registration's session.
+
+A redirected 401 for an older token in the current session can replay the failing catalog hop with the already-rotated OAuth token. The replay uses the existing authentication replay limit and binds to the new token when it attaches the header.
 
 | ID | WHAT | WHY | Source evidence | Test or example evidence | Assumptions or gaps | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |

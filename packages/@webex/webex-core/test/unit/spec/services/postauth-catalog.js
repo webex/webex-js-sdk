@@ -758,6 +758,82 @@ describe.each([
     });
 
     it.each([
+      ['replays with the rotated token', 1, false, undefined],
+      ['honors the replay limit', 0, false, 'Failed after 0 replay attempts'],
+      [
+        'stops when a replacement session rotates',
+        1,
+        true,
+        'credentials: catalog request no longer belongs to the current session',
+      ],
+    ])('%s after a late redirected 401', async (_scenario, maxReplays, replace, errorMessage) => {
+      const credentials = webex.credentials;
+      const original = makeToken('session', 'refresh-token');
+      const rotating = replace
+        ? makeToken('replacement-session', 'replacement-refresh-token')
+        : original;
+      let respond;
+
+      credentials.supertoken = original;
+      webex.config.maxAuthenticationReplays = maxReplays;
+      sinon.stub(credentials, 'scheduleRefresh');
+      transport.onFirstCall().resolves(redirectResponse);
+      transport.onSecondCall().returns(
+        new Promise((resolve) => {
+          respond = resolve;
+        })
+      );
+      transport.onCall(3).resolves({statusCode: 200, body: gatewayCatalog});
+      const broker = transport.withArgs(brokerRefresh).resolves({
+        statusCode: 200,
+        body: {access_token: 'rotated-access-token'},
+      });
+
+      const update = services.updateServices().catch((error) => error);
+      const registration = services.waitForPostauthService(gateway).catch((error) => error);
+
+      await clock.tickAsync(0);
+      if (replace) credentials.supertoken = rotating;
+      await credentials.refresh();
+      const rotated = credentials.supertoken;
+
+      assert.strictEqual(rotated.access_token, 'rotated-access-token');
+
+      respond({statusCode: 401});
+      const result = await update;
+      await clock.tickAsync(1);
+      const catalogRequests = sent.filter(
+        (_, index) => !brokerRefresh.test(transport.getCall(index).args[0])
+      );
+      const expectedRequests = [
+        {uri: catalogUrl, authorization: original.toString()},
+        {uri: redirectedUrl, authorization: original.toString()},
+      ];
+
+      if (errorMessage) {
+        assert.strictEqual(result.message, errorMessage);
+
+        if (!maxReplays) assert.strictEqual(result.statusCode, 401);
+
+        assert.strictEqual((await registration).message, unknownGateway);
+        assert.isUndefined(services.get(gateway));
+      } else {
+        assert.strictEqual(await registration, gatewayUrl);
+        assert.strictEqual(await services.waitForService({name: gateway}), gatewayUrl);
+        expectedRequests.push({uri: redirectedUrl, authorization: rotated.toString()});
+      }
+
+      assert.strictEqual(credentials.supertoken, rotated);
+      assert.calledOnceWithMatch(broker, {
+        method: 'POST',
+        form: {refresh_token: rotating.refresh_token},
+      });
+      assert.deepEqual(catalogRequests, expectedRequests);
+      assert.callCount(transport, expectedRequests.length + 1);
+      assert.isUndefined(await services.getPostauthCatalogAuthError());
+    });
+
+    it.each([
       ['the original session refreshes independently', false, false],
       ['the original session refreshes between redirect hops', false, true],
       ['a replacement session refreshes independently', true, false],
