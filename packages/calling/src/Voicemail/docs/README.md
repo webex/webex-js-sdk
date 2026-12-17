@@ -554,10 +554,11 @@ console.log('Transcript:', transcript?.data.voicemailTranscript);
 
 ### Cross-boundary use-case flow
 
-- XSI Actions on WXC (`UC-002`, `UC-003`, `UC-004`, `UC-005`): the endpoint comes from the Hydra
-  organization lookup at `init()`; each call is one `webex.request()` and the SDK auth interceptor
-  attaches the current user token. Responses are JSON for the list and XML (read from `rawRequest`) for content,
-  summary, and transcript.
+- CXAPI on WXC (`UC-002`, `UC-003`, `UC-004`, `UC-005`): `init()` resolves the `cxapi` catalog
+  entry and builds `{cxapi}/telephony/voiceMessages`. Metadata calls use `webex.request()`, and the
+  SDK auth interceptor attaches the current user token. List, summary, mark, and delete use JSON.
+  Content and transcript download `contentURI` with no auth header and no cookies, then decrypt
+  with KMS.
 - XSI Actions on BWRKS (`UC-002`, `UC-003`, `UC-004`): `init()` fetches the BroadWorks token from
   `broadworksIdpProxy` and the XSI URL from the WDM devices list (both through `webex.request()`);
   each voicemail call is one browser `fetch` with that token, and a non-OK status is turned into a
