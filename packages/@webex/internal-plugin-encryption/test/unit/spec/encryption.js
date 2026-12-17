@@ -89,7 +89,14 @@ describe('internal-plugin-encryption', () => {
     let joseDecryptStub;
 
     const testKey = 'https://kms.example.com/keys/test-key-id';
-    const testJWE = 'eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..test.encrypted.data';
+    const testJWEHeader = {
+      alg: 'dir',
+      enc: 'A256GCM',
+      protection: 'EncryptedSensitive',
+      ckey: 'Webex.Encryption.test',
+    };
+    const encodedTestJWEHeader = Buffer.from(JSON.stringify(testJWEHeader)).toString('base64url');
+    const testJWE = `${encodedTestJWEHeader}..test.encrypted.data`;
     const testOptions = {onBehalfOf: 'test-user-uuid'};
     const mockJwk = {kty: 'oct', k: 'test-key-material'};
     const mockKey = {jwk: mockJwk};
@@ -132,8 +139,24 @@ describe('internal-plugin-encryption', () => {
       assert.calledOnceWithExactly(joseDecryptStub, mockJwk);
       assert.deepEqual(result, {
         plaintext: 'decrypted text',
-        protectedHeaders: mockDecryptedResult.header,
+        protectedHeaders: testJWEHeader,
       });
+    });
+
+    it('rejects JSON serialization before decrypting or returning merged header values', async () => {
+      const jsonJWE = {
+        protected: Buffer.from(JSON.stringify({metadata: {a: 1}})).toString('base64url'),
+        unprotected: {metadata: {b: 2}},
+        ciphertext: 'encrypted data',
+      };
+
+      await assert.isRejected(
+        webex.internal.encryption.decryptTextWithHeaders(testKey, jsonJWE),
+        /compact JWE/
+      );
+
+      assert.notCalled(getKeyStub);
+      assert.notCalled(joseDecryptStub);
     });
   });
 

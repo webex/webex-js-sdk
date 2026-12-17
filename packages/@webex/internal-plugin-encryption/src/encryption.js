@@ -69,22 +69,30 @@ const Encryption = WebexPlugin.extend({
    * Decrypt text and return the values from its protected JWE header.
    *
    * @param {string} key - The uri of a key stored in KMS
-   * @param {string} ciphertext - Encrypted text
+   * @param {string} ciphertext - Compact JWE containing encrypted text
    * @param {Object} [options]
    * @param {string} options.onBehalfOf - Fetch the KMS key on behalf of another user (using the user's UUID), active user requires the 'spark.kms_orgagent' role
    * @returns {{plaintext: string, protectedHeaders: Object}} Decrypted plaintext and protected JWE header values
    */
   decryptTextWithHeaders(key, ciphertext, options) {
+    let parsedJwe;
+
+    try {
+      parsedJwe = jose.parse(ciphertext);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    if (parsedJwe.type !== 'JWE' || parsedJwe.format !== 'compact') {
+      return Promise.reject(new TypeError('ciphertext must be a compact JWE'));
+    }
+
     return this.getKey(key, options).then((k) =>
       jose.JWE.createDecrypt(k.jwk)
         .decrypt(ciphertext)
         .then((result) => ({
           plaintext: result.plaintext.toString(),
-          protectedHeaders: result.protected.reduce((headers, name) => {
-            headers[name] = result.header[name];
-
-            return headers;
-          }, {}),
+          protectedHeaders: parsedJwe.header,
         }))
     );
   },
