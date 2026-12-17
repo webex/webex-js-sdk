@@ -8,10 +8,9 @@ import {CALLER_ID_FILE, VALID_PHONE_REGEX} from '../../constants';
 import {
   CALLER_ID_CONTROL_CHARACTERS,
   CALLER_ID_QUOTED_NAME,
-  CALLER_ID_URI_SCHEME,
+  CALLER_ID_URI_PREFIX,
   MAX_CALLER_NAME_LENGTH,
   PHONE_DIGIT,
-  TEL_SCHEME,
 } from './constants';
 
 import SDKConnector from '../../../SDKConnector';
@@ -150,34 +149,18 @@ export class CallerId implements ICallerId {
     const addrSpec = (
       angleStart === -1 ? paid : paid.slice(angleStart + 1, angleEnd === -1 ? undefined : angleEnd)
     ).trim();
-    const scheme = CALLER_ID_URI_SCHEME.exec(addrSpec)?.[0].toLowerCase();
-    let nameCandidate = '';
-
-    if (angleStart !== -1) {
-      nameCandidate = paid.slice(0, angleStart);
-    } else if (!scheme) {
-      nameCandidate = paid;
-    }
-
+    const address = addrSpec.replace(CALLER_ID_URI_PREFIX, '');
+    const isBareUri = angleStart === -1 && address !== addrSpec;
+    const nameCandidate = angleStart === -1 ? paid : paid.slice(0, angleStart);
     const name = nameCandidate.replace(/"/g, '').replace(CALLER_ID_CONTROL_CHARACTERS, '').trim();
 
-    if (name) {
+    if (name && !isBareUri) {
       result.name = Array.from(name).slice(0, MAX_CALLER_NAME_LENGTH).join('');
     } else {
       log.warn('Name field not found!', {file: CALLER_ID_FILE, method: 'parseSipUri'});
     }
 
-    let numCandidate = '';
-
-    if (scheme === TEL_SCHEME) {
-      [numCandidate] = addrSpec.slice(scheme.length).split(';', 1);
-    } else if (scheme) {
-      const atIndex = addrSpec.indexOf('@', scheme.length);
-
-      if (atIndex !== -1) {
-        numCandidate = addrSpec.slice(scheme.length, atIndex);
-      }
-    }
+    const [numCandidate] = address.split(address.includes('@') ? '@' : ';', 1);
 
     if (
       numCandidate.match(VALID_PHONE_REGEX)?.[0] === numCandidate &&

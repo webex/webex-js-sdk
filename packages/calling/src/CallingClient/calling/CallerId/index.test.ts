@@ -272,7 +272,8 @@ describe('CallerId tests', () => {
     ['uppercase SIP', 'SIP:5550100@example.test', '5550100'],
     ['SIPS', 'sips:5550100@example.test', '5550100'],
     ['TEL', 'tel:+15550100', '+15550100'],
-  ])('publishes recognized caller identity for %s', (_label, identity, number) => {
+    ['another URI prefix', 'voice:+15550100@example.test', '+15550100'],
+  ])('publishes caller identity for %s with the From display name', (_label, identity, number) => {
     const emit = jest.fn();
     const resolver = createCallerId(webex, emit);
     const result = resolver.fetchCallerDetails({
@@ -290,9 +291,11 @@ describe('CallerId tests', () => {
       ['"Mira" <sips:+15550100@example.test>', 'Mira', '+15550100'],
       ['"Front <Desk>" <sips:+15550100@example.test>', 'Front <Desk>', '+15550100'],
       ['"Mira" <TEL:+15550100;ext=4>', 'Mira', '+15550100'],
+      ['"Mira" <5550100@example.test>', 'Mira', '5550100'],
       ['"Jean D\'Arc" <sip:5550100@example.test>;tag=sample', "Jean D'Arc", '5550100'],
       ['sip:5550100@example.test', undefined, '5550100'],
       ['Display only', 'Display only', undefined],
+      ['Desk: East', 'Desk: East', undefined],
       ['', undefined, undefined],
     ])('derives display information for %p', (identity, name, num) => {
       const emit = jest.fn();
@@ -312,6 +315,7 @@ describe('CallerId tests', () => {
       ['non-phone user', '"Primary" <sip:person@example.test>'],
       ['phone punctuation only', '"Primary" <sip:+-@example.test>'],
       ['empty user', '"Primary" <sip:@example.test>'],
+      ['control character in number', '"Primary" <sip:555\t0100@example.test>'],
     ])('fills only the missing number from From for %s', (_label, identity) => {
       const emit = jest.fn();
       const resolver = createCallerId(webex, emit);
