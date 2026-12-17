@@ -20,6 +20,7 @@ import {
 import {getErrorDetails} from './core/Utils';
 import type {PendingRtdRequest, RtdRequestOptions} from './core/types';
 import {
+  API_AI_ASSISTANT,
   AI_ASSISTANT_BASE_URL_TEMPLATE,
   AI_ASSISTANT_ENV_MAP,
   AI_ASSISTANT_API_URLS,
@@ -208,6 +209,8 @@ export class ApiAIAssistant {
   }
 
   private getBaseUrl(): string {
+    const discovered = this.webex.internal.services.get(API_AI_ASSISTANT);
+    if (discovered) return discovered.replace(/\/$/, '');
     const wccApiGatewayUrl = this.webex.internal.services.get(WCC_API_GATEWAY) || '';
 
     if (!wccApiGatewayUrl) {
@@ -308,7 +311,9 @@ export class ApiAIAssistant {
         )
       )
       .catch((error) => {
-        this.removeRtdRequest(options.rtdEventType, options.correlationId);
+        if (this.pendingRtdRequests.get(key) === request) {
+          this.removeRtdRequest(options.rtdEventType, options.correlationId);
+        }
         throw error;
       });
 
@@ -463,6 +468,16 @@ export class ApiAIAssistant {
         throw detailedError;
       }
 
+      const authAgentId = this.wellnessContextProvider?.()?.agentId;
+      if (!agentId || agentId !== authAgentId || !this.isValidTranscriptIdentifier(interactionId)) {
+        const {error: detailedError} = getErrorDetails(
+          new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
+          METHODS.GET_REAL_TIME_ASSISTANCE,
+          CC_FILE
+        );
+        throw detailedError;
+      }
+
       const orgId = this.webex.credentials.getOrgId();
 
       const response = await this.sendEvent(
@@ -553,6 +568,16 @@ export class ApiAIAssistant {
         throw detailedError;
       }
 
+      const authAgentId = this.wellnessContextProvider?.()?.agentId;
+      if (!agentId || agentId !== authAgentId || !this.isValidTranscriptIdentifier(interactionId)) {
+        const {error: detailedError} = getErrorDetails(
+          new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
+          METHODS.SEND_REAL_TIME_ASSISTANCE_USER_ACTION,
+          CC_FILE
+        );
+        throw detailedError;
+      }
+
       const orgId = this.webex.credentials.getOrgId();
       const response = await this.sendEvent(
         agentId,
@@ -631,6 +656,17 @@ export class ApiAIAssistant {
     if (!this.aiFeature?.realtimeTranscripts?.enable) {
       const {error: detailedError} = getErrorDetails(
         new Error('REAL_TIME_TRANSCRIPTION_NOT_ENABLED'),
+        METHODS.FETCH_HISTORIC_TRANSCRIPTS,
+        CC_FILE
+      );
+      throw detailedError;
+    }
+
+    // wellnessContextProvider returns agentConfig.agentId — the authenticated agent identity.
+    const authAgentId = this.wellnessContextProvider?.()?.agentId;
+    if (!agentId || agentId !== authAgentId) {
+      const {error: detailedError} = getErrorDetails(
+        new Error('INVALID_AGENT_ID_OR_INTERACTION_ID'),
         METHODS.FETCH_HISTORIC_TRANSCRIPTS,
         CC_FILE
       );

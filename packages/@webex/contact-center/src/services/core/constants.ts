@@ -1,3 +1,17 @@
+/** Plain lifecycle-error reasons shared by recovery consumers. */
+export const REGION_RECOVERY_ERROR_CODES = {
+  RECOVERY_INTERRUPTED: 'RECOVERY_INTERRUPTED',
+  STALE_TASK: 'STALE_TASK',
+} as const;
+
+/** Retryable subscribe conflicts; REGION_FAILOVER does not require a catalog refresh. */
+export const SUBSCRIPTION_MISMATCH_REASONS = [
+  'REGION_MISMATCH_REGION_FAILOVER',
+  'REGION_MISMATCH_ORG_OVERRIDE',
+  'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED',
+  'REGION_MISMATCH_NO_OVERRIDE',
+] as const;
+
 /**
  * Interval in milliseconds for sending keepalive pings to the worker.
  * @ignore
@@ -114,6 +128,13 @@ export const STATE_CONSULT = 'consult';
  */
 export const ALLOWED_ROUTING_NOTIFS_DOMAINS = ['cisco.com', 'ciscoccservice.com'];
 
+/** Internal recovery coordination events; public SDK events remain in src/constants.ts. */
+export const RECOVERY_EVENTS = {
+  STARTED: 'recoveryStarted',
+  SESSION_RESTORE_REQUIRED: 'sessionRestoreRequired',
+  STATE_CHANGED: 'recoveryStateChanged',
+} as const;
+
 // Method names for core services
 export const METHODS = {
   // WebexRequest methods
@@ -143,6 +164,7 @@ export const METHODS = {
   WEB_SOCKET_ON_CLOSE_HANDLER: 'webSocketOnCloseHandler',
 
   // ConnectionService methods
+  RECORD_RECOVERY_DIAGNOSTIC: 'recordRecoveryDiagnostic',
   SETUP_EVENT_LISTENERS: 'setupEventListeners',
   DISPATCH_CONNECTION_EVENT: 'dispatchConnectionEvent',
   CS_HANDLE_CONNECTION_LOST: 'handleConnectionLost',

@@ -1,5 +1,5 @@
 import * as Err from '../core/Err';
-import {createErrDetailsObject as err} from '../core/Utils';
+import {createErrDetailsObject as err, normalizeRecoveryFailure} from '../core/Utils';
 import * as Agent from './types';
 import AqmReqs from '../core/aqm-reqs';
 import {HTTP_METHODS} from '../../types';
@@ -16,8 +16,9 @@ export default function routingAgent(routing: AqmReqs) {
   return {
     /**
      * Reloads the agent session.
-     * @param p.useV2 - When true, uses the V2 endpoint and accepts both V1 and V2 relogin
-     *   success notifications; otherwise uses the V1 endpoint.
+     * @param p.useV2 - When true, uses the V2 endpoint; otherwise uses the V1 endpoint.
+     *   Either URL accepts both relogin success notifications. The notification that
+     *   arrives pins the session version.
      * @public
      */
     reload: routing.req((p: {useV2?: boolean}) => ({
@@ -27,16 +28,15 @@ export default function routingAgent(routing: AqmReqs) {
       err,
       notifSuccess: {
         bind: {
-          type: p.useV2
-            ? [CC_EVENTS.AGENT_RELOGIN_SUCCESS, AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS]
-            : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+          type: [
+            CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+          ],
           data: {
-            type: p.useV2
-              ? [
-                  CC_EVENTS.AGENT_RELOGIN_SUCCESS,
-                  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
-                ]
-              : CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+            type: [
+              CC_EVENTS.AGENT_RELOGIN_SUCCESS,
+              AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_RELOGIN_SUCCESS,
+            ],
           },
         },
         msg: {} as Agent.ReloginSuccess | Agent.ChannelReloginSuccess,
@@ -85,11 +85,15 @@ export default function routingAgent(routing: AqmReqs) {
       url: p.useV2 ? '/v2/agents/login' : '/v1/agents/login',
       host: WCC_API_GATEWAY,
       data: p.data,
-      err: /* istanbul ignore next */ (e: any) => {
+      err: (e: any) => {
+        const failure = normalizeRecoveryFailure(e);
+
         return new Err.Details('Service.aqm.agent.stationLogin', {
-          status: e.response?.status ?? 0,
+          status: failure.status ?? 0,
           type: e.response?.data?.errorType,
-          trackingId: e.response?.headers?.trackingid?.split('_')[1],
+          trackingId: failure.trackingId ?? '',
+          ...(failure.reason ? {reason: failure.reason} : {}),
+          ...(failure.reasonCode !== undefined ? {reasonCode: failure.reasonCode} : {}),
         });
       },
       notifSuccess: {

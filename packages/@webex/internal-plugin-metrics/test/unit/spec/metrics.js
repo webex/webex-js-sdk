@@ -148,6 +148,58 @@ describe('plugin-metrics', () => {
       });
     });
 
+    describe('logout cleanup', () => {
+      it('cancels queued sends and stops old session submissions', async () => {
+        const pending = [
+          metrics.submit('generic'),
+          metrics.submitClientMetrics('client'),
+          metrics.submitClientMetrics('prelogin', {}, preLoginId),
+        ];
+        await promiseTick(50);
+        assert.isAbove(clock.countTimers(), 0);
+
+        pending.push(metrics.submitClientMetrics('preparing'));
+        await metrics.finishSessionMetrics();
+
+        assert.deepEqual(await Promise.all(pending), new Array(pending.length).fill(undefined));
+        assert.isUndefined(await metrics.submitClientMetrics('during-logout'));
+        assert.equal(clock.countTimers(), 0);
+        assert.notCalled(webex.request);
+      });
+
+      it('bounds the wait for a final network summary', async () => {
+        sinon.stub(metrics, 'stopNetworkTelemetry').returns(new Promise(() => {}));
+        const cleanup = metrics.finishSessionMetrics();
+
+        assert.isFalse(metrics.clientMetricsBatcher.isClosed);
+        await clock.tickAsync(config.metrics.batcherMaxWait);
+        await cleanup;
+
+        assert.isTrue(metrics.clientMetricsBatcher.isClosed);
+        assert.equal(clock.countTimers(), 0);
+      });
+
+      it('restores prelogin after logout and authenticated queues for a new session', async () => {
+        const {batcher, clientMetricsBatcher, clientMetricsPreloginBatcher} = metrics;
+        await metrics.finishSessionMetrics();
+
+        webex.trigger('client:logout');
+        assert.notEqual(metrics.clientMetricsPreloginBatcher, clientMetricsPreloginBatcher);
+        assert.equal(metrics.clientMetricsBatcher, clientMetricsBatcher);
+
+        webex.credentials.supertoken = new Token({access_token: 'new-session'}, {parent: webex});
+        webex.trigger('change:credentials.supertoken');
+        assert.notEqual(metrics.batcher, batcher);
+        assert.notEqual(metrics.clientMetricsBatcher, clientMetricsBatcher);
+
+        const submitted = metrics.submitClientMetrics('new-session');
+        await promiseTick(50);
+        await clock.tickAsync(config.metrics.batcherWait);
+        assert.equal((await submitted).metricName, 'new-session');
+        assert.calledOnce(webex.request);
+      });
+    });
+
     describe('#getClientMetricsPayload()', () => {
       it('returns the expected payload', () => {
         webex.credentials.supertoken = new Token(

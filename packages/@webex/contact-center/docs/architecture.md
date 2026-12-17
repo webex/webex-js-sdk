@@ -134,8 +134,9 @@ The collaborators in the composition tree are built once, on the Webex READY eve
 | Host application | `webex.cc` | In-process method calls and plugin events | Agent, task, data, and diagnostics operations | Promises reject with the errors described in the owning module spec; `register()` uploads logs on failure |
 | `ContactCenter` | Services agent and dialer factories | AqmReqs: HTTP request, then a matched WebSocket notification | Station login, logout, state change, buddy agents, outdial, campaign preview | Settles on the success or failure notification or on the 20000 ms `TIMEOUT_REQ` default (`src/services/core/constants.ts`) |
 | `ContactCenter` data services | Contact Center API gateway | WebexRequest HTTP | Address book, entry points, queues, user preferences, AI assistant | HTTP errors propagate after metrics and logging |
-| ConnectionService | `ContactCenter` | `connectionLost` event | Socket loss and reconnect | On reconnect, `silentRelogin()` runs when `allowAutomatedRelogin` is true |
-| WebSocketManager (primary and RTD) | ContactCenter, TaskManager, AqmReqs | `message` events | Realtime routing and AQM request completion | Unknown message types are ignored |
+| ConnectionService | `ContactCenter` | `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`, and `recoveryStateChanged` | Ordinary reconnect and regional recovery coordination | 409s that do not change the gateway preserve Tasks/media; network errors, offline checks, timeouts and HTTP 429/5xx failures keep retrying after a mismatch. ContactCenter acknowledges station restoration and forwards snapshots to applications |
+| ContactCenter | ConnectionService | Awaited `connect()` for registration; `sessionRestored()` / `sessionRestoreFailed()` for regional completion | Subscribe/Welcome, recognized 409 U2C refresh, effective-region fallback and station-result handoff | ConnectionService advances regional recovery only after ContactCenter acknowledges the station result |
+| WebSocketManager (primary and RTD) | ContactCenter, TaskManager, AqmReqs | `message` events | Realtime routing and AQM request completion | The manager forwards frames after Welcome; ContactCenter ignores unknown event types |
 | TaskManager | Task instances and `ContactCenter` | Task events | Task offer, hydrate, merge, and lifecycle | Malformed or unknown messages are ignored |
 
 ## Dependency topology
@@ -164,13 +165,14 @@ the owning module specification linked in the Owner column.
 | Surface | Type | Owner | Consumers | Compatibility policy | Source |
 | ------- | ---- | ----- | --------- | -------------------- | ------ |
 | `contact-center-sdk` — npm package @webex/contact-center: `webex.cc` (`ContactCenter`, implementing `IContactCenter`) with station login, agent state, browser voice state (`getVoiceConnectionState`), buddy agents, queue and entry-point lists, campaign preview, Better Together, and wellness methods; `routingAgent`, `Task`, `AddressBook`, `ApiAIAssistant`, `UserPreference`, `getDefaultUIControls`, the event enums, and the public types | SDK, published | [`src`](../src/docs/README.md); data services in [`src/services`](../src/services/docs/README.md); consult and transfer defaults in [ADR-0002](adr/0002-consult-transfer-list-policy.md) | Agent desktop applications, the Contact Center sample, widgets | Public, semver: removals, renames, payload reinterpretation, or semantic breaks need a major version | `package.json` |
+| `contact-center-region-recovery` — `REGION_RECOVERY_EVENTS`, `REGION_RECOVERY_ERROR_CODES`, and complete `RegionRecoveryState` snapshots on `region:stateChange`, distinguishing initial login, ordinary reconnect and regional recovery, with optional organization-provided `homeRegion`. | Event, published | [`src`](../src/docs/README.md) | Applications and `src/services/core` | Additive snapshot and error-reason contract | `src/index.ts`, `src/types.ts` |
 | `contact-center-cc-events` — `CC_EVENTS`, `CC_AGENT_EVENTS` (including `WELLNESS_BREAK`), `CC_TASK_EVENTS`, `VOICE_CONNECTION_EVENTS` (`voice:connectionStateChange`) | Event, published | [`src/services/config`](../src/services/config/docs/README.md); emission by ContactCenter in [`src`](../src/docs/README.md) | Applications; AqmReqs, ContactCenter, and TaskManager | Additive; values equal backend message names | `src/services/config/types.ts` |
-| `contact-center-agent-events` — `AGENT_EVENTS` (`agent:*`) and agent request and response types | Event, published | [`src/services/agent`](../src/services/agent/docs/README.md) | Applications | Additive constants | `src/services/agent/types.ts` |
+| `contact-center-agent-events` — `AGENT_EVENTS` (`agent:*`) and the agent request and response types. Each station session is pinned to V1 or V2 (granular) at login/relogin, and logout, state change, and reload route from that pin; `setAgentState()` on a V2 session rejects with `NO_ACTIVE_CHANNELS` when no channel can be targeted. Granular login, relogin, and state-success events include `channelStates`, and a V2 `agent:reloginSuccess` also retains `channelsMap`; listeners receive the payload directly and `setAgentState()` resolves its success payload under `data`. | Event, published | [`src/services/agent`](../src/services/agent/docs/README.md); session routing in [`src`](../src/docs/README.md) | Applications | Additive fields and existing event names; verify the feature package before publishing examples | `src/services/agent/types.ts`, `src/cc.ts` |
 | `contact-center-task-events` — `TASK_EVENTS` (`task:*`, including `task:hydrate`, `task:wrapup`, `task:midCallSummaryReceived`, `task:wxapp-mute-state-updated`), `TaskData`, `TaskResponse`, and task payload types | Event, published | [`src/services/task`](../src/services/task/docs/README.md) | Applications holding `ITask` objects | Additive constants; semantic extensions keep existing event names | `src/services/task/types.ts` |
 | `contact-center-task-state-machine` — state machine factory, `TaskState`, `TaskEvent`, guards, actions, UI-control computer | SDK, internal (only `getDefaultUIControls` is re-exported) | [`src/services/task/state-machine`](../src/services/task/state-machine/docs/README.md) | Task and TaskManager | Internal; `TaskUIControls` fields are public and additive | `src/services/task/state-machine/index.ts` |
 | `contact-center-services` — Services composition root and request factories | SDK, internal | [`src/services`](../src/services/docs/README.md) | ContactCenter, TaskManager | Internal | `src/services/index.ts` |
-| `contact-center-core-transport` — AqmReqs, WebexRequest, WebSocketManager, ConnectionService, error helpers | SDK, internal | [`src/services/core`](../src/services/core/docs/README.md) | Services, ContactCenter, TaskManager | Internal | `src/services/core/aqm-reqs.ts` |
-| `contact-center-metrics` — `METRIC_EVENT_NAMES` and the MetricsManager submission API | Event, internal | [`src/metrics`](../src/metrics/docs/README.md) | Every module that tracks events | Internal; names reach the Webex metrics backend | `src/metrics/constants.ts` |
+| `contact-center-core-transport` — AqmReqs, WebexRequest, WebSocketManager, ConnectionService, and error helpers. Owns AQM event matching and timeout, WebSocket subscription/connect and cleanup, Welcome deadlines, ordinary reconnect timing, and regional coordination, timing, snapshots and diagnostics. ContactCenter owns station retry policy, deferred Available, accepted profile/device changes, and task/RTD effects. | SDK, internal | [`src/services/core`](../src/services/core/docs/README.md) | Services, ContactCenter, TaskManager | Internal | `src/services/core/aqm-reqs.ts` |
+| `contact-center-metrics` — `METRIC_EVENT_NAMES` and the MetricsManager submission API, including regional recovery outcomes. | Event, internal | [`src/metrics`](../src/metrics/docs/README.md) | Every module that tracks events | Internal; names reach the Webex metrics backend | `src/metrics/constants.ts` |
 | `contact-center-page-cache` — PageCache and pagination types and defaults | SDK, internal | [`src/utils`](../src/utils/docs/README.md) | AddressBook, Queue; EntryPoint reads its defaults | Internal | `src/utils/PageCache.ts` |
 | `wxcc-api-gateway` — Contact Center REST API through `webex.request` service `wcc-api-gateway` | HTTP, external | Contact Center backend | Services, Config, data services | Owned by the backend; the package owns no route | Webex Contact Center API gateway (external) |
 | `wxcc-websocket-notifications` — Contact Center notification WebSocket, primary and RTD | Event, external | Contact Center backend | Core, ContactCenter, TaskManager | Owned by the backend; names mirrored in `CC_EVENTS` | Webex Contact Center notification WebSocket (external) |
@@ -189,11 +191,15 @@ No OpenAPI/AsyncAPI/proto schema was found in scope; exact SDK and event contrac
 
 - ContactCenter retains agent profile, task collections, WebSocket/reconnect flags, metrics queues/timers, page-cache entries, and task actors in memory.
 - Remote systems remain authoritative for agent/task/configuration records.
+- Task forwarding and the incoming Calling hook follow SDK registration, with cleanup on failure,
+  replacement, and teardown.
 
 | State or slice | Owner | Transition triggers | Persistence or reset boundary |
 | -------------- | ----- | ------------------- | ----------------------------- |
-| Agent profile (`agentConfig`) and active station session | `ContactCenter` (`src/cc.ts`) | `register()`, station login, logout, silent relogin | Memory; cleared by `deregister()` |
+| Agent profile (`agentConfig`) and active station session | `ContactCenter` (`src/cc.ts`) | `register()`, station login, logout, silent relogin | Memory; accepted station fields supply fallback login when omitted by reload; cleared by `deregister()` |
+| Granular channel state (`channelStates`) | `ContactCenter` (`src/cc.ts`) | Seeded at granular login, restored at relogin, and updated by accepted channel notifications. A relogin without a detail map retains existing details and seeds missing channels from the reported assignments. | Memory; cleared on single-state restore, own-session close or logout, and deregistration. Hosts receive snapshots through station and state events. |
 | Task collection | TaskManager (`src/services/task/TaskManager.ts`) | Contact notifications, hydration, task removal | Memory; one XState actor per task |
+| Regional recovery, entitlement, and last published station snapshot | ConnectionService (`src/services/core/websocket/connection-service.ts`) | Registration passes the desktop-login settings to ConnectionService. It coordinates transport recovery and publishes snapshots after ContactCenter acknowledges station restoration. | Each registration starts with unknown eligibility and clears recovery state on teardown. |
 | Voice connection state | WebCallingService (`src/services/WebCallingService.ts`) | Line registration and Mobius socket events | Memory; reset on line deregistration |
 | Pending metrics events | MetricsManager (`src/metrics/MetricsManager.ts`) | `trackEvent`, the metrics ready signal | Memory; cleared when metrics are disabled |
 | Cached pages | PageCache (`src/utils/PageCache.ts`) | `cachePage`, expiry on read | Memory; five-minute TTL |
@@ -217,7 +223,7 @@ Package compatibility and event-loop safety are primary: published exports/types
 |---|---|---|
 | Unit coverage | 85% branches/functions/lines/statements | package Jest configuration |
 | Operation duration/success/failure | no local numeric SLO routed | MetricsManager event taxonomy |
-| Connection recovery | explicit 8s disconnect, 5s retry, configured restore timeout (50s `LOST_CONNECTION_RECOVERY_TIMEOUT` default) | Core constants/ConnectionService |
+| Connection recovery | Ordinary 8s loss detection, 5s retry slots, and a 50s watchdog. ConnectionService also owns regional retry pacing. | Core constants/ConnectionService |
 
 <!-- Include if: repository resources call, import, or exchange events with one another. [condition-id: repo.components_interact] -->
 
@@ -299,6 +305,9 @@ Cache eligibility rules are in the [Utils spec](../src/utils/docs/README.md) and
 <!-- Include if: the repository publishes a package or consumer artifact. [condition-id: repo.published_package] -->
 
 ## Release and versioning
+
+The [regional recovery release checklist](getting-started.md#release-verification) covers live
+failover and failback drills.
 
 | Artifact | Publish target | Versioning rule | Deprecation window | Changelog or migration obligation |
 | -------- | -------------- | --------------- | ------------------ | --------------------------------- |
@@ -424,7 +433,7 @@ Further terms used across modules:
 | Term | Repository-specific meaning | Authoritative source |
 | ---- | --------------------------- | -------------------- |
 | Station login | Agent sign-in to a Contact Center station with a `LoginOption` of `BROWSER`, `EXTENSION`, or `AGENT_DN` | `src/types.ts` |
-| Silent relogin | ContactCenter's private recovery that calls the agent `reload` request after the WebSocket reconnects, when `allowAutomatedRelogin` is true | `src/cc.ts` |
+| Silent relogin | ContactCenter's private station recovery during registration or after a connection interruption. It can restore via reload or fallback station login. Availability recovery can wait for required browser voice when its targets include Voice. | [`src`](../src/docs/README.md), `src/cc.ts` |
 | Better Together (wxApp) | Answering and controlling Contact Center calls in the Webex app, enabled by the `enableWxBetterTogether` init flag | `src/config.ts` |
 | Auxiliary code | An idle (`IDLE_CODE`) or wrap-up (`WRAP_UP_CODE`) reason from the organization configuration | `src/services/config/types.ts` |
 | Entry point dial number (EPDN) | The backend destination type `entrypointDialNumber` that a public `entryPoint` transfer is translated to | `src/services/task/constants.ts` |

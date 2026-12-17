@@ -7,6 +7,11 @@ import {
 import {MEDIA_CHANNEL} from './services/task/types';
 import {ChannelType} from './services/agent/types';
 
+export {REGION_RECOVERY_ERROR_CODES} from './services/core/constants';
+
+/** Complete region recovery snapshots emitted to the host. */
+export const REGION_RECOVERY_EVENTS = {STATE_CHANGE: 'region:stateChange'} as const;
+
 export const EVENT = 'event';
 export const READY = 'ready';
 export const TIMEOUT_DURATION = 20000; // 20 seconds timeout duration for webrtc registration

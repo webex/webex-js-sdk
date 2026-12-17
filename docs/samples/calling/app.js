@@ -1095,7 +1095,7 @@ async function getMediaStreams() {
 }
 
 async function toggleNoiseReductionEffect() {
-  const options = {authToken: tokenElm.value, env: enableProd ? 'prod': 'int'};
+  const options = {env: enableProd ? 'prod': 'int'};
   effect = await localAudioStream.getEffectByKind('noise-reduction-effect');
 
   if (!effect) {
