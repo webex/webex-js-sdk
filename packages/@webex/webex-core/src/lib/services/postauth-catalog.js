@@ -19,6 +19,19 @@ export const CATALOG_REFRESH_DENIAL = 'postauthCatalogRefreshDenial';
 export const REDIRECTED_CATALOG_REFRESH_GUARD = Symbol('redirectedCatalogRefreshGuard');
 
 /**
+ * Release the postauth collection slot if the pending attempt still owns it.
+ * @param {object} [attempt]
+ * @returns {void}
+ */
+function cancelPendingPostauthCatalogAttempt(attempt) {
+  if (attempt && !attempt.settled && attempt.state.attempt === attempt) {
+    attempt.canceled = true;
+    attempt.status.collecting = false;
+    attempt.state.restartCanceledCollection = true;
+  }
+}
+
+/**
  * Clear the catalog context on explicit credential invalidation, even if an
  * earlier refresh failure has already unset the credential.
  * @param {object} services
@@ -30,13 +43,7 @@ export function invalidatePostauthCatalogContext(services) {
   if (state) {
     state.credentialRevision += 1;
     state.sessionStartRevision = state.credentialRevision;
-    const {attempt} = state;
-
-    if (attempt && !attempt.settled) {
-      attempt.canceled = true;
-      attempt.status.collecting = false;
-      state.restartCanceledCollection = true;
-    }
+    cancelPendingPostauthCatalogAttempt(state.attempt);
 
     delete state.attempt;
     state.waiters.clear();
@@ -77,6 +84,67 @@ function getCatalogState(services) {
   }
 
   return state;
+}
+
+/**
+ * Settle initialization when the collection that owns it completes.
+ * @param {object} attempt
+ * @param {Promise} update
+ * @param {object} initialization
+ * @returns {void}
+ */
+function followPostauthCatalogInitialization(attempt, update, initialization) {
+  attempt.initialization = initialization;
+
+  const settleIfOwned = (settle, result) => {
+    if (attempt.initialization === initialization) {
+      delete attempt.initialization;
+      settle(result);
+    }
+  };
+
+  update.then(
+    () => settleIfOwned(initialization.resolve),
+    (error) => settleIfOwned(initialization.reject, error)
+  );
+}
+
+/**
+ * Wait for the postauth collection started by catalog initialization.
+ * @param {object} services
+ * @param {Function} collectCatalog
+ * @returns {Promise}
+ */
+export function waitForInitialPostauthCatalog(services, collectCatalog) {
+  const previousAttempt = catalogStates.get(services)?.attempt;
+  const update = collectCatalog();
+  const attempt = catalogStates.get(services)?.attempt;
+
+  if (!attempt || attempt === previousAttempt) return update;
+
+  return new Promise((resolve, reject) => {
+    followPostauthCatalogInitialization(attempt, update, {resolve, reject});
+  });
+}
+
+/**
+ * Start discovery for the replacement sign-in and pass along any pending initialization.
+ * @param {object} services
+ * @param {object} previousAttempt
+ * @returns {Promise}
+ */
+function restartPostauthCatalogForReplacement(services, previousAttempt) {
+  cancelPendingPostauthCatalogAttempt(previousAttempt);
+  const update = services.updateServices();
+  const {state, initialization} = previousAttempt;
+  const {attempt} = state;
+
+  if (initialization && attempt && attempt !== previousAttempt) {
+    delete previousAttempt.initialization;
+    followPostauthCatalogInitialization(attempt, update, initialization);
+  }
+
+  return update;
 }
 
 /**
@@ -469,11 +537,12 @@ export async function waitForPostauthService(services, name) {
         assertPostauthCatalogAttemptActive(pendingAttempt);
         const url = await services.waitForService({name, timeout: 0});
 
-        // A join across a token change can use routing only for its own session.
+        // A registration can use routing only for its own session.
         if (
-          !credentialMatchesAtJoin &&
-          (waiter.attempt !== pendingAttempt ||
-            waiter.sessionStartRevision !== state.sessionStartRevision)
+          !belongsToCurrentSession(pendingAttempt) ||
+          (!credentialMatchesAtJoin &&
+            (waiter.attempt !== pendingAttempt ||
+              waiter.sessionStartRevision !== state.sessionStartRevision))
         ) {
           throw new Error(INACTIVE_CATALOG_REQUEST);
         }
@@ -482,15 +551,24 @@ export async function waitForPostauthService(services, name) {
       }
 
       if (!currentAttempt && services.webex.credentials?.canAuthorize) {
-        // A previously collected catalog can still be marked ready after cancellation.
-        await preparePostauthCatalog(() =>
-          state.restartCanceledCollection
-            ? services.updateServices()
-            : services.waitForCatalog('postauth', DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS)
-        );
-        assertPostauthCatalogAttemptActive(waiter.attempt);
+        const replacedBoundAttempt = latest?.credentialBound && !belongsToCurrentSession(latest);
 
-        return await services.waitForService({name, timeout: 0});
+        await preparePostauthCatalog(() => {
+          if (replacedBoundAttempt) return restartPostauthCatalogForReplacement(services, latest);
+
+          // A catalog can still be marked ready after cancellation.
+          return state.restartCanceledCollection
+            ? services.updateServices()
+            : services.waitForCatalog('postauth', DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS);
+        });
+        assertPostauthCatalogAttemptActive(waiter.attempt);
+        const url = await services.waitForService({name, timeout: 0});
+
+        if (replacedBoundAttempt && waiter.attempt && !belongsToCurrentSession(waiter.attempt)) {
+          throw new Error(INACTIVE_CATALOG_REQUEST);
+        }
+
+        return url;
       }
     }
 

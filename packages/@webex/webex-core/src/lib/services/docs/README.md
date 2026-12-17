@@ -180,6 +180,10 @@ If registration cannot extract an organization ID, `getPostauthCatalogAuthError(
 
 Explicit credential invalidation releases an in-flight postauth collection so the next registration can discover its gateway within the existing lookup deadline. The canceled request cannot publish routing, refresh the replacement credential, or release the next collection's status.
 
+If a replacement sign-in needs a gateway and the tracked postauth collection has already attached the earlier session's credential, the registration starts fresh discovery within the same deadline. Concurrent registrations for the replacement session share that collection.
+
+If the earlier collection owned cold-start catalog initialization, the replacement collection determines when initialization completes and whether it succeeds.
+
 A `cisco-location` redirect in the OAuth postauth flow carries the same catalog attempt through each hop and replay. The SDK rechecks credential ownership after the storage wait and before contacting the OAuth broker. A redirected request from a replaced session stops before it can start a refresh or publish routing for the active session. The original broker error still reaches the request caller, while the scoped registration lookup receives the catalog auth outcome.
 
 A successful redirected response can populate the catalog after an OAuth rotation within the same session. A registration can join that session's pending collection before the first redirect arrives. Authorization headers and auth failures still belong to their specific credential. If a new sign-in occurs before an in-flight request first attaches its header, a queued registration can receive the gateway or auth outcome once the collection binds to that registration's session.

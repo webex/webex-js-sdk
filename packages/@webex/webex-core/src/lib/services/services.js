@@ -15,6 +15,7 @@ import {
   startPostauthCatalogAttempt,
   trackPostauthCatalogRequest,
   trackPostauthCatalogUpdate,
+  waitForInitialPostauthCatalog,
   waitForPostauthService,
 } from './postauth-catalog';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
@@ -1458,7 +1459,12 @@ const Services = WebexPlugin.extend({
             // ready. Setting `isReady` here - rather than only in the init
             // callers - means a slow postauth fetch that loses the gated-init
             // timeout race still marks the catalog ready once it completes.
-            return this.updateServices()
+            const collectCatalog = () => this.updateServices();
+            const collection = catalog.isReady
+              ? collectCatalog()
+              : waitForInitialPostauthCatalog(this, collectCatalog);
+
+            return collection
               .then(() => {
                 catalog.isReady = true;
               })

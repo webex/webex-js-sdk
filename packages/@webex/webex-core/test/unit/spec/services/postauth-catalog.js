@@ -572,14 +572,26 @@ describe.each([
     });
   });
 
-  it.each([200, 401])(
-    'replaces a warm catalog with no gateway and ignores a late canceled %s',
-    async (statusCode) => {
+  it.each([
+    ['invalidation', 'warm', 200, 200],
+    ['invalidation', 'warm', 401, 200],
+    ['credential replacement', 'cold', 403, 200],
+    ['credential replacement', 'warm', 200, 200],
+    ['credential replacement', 'warm', 401, 200],
+    ['credential replacement', 'warm', 403, 403],
+  ])(
+    'rediscovers the gateway after %s (%s catalog, HTTP %i and %i)',
+    async (transition, catalog, originalStatus, replacementStatus) => {
+      const credentials = webex.credentials;
+      const original = credentials.supertoken;
+      const replacement = makeToken('replacement-session', 'replacement-refresh');
       let respondOriginal;
       let respondReplacement;
 
-      await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
-      assert.isTrue(services._getCatalog().status.postauth.ready);
+      if (catalog === 'warm') {
+        await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+      }
+      assert.strictEqual(services._getCatalog().status.postauth.ready, catalog === 'warm');
       transport.onFirstCall().returns(
         new Promise((resolve) => {
           respondOriginal = resolve;
@@ -591,36 +603,207 @@ describe.each([
         })
       );
       const formatHostmap = sinon.spy(services, '_formatReceivedHostmap');
-      const refresh = sinon
-        .stub(webex.credentials, 'refresh')
-        .rejects(new Error('unexpected refresh'));
-      const canceledUpdate = assert.isRejected(
-        services.updateServices(),
-        'catalog request no longer belongs to the current session'
-      );
+      const refresh = sinon.stub(credentials, 'refresh').rejects(new Error('unexpected refresh'));
+      const originalUpdate = services.updateServices().catch((error) => error);
+
       await clock.tickAsync(0);
-      assert.calledOnce(transport);
+      assert.calledOnceWithMatch(transport, {headers: {authorization: original.toString()}});
 
-      await webex.credentials.invalidate();
-      const replacement = makeToken('replacement-session', 'replacement-refresh');
+      if (transition === 'invalidation') await credentials.invalidate();
+      credentials.supertoken = replacement;
+      assert.isTrue(credentials.canRefresh);
+      const completed = sinon.spy((result) => result);
+      const lookups = [
+        services.waitForPostauthService(gateway).then(completed, completed),
+        services.waitForPostauthService(gateway).then(completed, completed),
+      ];
 
-      webex.credentials.supertoken = replacement;
-      assert.isTrue(webex.credentials.canRefresh);
-      const lookup = services.waitForPostauthService(gateway).catch((error) => error);
       await clock.tickAsync(0);
       assert.calledTwice(transport);
+      assert.calledWithMatch(transport, {headers: {authorization: replacement.toString()}});
+      assert.notCalled(completed);
 
-      respondOriginal({statusCode, body: gatewayCatalog});
-      await canceledUpdate;
+      respondOriginal({statusCode: originalStatus, body: gatewayCatalog});
+      const originalFailure = await originalUpdate;
+
+      assert.instanceOf(originalFailure, Error);
+      if (originalStatus !== 403) {
+        assert.include(
+          originalFailure.message,
+          'catalog request no longer belongs to the current session'
+        );
+      }
       assert.notCalled(formatHostmap);
       assert.notCalled(refresh);
+      assert.notCalled(completed);
       assert.isTrue(services._getCatalog().status.postauth.collecting);
       assert.isUndefined(services.get(gateway));
 
-      respondReplacement({statusCode: 200, body: gatewayCatalog});
-      assert.strictEqual(await lookup, gatewayUrl);
+      respondReplacement({statusCode: replacementStatus, body: gatewayCatalog});
+      await clock.tickAsync(1);
+      assert.calledTwice(completed);
+      const results = await Promise.all(lookups);
+      const authError = await services.getPostauthCatalogAuthError();
+
+      if (replacementStatus === 403) {
+        const denial = {statusCode: 403, reason: 'access_denied'};
+
+        results.forEach((result) => assert.include(result, denial));
+        assert.include(authError, denial);
+      } else {
+        assert.deepEqual(results, [gatewayUrl, gatewayUrl]);
+        assert.isUndefined(authError);
+      }
       assert.isFalse(services._getCatalog().status.postauth.collecting);
-      assert.isUndefined(await services.getPostauthCatalogAuthError());
+      assert.calledTwice(transport);
+      assert.strictEqual(credentials.supertoken, replacement);
+    }
+  );
+
+  it('rediscovers a warm catalog after sign-in replaces a credential with a settled denial', async () => {
+    await services.updateCatalog('postauth', {hostCatalog: {}, serviceLinks: {}, services: []});
+    transport.onFirstCall().resolves({statusCode: 403});
+    transport.onSecondCall().resolves({statusCode: 200, body: gatewayCatalog});
+    await assert.isRejected(services.updateServices());
+    assert.include(await services.getPostauthCatalogAuthError(), {
+      statusCode: 403,
+      reason: 'access_denied',
+    });
+
+    const replacement = makeToken('replacement-session');
+
+    webex.credentials.supertoken = replacement;
+    const completed = sinon.spy((result) => result);
+    const lookup = services.waitForPostauthService(gateway).then(completed, completed);
+
+    await clock.tickAsync(1);
+    assert.calledOnce(completed);
+    assert.strictEqual(await lookup, gatewayUrl);
+    assert.calledTwice(transport);
+    assert.calledWithMatch(transport, {headers: {authorization: replacement.toString()}});
+    assert.isUndefined(await services.getPostauthCatalogAuthError());
+  });
+
+  it('ignores a replacement session response after its bound credential is replaced again', async () => {
+    const credentials = webex.credentials;
+    const replacement = makeToken('replacement-session');
+    const later = makeToken('later-session');
+    let respondOriginal;
+    let respondReplacement;
+
+    transport.onFirstCall().returns(
+      new Promise((resolve) => {
+        respondOriginal = resolve;
+      })
+    );
+    transport.onSecondCall().returns(
+      new Promise((resolve) => {
+        respondReplacement = resolve;
+      })
+    );
+    const originalUpdate = assert.isRejected(services.updateServices());
+
+    await clock.tickAsync(0);
+    assert.calledOnce(transport);
+    credentials.supertoken = replacement;
+    const completed = sinon.spy((result) => result);
+    const first = services.waitForPostauthService(gateway).then(completed, completed);
+
+    await clock.tickAsync(0);
+    assert.calledTwice(transport);
+    assert.calledWithMatch(transport, {headers: {authorization: replacement.toString()}});
+    const second = services.waitForPostauthService(gateway).then(completed, completed);
+
+    credentials.supertoken = later;
+    respondReplacement({statusCode: 200, body: gatewayCatalog});
+
+    await clock.tickAsync(1);
+    assert.calledTwice(completed);
+    assert.strictEqual((await first).message, unknownGateway);
+    assert.strictEqual((await second).message, unknownGateway);
+
+    respondOriginal({statusCode: 403});
+    await originalUpdate;
+    assert.calledTwice(transport);
+    assert.isUndefined(await services.getPostauthCatalogAuthError());
+  });
+
+  it.each([
+    ['becomes ready before a superseded request fails', 403, 200, false],
+    ['waits for the replacement after a superseded request fails', 403, 200, true],
+    ['records replacement failure before a superseded request succeeds', 200, 403, false],
+  ])(
+    '%s during cold catalog initialization',
+    async (_scenario, originalStatus, replacementStatus, originalFinishesFirst) => {
+      const {credentials} = webex;
+      const original = credentials.supertoken;
+      const replacement = makeToken('replacement-session');
+      const catalog = services._getCatalog();
+      const initializationState = () => ({ready: catalog.isReady, failed: services.initFailed});
+      const initialState = {ready: false, failed: false};
+      let respondOriginal;
+      let respondReplacement;
+
+      sinon.stub(credentials, 'getOrgId').returns('org');
+      sinon.stub(services, 'collectPreauthCatalog').resolves();
+      transport.onFirstCall().returns(
+        new Promise((resolve) => {
+          respondOriginal = resolve;
+        })
+      );
+      transport.onSecondCall().returns(
+        new Promise((resolve) => {
+          respondReplacement = resolve;
+        })
+      );
+      assert.isFalse(catalog.status.postauth.ready);
+      const initialized = sinon.spy((result) => result);
+      const initialization = services.initServiceCatalogs().then(initialized, initialized);
+
+      await clock.tickAsync(0);
+      assert.calledOnceWithMatch(transport, {headers: {authorization: original.toString()}});
+      assert.deepEqual(initializationState(), initialState);
+
+      credentials.supertoken = replacement;
+      const completed = sinon.spy((result) => result);
+      const lookup = services.waitForPostauthService(gateway).then(completed, completed);
+
+      await clock.tickAsync(0);
+      assert.calledTwice(transport);
+      assert.calledWithMatch(transport, {headers: {authorization: replacement.toString()}});
+      assert.notCalled(initialized);
+      assert.notCalled(completed);
+
+      if (originalFinishesFirst) {
+        respondOriginal({statusCode: originalStatus, body: gatewayCatalog});
+        await clock.tickAsync(1);
+        assert.notCalled(initialized);
+        assert.notCalled(completed);
+        assert.deepEqual(initializationState(), initialState);
+      }
+
+      respondReplacement({statusCode: replacementStatus, body: gatewayCatalog});
+      await clock.tickAsync(1);
+      assert.calledOnce(initialized);
+      assert.isUndefined(await initialization);
+      assert.calledOnce(completed);
+
+      const succeeded = replacementStatus === 200;
+      const expectedState = {ready: succeeded, failed: !succeeded};
+
+      if (succeeded) {
+        assert.strictEqual(await lookup, gatewayUrl);
+      } else {
+        assert.include(await lookup, {statusCode: 403, reason: 'access_denied'});
+      }
+      assert.deepEqual(initializationState(), expectedState);
+
+      if (!originalFinishesFirst) {
+        respondOriginal({statusCode: originalStatus, body: gatewayCatalog});
+        await clock.tickAsync(1);
+        assert.deepEqual(initializationState(), expectedState);
+      }
+      assert.calledTwice(transport);
     }
   );
 
