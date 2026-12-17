@@ -29,6 +29,22 @@ function containsVoicemailSecret(value) {
 }
 
 /**
+ * Binary uploads are skipped. A string or JSON body is still checked.
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+function bodyHasVoicemailSecret(body) {
+  if (body == null || typeof body === 'string') {
+    return containsVoicemailSecret(body);
+  }
+  if (body.length && !isArray(body) && !isString(body)) {
+    return false;
+  }
+
+  return containsVoicemailSecret(body);
+}
+
+/**
  * @class
  */
 export default class RequestLoggerInterceptor extends Interceptor {
@@ -65,7 +81,11 @@ export default class RequestLoggerInterceptor extends Interceptor {
       try {
         // Determine if body is a buffer without relying on Buffer to avoid
         // node/browser conflicts.
-        if (containsVoicemailSecret(options)) {
+        if (
+          containsVoicemailSecret(options.uri) ||
+          containsVoicemailSecret(options.url) ||
+          bodyHasVoicemailSecret(options.body)
+        ) {
           logger.info('Request Options:', '[REDACTED]');
         } else if (
           options.body &&

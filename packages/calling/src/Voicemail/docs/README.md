@@ -68,7 +68,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | Evidence | What it establishes |
 | -------- | ------------------- |
 | `src/Voicemail/Voicemail.ts` | The facade, its backend switch, metric submission per operation, the error handling of `init` and `getVoicemailList`, and the `createVoicemailClient` factory |
-| `src/Voicemail/WxCallBackendConnector.ts` | WXC behavior: FedRAMP auth headers cached at `init`, the CXAPI voicemail URI, the cached list, content, summary, mark, delete, transcript, and contact resolution |
+| `src/Voicemail/WxCallBackendConnector.ts` | WXC behavior: the CXAPI voicemail URI, the cached list, content, summary, mark, delete, transcript, and contact resolution |
 | `src/Voicemail/BroadworksBackendConnector.ts` | BWRKS behavior: the BroadWorks token fetch and decode, the `bearer` XSI token, `fetch`-based operations, and null summary, transcript, and contact resolution |
 | `src/Voicemail/UcmBackendConnector.ts` | UCM behavior: the VG gateway URI, server-side pagination, the UCM-to-`MessageInfo` mapping, the 202 Mercury download flow, and null summary, transcript, and contact resolution |
 | `src/Voicemail/types.ts` | `IVoicemail`, `VoicemailResponseEvent`, `MessageInfo`, `CallingPartyInfo`, `SummaryInfo`, and the UCM and Mercury payload shapes |
@@ -80,7 +80,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | `src/Events/types.ts`, `src/Events/impl/index.ts` | `VoicemailEventTypes` and the `Eventing` base class; the module emits no event today |
 | `src/index.ts`, `src/api.ts`, `package.json` | The published exports and the TypeDoc entry |
 | `src/Voicemail/Voicemail.test.ts` | Backend selection for each entitlement and invalid input, and the metric action for each operation |
-| `src/Voicemail/WxCallBackendConnector.test.ts` | WXC list sorting, paging, empty and malformed lists, list without refresh, summary, transcript (including PENDING), mark, delete, contact resolution, failures, and FedRAMP headers |
+| `src/Voicemail/WxCallBackendConnector.test.ts` | WXC list sorting, paging, empty and malformed lists, list without refresh, summary, transcript (including PENDING), mark, delete, contact resolution, failures, and FedRAMP requests without a cached token |
 | `src/Voicemail/BroadworksBackendConnector.test.ts` | BWRKS token handling, XSI URL trimming, list sorting and paging, mark, delete, content and list failures, and the null capabilities |
 | `src/Voicemail/UcmBackendConnector.test.ts` | UCM list, content (200 only), mark, delete, failures, and the null capabilities |
 | `src/Voicemail/voicemailFixture.ts` | XSI and UCM payloads used by the tests |
@@ -246,7 +246,7 @@ XSI JSON format. Access values as `message.messageId.$`, `message.time.$`, etc.
 | ID | WHAT | WHY | Source evidence | Test or example evidence | Assumptions or gaps | Confidence |
 | -- | ---- | --- | --------------- | ------------------------ | ------------------- | ---------- |
 | `MOD-001` | `createVoicemailClient(webex, logger)` gets the metric manager, resolves the backend with `getCallingBackEnd`, and builds a `WxCallBackendConnector` for `WXC`, a `BroadworksBackendConnector` for `BWRKS`, or a `UcmBackendConnector` for `UCM`; any other result throws `Error('Calling backend is not identified, exiting....')` | Entitlement-based connector selection keeps one public interface while honoring materially different WXC, BroadWorks, and UCM capabilities. | `src/Voicemail/Voicemail.ts` | `src/Voicemail/Voicemail.test.ts` | none | Present |
-| `MOD-002` | `init()` prepares the connector: WXC caches FedRAMP auth headers and builds `{cxapi}/telephony/voiceMessages` from the catalog value, including its `/api/v1`; a missing catalog entry returns status 422. BWRKS fetches and decodes the BroadWorks token for the user id, resolves the XSI endpoint from the device list, and resolves 401 when the token is missing or invalid; UCM builds the VG gateway URI from the `ucmgmt-gateway` service URL | Initialization resolves the backend-specific endpoint and credential path before operations so later calls do not mix WXC, BroadWorks, and UCM contracts. | `src/Voicemail/WxCallBackendConnector.ts`, `src/Voicemail/BroadworksBackendConnector.ts`, `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/BroadworksBackendConnector.test.ts`, `src/Voicemail/UcmBackendConnector.test.ts` | UCM `init()` returns the URI string, not a `VoicemailResponseEvent` | Present |
+| `MOD-002` | `init()` prepares the connector: WXC builds `{cxapi}/telephony/voiceMessages` from the catalog value, including its `/api/v1`; a missing catalog entry returns status 422. The SDK auth interceptor attaches the current user token on each metadata call. BWRKS fetches and decodes the BroadWorks token for the user id, resolves the XSI endpoint from the device list, and resolves 401 when the token is missing or invalid; UCM builds the VG gateway URI from the `ucmgmt-gateway` service URL | Initialization resolves the backend-specific endpoint and credential path before operations so later calls do not mix WXC, BroadWorks, and UCM contracts. | `src/Voicemail/WxCallBackendConnector.ts`, `src/Voicemail/BroadworksBackendConnector.ts`, `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/BroadworksBackendConnector.test.ts`, `src/Voicemail/UcmBackendConnector.test.ts` | UCM `init()` returns the URI string, not a `VoicemailResponseEvent` | Present |
 | `MOD-003` | On WXC and BWRKS, `getVoicemailList(offset, offsetLimit, sort, refresh)` fetches the whole list only when `refresh` is true, sorts it by time (`ASC` or `DESC`; any other value sorts `DESC`), stores it in `sessionStorage`, and returns the slice from `offset` of length `offsetLimit` with status 200 when more messages follow or 204 'No additional voicemails' when they do not | Backend-aware pagination and sorting provide a stable list contract despite XSI and VG Gateway returning data differently. | `src/Voicemail/WxCallBackendConnector.ts`, `src/Voicemail/BroadworksBackendConnector.ts`, `src/common/Utils.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`, `src/Voicemail/BroadworksBackendConnector.test.ts` | none | Present |
 | `MOD-004` | On UCM, `getVoicemailList` passes `offset`, `limit`, and `sortOrder` to the VG gateway, ignores `refresh`, and maps each UCM message to `MessageInfo` (`Duration`, numeric `ArrivalTime`, `MsgId`, `read: {}` when `Read` is `'true'`, and the caller name and number) | Mapping UCM messages into the XSI-shaped `MessageInfo` lets one list consumer render every backend. | `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/UcmBackendConnector.test.ts` | none | Present |
 | `MOD-005` | `getVoicemailContent(messageId)` returns the media type and base64 content. WXC GETs the CXAPI message, downloads `contentURI` with no auth header and no cookies, and decrypts with `decryptBinaryData`. BWRKS reads the `messageMediaContent` XML element at `{xsiEndpoint}{messageId}`. UCM reads the VG `content` resource and, on 202, waits for the Mercury `event:ucm.voicemail_download_complete` event and fetches again | Audio content is fetched separately so list responses stay small and consumers request media only for the selected message. | `src/Voicemail/WxCallBackendConnector.ts`, `src/Voicemail/BroadworksBackendConnector.ts`, `src/Voicemail/UcmBackendConnector.ts` | `src/Voicemail/WxCallBackendConnector.test.ts`, `src/Voicemail/UcmBackendConnector.test.ts` | The UCM 202 path has no unit test | Present |
@@ -384,7 +384,7 @@ sequenceDiagram
 
     alt refresh=true
         WXC->>CXAPI: GET {cxapi}/telephony/voiceMessages
-        Note over WXC,CXAPI: Uses webex.request(); FedRAMP sets one authorization header
+        Note over WXC,CXAPI: Uses webex.request(); the SDK auth interceptor adds the current token
         CXAPI-->>WXC: JSON items
         WXC->>WXC: Map each item, sort via getSortedVoicemailList()
         WXC->>WXC: storeVoicemailList(context, messages) — cache full list in sessionStorage
@@ -555,8 +555,8 @@ console.log('Transcript:', transcript?.data.voicemailTranscript);
 ### Cross-boundary use-case flow
 
 - XSI Actions on WXC (`UC-002`, `UC-003`, `UC-004`, `UC-005`): the endpoint comes from the Hydra
-  organization lookup at `init()`; each call is one `webex.request()` with the FedRAMP auth headers
-  captured at `init()`. Responses are JSON for the list and XML (read from `rawRequest`) for content,
+  organization lookup at `init()`; each call is one `webex.request()` and the SDK auth interceptor
+  attaches the current user token. Responses are JSON for the list and XML (read from `rawRequest`) for content,
   summary, and transcript.
 - XSI Actions on BWRKS (`UC-002`, `UC-003`, `UC-004`): `init()` fetches the BroadWorks token from
   `broadworksIdpProxy` and the XSI URL from the WDM devices list (both through `webex.request()`);
@@ -577,7 +577,7 @@ is delivered through Mercury. Remote mailbox state remains backend-owned.
 | State or slice | Owner | Initial state | Transition triggers | Reset or persistence boundary |
 | -------------- | ----- | ------------- | ------------------- | ----------------------------- |
 | Backend connector and metric manager | `Voicemail` | Set in the constructor | None | Lives as long as the client |
-| WXC `authHeaders` | `WxCallBackendConnector` | `null` | `init()` stores `{Authorization}` on FedRAMP, otherwise `{}` | Not refreshed until `init()` runs again |
+| WXC user token | SDK auth interceptor | Current token | Each metadata `webex.request()` | Not cached by the voicemail connector |
 | `xsiEndpoint` and `xsiVoiceMessageURI` | WXC and BWRKS connectors | Unset | `init()` | Recomputed by another `init()` |
 | `bwtoken`, `userId`, and `xsiAccessToken` | `BroadworksBackendConnector` | Unset | `init()` | Not refreshed until `init()` runs again |
 | Voicemail list cache | WXC and BWRKS connectors, in `sessionStorage` under a random `context` key per connector | Absent | `getVoicemailList` with `refresh` true | Survives for the browser tab session; mark and delete calls do not update it |
@@ -676,7 +676,7 @@ WXC and UCM use `this.webex.request()`. Broadworks voicemail operations (`getVoi
 
 | Backend | Auth Mechanism | Notes |
 | ------- | -------------- | ----- |
-| WXC | FedRAMP: one `authorization` header from `getUserToken()`; otherwise the SDK auth interceptor | Auth headers cached at `init()` time |
+| WXC | The SDK auth interceptor attaches the current user token on each metadata call | A missing `cxapi` catalog entry leaves later calls as status 422 |
 | Broadworks | BW token fetched from `broadworksIdpProxy` service, used as `bearer {bwtoken}` | Token decoded to extract userId |
 | UCM | Implicit SDK auth | Adds an `orgId` header to every request, and `deviceUrl` and `mercuryHostname` headers for content requests |
 
@@ -724,7 +724,7 @@ Shared values from `src/common/constants.ts`:
 | --------- | ---------------- | --------------- | ----------------- | -------- |
 | Backend is not WXC, BWRKS, or UCM | `createVoicemailClient` throws `Error('Calling backend is not identified, exiting....')` | Do not offer voicemail for this user | Fix the device calling behavior or entitlements, then create a new client | `src/Voicemail/Voicemail.test.ts` |
 | BWRKS token missing, unreadable, or without a user id | `init()` resolves `statusCode: 401` 'User is unauthorised, possible token expiry' | Do not call other methods | Call `init()` again after the user re-authenticates | `src/Voicemail/BroadworksBackendConnector.test.ts` |
-| WXC on FedRAMP and the user token fetch rejects | `init()` rejects with that error | Catch the rejection | Call `init()` again | `src/Voicemail/WxCallBackendConnector.ts` |
+| WXC call made before `cxapi` is resolved | The call resolves status 422 | Do not send the request | Call `init()` again after the catalog is available | `src/Voicemail/WxCallBackendConnector.test.ts` |
 | Remote request rejects or returns non-OK | Resolves the mapped status: 400, 401, 403, 404, 408, 500, 501, or 503 with a fixed message, otherwise the code itself or 422 | Branch on `statusCode` | Caller-owned; 401 suggests a token refresh | `src/Voicemail/WxCallBackendConnector.test.ts` |
 | Content XML has no `messageMediaContent` element | Resolves 422 | Treat the message as unplayable | Fetch the list again | `src/Voicemail/WxCallBackendConnector.test.ts` |
 | List page with no further messages | Resolves 204 'No additional voicemails' with the page in `data.voicemailList` | Render the page and stop paging | None needed | `src/Voicemail/BroadworksBackendConnector.test.ts` |
@@ -764,8 +764,7 @@ Shared values from `src/common/constants.ts`:
 - **Await `init()` before anything else.** The facade does not await the connector's `init()`
   inside its own `try`, so an asynchronous `init()` failure reaches the caller as a rejection, and
   calls made before `init()` completes use undefined endpoints.
-- **FedRAMP and BroadWorks credentials are captured once.** WXC auth headers and the BroadWorks
-  token are read at `init()` and reused; call `init()` again after a token refresh.
+- **BroadWorks credentials are captured once.** The BroadWorks token is read at `init()` and reused; call `init()` again after a token refresh. WXC metadata calls take the current user token from the SDK auth interceptor on each request.
 - **Only the first sort order is cached.** `sort` is applied when the list is refreshed; paging with
   `refresh` false and a different `sort` returns the cached order.
 

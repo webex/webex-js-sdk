@@ -281,7 +281,7 @@ WXC and UCM use `this.webex.request()`. Broadworks voicemail operations (`getVoi
 
 | Backend | Auth Mechanism | Notes |
 | ------- | -------------- | ----- |
-| WXC | FedRAMP: `Authorization` header via `getUserToken()`; otherwise: none | Auth headers cached at `init()` time |
+| WXC | The SDK auth interceptor attaches the current user token on each metadata call | The connector does not cache an authorization header |
 | Broadworks | BW token fetched from `broadworksIdpProxy` service, used as `Bearer {bwtoken}` | Token decoded to extract userId |
 | UCM | Implicit SDK auth | Adds `orgId`, `deviceUrl`, `mercuryHostname` headers for content requests |
 
@@ -338,7 +338,7 @@ WXC and UCM use `this.webex.request()`. Broadworks voicemail operations use brow
 
 | Backend | Auth Handling | Custom Headers |
 |---------|---------------|----------------|
-| WXC | FedRAMP: manual `Authorization` header; otherwise: none | Optional auth headers spread into request |
+| WXC | The SDK auth interceptor attaches the current user token | No authorization header is set by the connector |
 | Broadworks | XSI Access Token (`Bearer {bwtoken}`) sent in each request | Token-based auth |
 | UCM | None (implicit SDK auth) | `orgId`, `deviceUrl`, `mercuryHostname` on content requests |
 
@@ -468,7 +468,7 @@ sequenceDiagram
 
     alt refresh=true
         WXC->>CXAPI: GET {cxapi}/telephony/voiceMessages
-        Note over WXC,CXAPI: Uses webex.request(); FedRAMP sets one authorization header
+        Note over WXC,CXAPI: Uses webex.request(); the SDK auth interceptor adds the current token
         CXAPI-->>WXC: JSON items
         WXC->>WXC: Map each item, sort via getSortedVoicemailList()
         WXC->>WXC: storeVoicemailList(context, messages) — cache full list in sessionStorage

@@ -9,6 +9,8 @@ import {isBuffer} from '@webex/common';
 import detect from '../lib/detect';
 import ProgressEvent from '../progress-event';
 
+const VOICEMAIL_SECRET = /contentURI|kmsURI|X-Amz-/i;
+
 /**
  * @param {Object} options
  * @private
@@ -45,7 +47,7 @@ function doRequest(options) {
 
     const r = request(options, (error, response) => {
       if (error) {
-        logger.warn(/contentURI|kmsURI|X-Amz-/i.test(options.uri || '') ? '[REDACTED]' : error);
+        logger.warn(VOICEMAIL_SECRET.test(options.uri || '') ? '[REDACTED]' : error);
       }
 
       if (response) {

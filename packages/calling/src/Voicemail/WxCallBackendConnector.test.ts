@@ -979,6 +979,34 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       expect(response).toEqual(responseDetails422);
     });
 
+    it('returns 422 when a later call runs without a cxapi uri', async () => {
+      webex.internal.services.get.mockReturnValueOnce(undefined);
+      const connector = new WxCallBackendConnector(webex, {level: LOGGER.INFO});
+
+      await connector.init();
+      webex.request.mockClear();
+      const response = await connector.getVoicemailSummary();
+
+      expect(response).toEqual(responseDetails422);
+      expect(webex.request).not.toHaveBeenCalled();
+    });
+
+    it('redacts secret text from a local failure log', async () => {
+      webex.request.mockRejectedValueOnce(
+        Object.assign(new Error('decrypt failed kmsURI=kms://voicemail-key'), {
+          statusCode: 422,
+          name: 'Error',
+        })
+      );
+
+      await wxCallBackendConnector.getVoicemailSummary();
+      const logged = JSON.stringify(errorSpy.mock.calls);
+
+      expect(logged).not.toContain('kms://voicemail-key');
+      expect(logged).toContain('[REDACTED]');
+      expect(logged).toContain('Error');
+    });
+
     it('verify resolveContact', async () => {
       const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
 
@@ -1005,11 +1033,8 @@ describe('Voicemail webex call Backend Connector Test case', () => {
   });
 
   describe('Voicemail Fedramp webex call Backend Connector Test case', () => {
-    const authHeaders = {authorization: 'mockAuthToken'};
-
     beforeAll(async () => {
       webex.config.fedramp = true;
-      webex.credentials.getUserToken.mockResolvedValue('mockAuthToken');
       wxCallBackendConnector = new WxCallBackendConnector(webex, {level: LOGGER.INFO});
       await wxCallBackendConnector.init();
       wxCallBackendConnector['context'] = CONTEXT;
@@ -1026,7 +1051,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       fetchVoicemailListSpy = jest.spyOn(utils, 'fetchVoicemailList');
     });
 
-    it('getVoicemailList: adds the authorization header when in fedramp', async () => {
+    it('getVoicemailList: leaves the token to the SDK auth interceptor in fedramp', async () => {
       const voiceMailPayload = <WebexRequestPayload>getCxapiVoicemailListWXC;
       webex.request.mockResolvedValueOnce(voiceMailPayload);
 
@@ -1035,68 +1060,68 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
         uri: voiceMessagesUri,
-        headers: authHeaders,
+        headers: {},
       });
     });
 
-    it('getVoicemailContent: adds the authorization header when in fedramp', async () => {
+    it('getVoicemailContent: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
       await wxCallBackendConnector.getVoicemailContent(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
         uri: `${voiceMessagesUri}/${messageId}`,
-        headers: authHeaders,
+        headers: {},
       });
     });
 
-    it('getVoicemailSummary: adds the authorization header when in fedramp', async () => {
+    it('getVoicemailSummary: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({statusCode: 200, body: {}});
       await wxCallBackendConnector.getVoicemailSummary();
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
         uri: `${voiceMessagesUri}/summary`,
-        headers: authHeaders,
+        headers: {},
       });
     });
 
-    it('voicemailMarkAsRead: adds the authorization header when in fedramp', async () => {
+    it('voicemailMarkAsRead: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({statusCode: 200});
       await wxCallBackendConnector.voicemailMarkAsRead(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.POST,
         uri: `${voiceMessagesUri}/markAsRead`,
-        headers: authHeaders,
+        headers: {},
         body: {messageId},
       });
     });
 
-    it('voicemailMarkAsUnread: adds the authorization header when in fedramp', async () => {
+    it('voicemailMarkAsUnread: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({statusCode: 204});
       await wxCallBackendConnector.voicemailMarkAsUnread(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.POST,
         uri: `${voiceMessagesUri}/markAsUnread`,
-        headers: authHeaders,
+        headers: {},
         body: {messageId},
       });
     });
 
-    it('deleteVoicemail: adds the authorization header when in fedramp', async () => {
+    it('deleteVoicemail: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({statusCode: 204});
       await wxCallBackendConnector.deleteVoicemail(messageId);
 
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.DELETE,
         uri: `${voiceMessagesUri}/${messageId}`,
-        headers: authHeaders,
+        headers: {},
       });
     });
 
-    it('getVMTranscript: adds the authorization header when in fedramp', async () => {
+    it('getVMTranscript: leaves the token to the SDK auth interceptor in fedramp', async () => {
       webex.request.mockResolvedValueOnce({
         statusCode: 200,
         body: {cloudTranscriptionContent: {status: 'PENDING'}},
@@ -1106,7 +1131,7 @@ describe('Voicemail webex call Backend Connector Test case', () => {
       expect(webex.request).toBeCalledOnceWith({
         method: HTTP_METHODS.GET,
         uri: `${voiceMessagesUri}/${messageId}`,
-        headers: authHeaders,
+        headers: {},
       });
     });
   });

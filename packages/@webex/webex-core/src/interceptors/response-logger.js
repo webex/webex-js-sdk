@@ -55,10 +55,16 @@ export default class ResponseLoggerInterceptor extends Interceptor {
 
     if (process.env.ENABLE_VERBOSE_NETWORK_LOGGING) {
       logger.info('timestamp (end): ', now.getTime(), now.toISOString());
-      if (containsVoicemailSecret(options.uri) || containsVoicemailSecret(response.body)) {
+      if (isBuffer(response.body) || typeof response.body === 'string') {
+        logger.info(
+          'Response: ',
+          containsVoicemailSecret(options.uri) ||
+            (typeof response.body === 'string' && containsVoicemailSecret(response.body))
+            ? '[REDACTED]'
+            : 'Not printed, it`s probably a file'
+        );
+      } else if (containsVoicemailSecret(options.uri) || containsVoicemailSecret(response.body)) {
         logger.info('Response: ', '[REDACTED]');
-      } else if (typeof response.body === 'string' || isBuffer(response.body)) {
-        logger.info('Response: ', 'Not printed, it`s probably a file');
       } else if (typeof response.body === 'object') {
         try {
           logger.info('Response: ', util.inspect(omit(response.body, 'features'), {depth: null}));
@@ -87,8 +93,13 @@ export default class ResponseLoggerInterceptor extends Interceptor {
 
     if (process.env.ENABLE_VERBOSE_NETWORK_LOGGING) {
       logger.info('timestamp (end): ', now.getTime(), now.toISOString());
-      if (containsVoicemailSecret(options.uri) || containsVoicemailSecret(reason.body)) {
+      if (
+        containsVoicemailSecret(options.uri) ||
+        (!isBuffer(reason.body) && containsVoicemailSecret(reason.body))
+      ) {
         logger.error('Response: ', '[REDACTED]');
+      } else if (isBuffer(reason.body)) {
+        logger.error('Response: ', 'Not printed, it`s probably a file');
       } else {
         try {
           logger.error('Response: ', util.inspect(reason.body, {depth: null}));

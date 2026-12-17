@@ -25,25 +25,46 @@ describe('Request shim', () => {
       assert.equal(options.headers.Authorization, 'Basic dGVzdDpwdw==');
     });
 
-    it('does not log a presigned voicemail URL', () => {
+    it('does not log a presigned voicemail URL', async () => {
       const signedUrl = 'https://storage.example/vm?X-Amz-Signature=secret';
       const messages = [];
-      const options = {
+
+      window.XMLHttpRequest = class FakeXMLHttpRequest {
+        constructor() {
+          this.upload = new EventEmitter();
+          this.status = 0;
+          this.readyState = 0;
+          this.response = '';
+        }
+
+        open() {}
+
+        setRequestHeader() {}
+
+        getAllResponseHeaders() {
+          return '';
+        }
+
+        send() {
+          this.status = 200;
+          this.readyState = 4;
+          this.response = 'ok';
+          this.onload();
+        }
+      };
+
+      await request({
         uri: signedUrl,
         method: 'GET',
         headers: {},
+        cors: false,
         upload: new EventEmitter(),
+        download: new EventEmitter(),
         logger: {
           debug: (message) => messages.push(message),
           warn: (message) => messages.push(message),
         },
-      };
-
-      try {
-        request(options);
-      } catch (error) {
-        // The stub transport may stop after the log line.
-      }
+      });
 
       const logged = messages.join('\n');
 
