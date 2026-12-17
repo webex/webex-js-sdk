@@ -50,42 +50,13 @@ import {
   MARK_AS_UNREAD,
   MESSAGE_MEDIA_CONTENT,
   VOICE_MESSAGING_MESSAGES,
+  XSI_VOICE_MESSAGE_PATH_REGEX,
   NO_VOICEMAIL_MSG,
   NO_VOICEMAIL_STATUS_CODE,
   RADIX_RAND,
   PREFIX,
   METHODS,
 } from './constants';
-
-/**
- * Fixed relative XSI voicemail-message path shape:
- * `/v2.0/user/{userId}/VoiceMessagingMessages/{messageId}`. The raw value is
- * matched exactly as received (no decoding/normalization); percent-encoding,
- * backslashes, whitespace, control characters, `?`/`#`, and any scheme or
- * authority prefix are excluded implicitly because none of those characters
- * are members of the allowed segment character classes below.
- */
-const XSI_VOICE_MESSAGE_PATH_REGEX =
-  /^\/v2\.0\/user\/([A-Za-z0-9._@-]+)\/VoiceMessagingMessages\/([A-Za-z0-9._-]+)$/;
-
-/**
- * Thrown when a `messageId` supplied to a BroadWorks XSI voicemail operation
- * does not match the expected relative XSI voice-message path shape. The
- * message mirrors the existing `${response.status}`-style convention used by
- * every other caught failure in this file, so the existing catch block routes
- * it through `serviceErrorCodeHandler` into the same normalized
- * error-status `VoicemailResponseEvent` shape as any other failure, without
- * ever invoking `fetch`.
- */
-class InvalidVoicemailPathError extends Error {
-  /**
-   * @ignore
-   */
-  constructor() {
-    super(String(UNPROCESSABLE_CONTENT_CODE));
-    this.name = 'InvalidVoicemailPathError';
-  }
-}
 
 /**
  *
@@ -359,7 +330,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
    * `xsiEndpoint` and fetched.
    *
    * @param messageId - The raw messageId to validate.
-   * @throws {InvalidVoicemailPathError} When messageId is not a valid relative XSI voice-message path.
+   * @throws {Error} With the unprocessable-content status for an invalid message path.
    */
   private validateXsiMessagePath(messageId: string): void {
     const match =
@@ -368,7 +339,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     const isTraversalSegment = (segment?: string) => segment === '.' || segment === '..';
 
     if (!match || isTraversalSegment(userSegment) || isTraversalSegment(messageSegment)) {
-      throw new InvalidVoicemailPathError();
+      throw new Error(String(UNPROCESSABLE_CONTENT_CODE));
     }
   }
 

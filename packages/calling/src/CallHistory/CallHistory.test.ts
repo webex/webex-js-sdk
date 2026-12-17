@@ -93,7 +93,7 @@ describe('Call history tests', () => {
 
     // Verify logs were called with correct information
     expect(infoSpy).toHaveBeenCalledWith(
-      'invoking with days=7, limit=2000, sort=ASC, sortBy=startTime',
+      'invoking with days=7, limit=500, sort=ASC, sortBy=startTime',
       {file: CALL_HISTORY_FILE, method: METHODS.GET_CALL_HISTORY_DATA}
     );
     expect(errorSpy).toHaveBeenCalledWith(
@@ -120,7 +120,7 @@ describe('Call history tests', () => {
 
     // Verify logs were called with correct information
     expect(infoSpy).toHaveBeenCalledWith(
-      'invoking with days=0, limit=0, sort=ASC, sortBy=startTime',
+      'invoking with days=0, limit=1, sort=ASC, sortBy=startTime',
       {file: CALL_HISTORY_FILE, method: METHODS.GET_CALL_HISTORY_DATA}
     );
     expect(errorSpy).toHaveBeenCalledWith(
@@ -859,6 +859,36 @@ describe('Call history tests', () => {
       const callArgs = webexRequestSpy.mock.calls[0][0];
 
       expect(callArgs.uri).toContain('&limit=50');
+    });
+
+    it.each([
+      [0, 15],
+      [7, 8],
+      [1.9, 14],
+      [-1, 15],
+      [NaN, 5],
+      [Infinity, 5],
+      [Number.MAX_SAFE_INTEGER, 5],
+      ['invalid', 5],
+    ])('uses a whole calendar-day window for %p days', async (inputDays, expectedDay) => {
+      const now = new Date(2026, 0, 15, 12);
+      const expected = new Date(2026, 0, expectedDay, 12);
+
+      jest.useFakeTimers().setSystemTime(now);
+      try {
+        await callHistory.getCallHistoryData(
+          inputDays as number,
+          50,
+          SORT.DEFAULT,
+          SORT_BY.DEFAULT
+        );
+
+        const {uri} = webexRequestSpy.mock.calls[0][0];
+
+        expect(new URL(uri).searchParams.get('from')).toBe(expected.toISOString());
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('a typical in-range limit produces a byte-identical query as before clamping', async () => {

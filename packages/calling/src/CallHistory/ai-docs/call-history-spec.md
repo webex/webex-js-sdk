@@ -176,7 +176,7 @@ The `CallHistory` constructor accepts:
 
 | Parameter | Type | Default | Description |
 | --------- | ---- | ------- | ----------- |
-| `days` | `number` | `10` | Number of days of history to fetch |
+| `days` | `number` | `10` | Whole calendar days to look back. Finite values are floored and negatives become zero. Non-finite, non-number, or unrepresentable values use the default. |
 | `limit` | `number` | `50` | Maximum number of records to return; clamped to `[MIN_LIMIT, MAX_LIMIT]` before the Janus query (see below) |
 | `sort` | `SORT` | `SORT.DEFAULT` | Sort order (ASC/DESC); values outside the `SORT` enum fall back to `SORT.DEFAULT` |
 | `sortBy` | `SORT_BY` | `SORT_BY.DEFAULT` | Sort field (startTime/endTime); values outside the `SORT_BY` enum fall back to `SORT_BY.DEFAULT` |
