@@ -1289,6 +1289,10 @@ describe('Utils', () => {
     it('returns false for an array (which isRecord accepts but isTypedFrame rejects)', () => {
       expect(Utils.isTypedFrame(['x'])).toBe(false);
     });
+
+    it('returns false for an object with an empty-string type field', () => {
+      expect(Utils.isTypedFrame({type: ''})).toBe(false);
+    });
   });
 
   describe('isAllowedUrlHost', () => {

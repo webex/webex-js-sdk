@@ -119,7 +119,7 @@ export default class TaskManager extends EventEmitter {
       (task as Task).invalidateForRegionRecovery();
       this.removeTaskFromCollection(task);
     }
-    this.taskCollection = {};
+    this.taskCollection = Object.create(null);
   }
 
   public handleRealtimeWebsocketEvent(event: string) {

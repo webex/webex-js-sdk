@@ -27,9 +27,9 @@ import {SYSTEM_EVENTS, type DialPlan, type SystemRegionSwitch} from '../config/t
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
-/** Returns whether a value is a non-null object with a string `type` field (a valid WS frame). */
+/** Returns whether a value is a non-null object with a non-empty string `type` field (a valid WS frame). */
 export const isTypedFrame = (value: unknown): value is Record<string, unknown> & {type: string} =>
-  isRecord(value) && typeof value.type === 'string';
+  isRecord(value) && typeof value.type === 'string' && value.type.length > 0;
 
 /** @internal Validates the fields of a system region-switch notification. */
 export const normalizeRegionSwitch = (

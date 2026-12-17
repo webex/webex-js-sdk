@@ -2861,6 +2861,14 @@ describe('TaskManager', () => {
     expect(taskManager.getTask(taskId)).not.toBe(oldTask);
   });
 
+  it('preserves null-prototype on taskCollection after invalidateRegionalTasks', () => {
+    taskManager.taskCollection[taskId] = new Voice(contactMock, taskDataMock);
+
+    taskManager.invalidateRegionalTasks();
+
+    expect(Object.getPrototypeOf(taskManager.taskCollection)).toBeNull();
+  });
+
   it('test call listeners being switched off on call end', () => {
     webSocketManagerMock.emit('message', JSON.stringify(initalPayload));
 
