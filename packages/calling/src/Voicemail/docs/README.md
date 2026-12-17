@@ -213,7 +213,7 @@ XSI JSON format. Access values as `message.messageId.$`, `message.time.$`, etc.
 | `MetricManager` (`metrics-internal`) | Voicemail success and error metrics (`MOD-011`) | Submission is fire-and-forget through the metrics plugin |
 | Hydra (`hydra-http`) | People search for WXC contact resolution | A failed lookup is handled by the shared contact helpers |
 | CXAPI `telephony/voiceMessages` | WXC list, message metadata, summary, mark read, mark unread, and delete | Rejections and non-OK statuses become failure responses (`MOD-012`) |
-| XSI Actions `VoiceMessagingMessages` and `MessageSummary` | BWRKS list, content, mark, delete, summary, and transcript | Rejections and non-OK statuses become failure responses (`MOD-012`) |
+| XSI Actions `VoiceMessagingMessages` | BWRKS list, content, mark, and delete. Summary and transcript return null and do not call XSI | Rejections and non-OK statuses become failure responses (`MOD-012`) |
 | BroadWorks token proxy `broadworksIdpProxy` (`broadworks-http`) and the WDM devices list | BWRKS bearer token and XSI endpoint | A token failure makes `init()` resolve 401 |
 | UCM voicemail gateway, service `ucmgmt-gateway` (`ucm-gateway-http`) | UCM list, content, mark, and delete | Rejections become failure responses |
 | SCIM identity search (`contacts-service-http`) | WXC contact resolution by `userExternalId` | Handled by the shared contact helpers |
