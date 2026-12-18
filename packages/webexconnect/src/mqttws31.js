@@ -985,12 +985,11 @@ Paho.MQTT = (function (global) {
 		delete this._traceBuffer;
 	};
 
-	ClientImpl.prototype._doConnect = function (wsurl) { 	        
-		// When the socket is open, this client will send the CONNECT WireMessage using the saved parameters. 
-		if (this.connectOptions.useSSL) {
-		    var uriParts = wsurl.split(":");
-		    uriParts[0] = "wss";
-		    wsurl = uriParts.join(":");
+	ClientImpl.prototype._doConnect = function (wsurl) {
+		// When the socket is open, this client will send the CONNECT WireMessage using the saved parameters.
+		// TLS is not negotiable: a plaintext WebSocket is never opened, whatever the caller supplied.
+		if (wsurl.indexOf("wss://") !== 0) {
+			throw new Error(format(ERROR.INVALID_ARGUMENT, [wsurl, "wsurl"]));
 		}
 		this.connected = false;
 		if (this.connectOptions.mqttVersion < 4) {
@@ -1594,11 +1593,11 @@ Paho.MQTT = (function (global) {
 			throw new Error(format(ERROR.INVALID_TYPE, [typeof host, "host"]));
 	    
 	    if (arguments.length == 2) {
-	        // host: must be full ws:// uri
+	        // host: must be full wss:// uri
 	        // port: clientId
 	        clientId = port;
 	        uri = host;
-	        var match = uri.match(/^(wss?):\/\/((\[(.+)\])|([^\/]+?))(:(\d+))?(\/.*)$/);
+	        var match = uri.match(/^(wss):\/\/((\[(.+)\])|([^\/]+?))(:(\d+))?(\/.*)$/);
 	        if (match) {
 	            host = match[4]||match[2];
 	            port = parseInt(match[7]);
@@ -1617,7 +1616,7 @@ Paho.MQTT = (function (global) {
 				throw new Error(format(ERROR.INVALID_TYPE, [typeof path, "path"]));
 			
 			var ipv6AddSBracket = (host.indexOf(":") != -1 && host.slice(0,1) != "[" && host.slice(-1) != "]");
-			uri = "ws://"+(ipv6AddSBracket?"["+host+"]":host)+":"+port+path;
+			uri = "wss://"+(ipv6AddSBracket?"["+host+"]":host)+":"+port+path;
 		}
 
 		var clientIdLength = 0;
@@ -1698,7 +1697,6 @@ Paho.MQTT = (function (global) {
 		 *                    The default value of 60 seconds is assumed if not set.
 		 * @param {boolean} connectOptions.cleanSession - if true(default) the client and server 
 		 *                    persistent state is deleted on successful connect.
-		 * @param {boolean} connectOptions.useSSL - if present and true, use an SSL Websocket connection.
 		 * @param {object} connectOptions.invocationContext - passed to the onSuccess callback or onFailure callback.
 		 * @param {function} connectOptions.onSuccess - called when the connect acknowledgement 
 		 *                    has been received from the server.
@@ -1714,7 +1712,7 @@ Paho.MQTT = (function (global) {
 		 * <li>errorMessage text describing the error.      
 		 * </ol>
 		 * @config {Array} [hosts] If present this contains either a set of hostnames or fully qualified
-		 * WebSocket URIs (ws://example.com:1883/mqtt), that are tried in order in place 
+		 * secure WebSocket URIs (wss://example.com:8884/mqtt), that are tried in order in place 
 		 * of the host and port paramater on the construtor. The hosts are tried one at at time in order until
 		 * one of then succeeds.
 		 * @config {Array} [ports] If present the set of ports matching the hosts. If hosts contains URIs, this property
@@ -1730,7 +1728,6 @@ Paho.MQTT = (function (global) {
 									   willMessage:"object", 
 									   keepAliveInterval:"number", 
 									   cleanSession:"boolean", 
-									   useSSL:"boolean",
 									   invocationContext:"object", 
 									   onSuccess:"function", 
 									   onFailure:"function",
@@ -1780,7 +1777,7 @@ Paho.MQTT = (function (global) {
 				for (var i = 0; i<connectOptions.hosts.length; i++) {
 					if (typeof connectOptions.hosts[i] !== "string")
 						throw new Error(format(ERROR.INVALID_TYPE, [typeof connectOptions.hosts[i], "connectOptions.hosts["+i+"]"]));
-					if (/^(wss?):\/\/((\[(.+)\])|([^\/]+?))(:(\d+))?(\/.*)$/.test(connectOptions.hosts[i])) {
+					if (/^(wss):\/\/((\[(.+)\])|([^\/]+?))(:(\d+))?(\/.*)$/.test(connectOptions.hosts[i])) {
 						if (i == 0) {
 							usingURIs = true;
 						} else if (!usingURIs) {
@@ -1808,7 +1805,7 @@ Paho.MQTT = (function (global) {
 						var port = connectOptions.ports[i];
 						
 						var ipv6 = (host.indexOf(":") != -1);
-						uri = "ws://"+(ipv6?"["+host+"]":host)+":"+port+path;
+						uri = "wss://"+(ipv6?"["+host+"]":host)+":"+port+path;
 						connectOptions.uris.push(uri);
 					}
 				} else {
