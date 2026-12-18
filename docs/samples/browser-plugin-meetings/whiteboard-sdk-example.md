@@ -40,6 +40,7 @@ function attachWhiteboard(meeting, container, renderState, reportError) {
     'meeting:stoppedSharingRemote',
     'meeting:actionsUpdate',
     'meeting:meetingInfoAvailable',
+    'meeting:self:guestAdmitted',
     'meeting:reconnectionSuccess',
   ];
   let editor;
@@ -125,9 +126,10 @@ function attachWhiteboard(meeting, container, renderState, reportError) {
 ```
 
 The Start event sends the presenter and viewers through the same refresh function. The first
-refresh after join covers a board already being presented. When the app reveals the editor after
-it was hidden, call `refresh()` again so `open()` can measure the frame. Call `dispose()` when
-switching meetings. The [Meetings sample](index.html) also demonstrates
+refresh after join covers a board already being presented. For a participant who waits in the lobby,
+`meeting:self:guestAdmitted` runs the same refresh when the host admits them. When the app reveals
+the editor after it was hidden, call `refresh()` again so `open()` can measure the frame.
+Call `dispose()` when switching meetings. The [Meetings sample](index.html) also demonstrates
 error messages, collapsed panels, remote preview, and reconnect behavior. [Sample controller](whiteboard.js)
 
 ## Hosted acceptance
@@ -144,7 +146,9 @@ editor's parent-origin policy on that URL. Record the origin and build revision 
 3. Check drawing in both directions, persisted content after reopening, and reconnect. Have an
    eligible participant join after the board is already shared. Verify that the current board
    opens automatically and **New Whiteboard** becomes available when their sharing permission
-   resolves. Click it and verify that everyone switches to the newly confirmed board.
+   resolves. Repeat with the host admitting the participant from the lobby and verify that a single
+   **Join Meeting** click is enough. Click **New Whiteboard** and verify that everyone switches to the
+   newly confirmed board.
 4. Repeat with a published screen share. For an eligible participant, verify that **New Whiteboard**
    remains available and its note explains that it can replace the active share. Click it without
    an extra confirmation or a preliminary Stop. Both samples must switch only when Locus confirms

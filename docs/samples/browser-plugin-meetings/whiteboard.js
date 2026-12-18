@@ -345,6 +345,8 @@ window.createMeetingWhiteboardControls = function createMeetingWhiteboardControl
       reconcile();
     }));
     listen('meeting:actionsUpdate', reconcile);
+    // Admission can change whiteboard availability while the presentation stays the same.
+    listen('meeting:self:guestAdmitted', () => queueMicrotask(reconcile));
     ['meeting:self:isSharingBlocked', 'meeting:self:brbUpdate', 'meeting:self:rolesChanged',
       'meeting:breakouts:update', 'meeting:breakouts:leave', 'meeting:meetingInfoAvailable'].forEach((event) =>
       listen(event, () => {
