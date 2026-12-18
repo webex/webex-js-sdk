@@ -23,6 +23,14 @@ registerInternalPlugin('board', Board, {
         direction: 'inbound',
 
         test(ctx, options) {
+          const service = ctx.webex.internal.services.getServiceFromUrl(
+            get(options, 'options.uri')
+          );
+
+          if (!service || service.name !== 'board') {
+            return Promise.resolve(false);
+          }
+
           // we must have items
           if (!has(options, 'body.items') || options.body.items.length === 0) {
             return Promise.resolve(false);

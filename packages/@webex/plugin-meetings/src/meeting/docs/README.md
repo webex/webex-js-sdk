@@ -163,6 +163,7 @@ TypeScript source with Mocha, Sinon, and `@webex/test-helper-chai` unit tests: `
 | `meeting-api` | SDK / telephony/move | `usePhoneAudio()`, `disconnectPhoneAudio()`, `moveTo()`, `moveFrom()`, `sendDTMF()`, `sipCallOut()`, and `cancelSipCallOut()` | Switch audio devices/meetings and operate PSTN/SIP signaling within the current meeting. | Preserve correlation/participant context and direct request failures. | `src/meeting/index.ts`, `src/meeting/request.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
 | `meeting-api` | SDK / meeting controls | `startRecording()`, `stopRecording()`, `pauseRecording()`, `resumeRecording()`, `setMuteOnEntry()`, `setDisallowUnmute()`, `setMuteAll()`, `lockMeeting()`, `unlockMeeting()`, `changeVideoLayout()`, and `setRemoteQualityLevel()` | Delegate recording, meeting-control, layout, and remote-quality actions to their owning controller/request. | Preserve capability checks, action values, and service-vs-Locus routing. | `src/meeting/index.ts`, `src/recording-controller/index.ts`, `src/controls-options-manager/index.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
 | `meeting-api` | SDK / share/publication | `startWhiteboardShare()`, `stopWhiteboardShare()`, `enableMusicMode()`, `setSendNamedMediaGroup()`, `publishStreams()`, and `unpublishStreams()` | Start/stop whiteboard sharing and configure/publish/unpublish local media-core streams. | Preserve explicit stream lists, publication state, and share cleanup reasons. | `src/meeting/index.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
+| `meeting-api` | SDK / whiteboard | `meeting.whiteboard.getState()`, `createAndShare()`, `open({iframe})`, `stopSharing()`, and `close()` | Read whiteboard controls and manage the board presented in a joined meeting. Floor confirmation and editor readiness each have their own result. | Reuse existing meeting share events. The app mounts and removes its iframe. Local Close preserves the shared board. Live actions require approved editor and service adapters. | `src/meeting/whiteboard.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
 | `meeting-api` | SDK / stage/LLM/data channel | `setStage()`, `unsetStage()`, `notifyHost()`, `updateLLMConnection()`, `isLLMConnected()`, `getLLMLocusUrl()`, `setLLMChannelDataToken()`, `refreshDataChannelToken()`, and `getDataChannelTokenType()` | Manage stage synchronization, host notification, and meeting data-channel authorization/connection state. | Preserve stage payload options and token-type selection; `refreshDataChannelToken()` logs request failure and resolves `null` rather than rejecting. `updateLLMConnection()` still disconnects/cleans up a mismatched or not-joined existing `llmChannel` first, but requires the meeting to be joined and `locusInfo.url` and `locusInfo.info.datachannelUrl` to both be populated before creating or registering a *new* `llmChannel`; otherwise it resolves `undefined` without creating one, and `handleDataChannelUrlChange()` re-invokes it once `MEETING_INFO_UPDATED` supplies the real `datachannelUrl`. | `src/meeting/index.ts`, `src/meeting/request.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
 | `meeting-api` | exported helper classes | `BrbState.enable()` / `handleServerBrbUpdate()`; `LocusMediaRequest.send()` / `isConfluenceCreated()` / `downgradeFromMultistreamToTranscoded()`; `MuteState.init()`, `handleLocalStreamChange()`, `enable()`, `handleLocalStreamMuteStateChange()`, `applyClientStateLocally()`, `handleServerRemoteMuteUpdate()`, `handleServerLocalUnmuteRequired()`, `isMuted()`, `isRemotelyMuted()`, `isUnmuteAllowed()`, and `isLocallyMuted()` | Separate BRB, mute, and Locus-media mechanics from the main Meeting facade. | Preserve helper state transitions and media-request contract shapes. | `src/meeting/brbState.ts`, `src/meeting/locusMediaRequest.ts`, `src/meeting/muteState.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
 | `locus-http` | exported request adapter | `MeetingRequest.joinMeeting()`, `getLocusDTO()`, `prepareLeaveMeetingRequestOptions()`, `leaveMeeting()`, `buildLeaveMeetingRequestOptions()`, `acknowledgeMeeting()`, `lockMeeting()`, `declineMeeting()`, `changeMeetingFloor()`, `sendDTMF()`, `changeVideoLayout()`, `endMeetingForAll()`, `keepAlive()`, `sendReaction()`, `extendMeeting()`, `toggleReactions()`, `getLocusStatusByUrl()`, `setBrb()`, `setPostMeetingDataConsent()`, `synchronizeStage()`, `notifyHost()`, `sipCallOut()`, `cancelSipCallOut()`, and `fetchDatachannelToken()` | Provide the direct Locus/request boundary used by Meeting operations. | Preserve per-method HTTP outcomes: missing data-channel token inputs reject, while a token transport failure is caught and resolves `null`; other adapters retain their implemented response/rejection behavior. | `src/meeting/request.ts` | [architecture](../../../docs/architecture.md#public-and-consumer-surfaces) |
@@ -173,6 +174,110 @@ Provided contract IDs: `meeting-api`, `meetings-events`, and `locus-http`. They 
 [package architecture](../../../docs/architecture.md#public-and-consumer-surfaces), and registered in
 `.sdd/manifest.json`. `Meeting` is exported from `src/index.ts`; `MeetingRequest`,
 `LocusMediaRequest`, and the helper classes are reached through a Meeting instance.
+
+The SDK confirms a new board against the presenting device reported on the granted Locus
+whiteboard floor. When Locus omits the device, the SDK can still identify the board for a viewer.
+It requires the device to confirm the creator's share operation.
+
+The SDK entry registers Board for both sample bundle modes. On a secure HTTPS app origin supported by
+the hosted editor, `open()` follows the board shared through Locus. SDK service discovery resolves
+`webex-devices-client` to the trusted production editor origin `https://whiteboard.webex.com`.
+The iframe sends an origin-only referrer. Each signed-in viewer's SDK handles Board authorization,
+content, and realtime traffic. A missing or incompatible deployment leaves Open unavailable.
+The editor applies its own parent-origin policy after signaling readiness. If it sends no host
+request or loading callback after the SDK posts context, Open times out at `editor-context`. Preview
+deployments need an origin trusted by the editor as well as secure HTTPS.
+
+The editor's built-in PDF download uses the private `warhol-download` capability. The SDK checks
+that the iframe's board is still the confirmed presentation, then uses the authenticated device's
+WDM `enable-whiteboard-save-as-pdf` setting and the meeting's separate `externalUserWBSave` policy.
+An omitted setting uses the service default after the settings record and both organizations are
+known. An explicit WDM denial also applies when the Web Client's rollout feature flag is absent.
+The editor reads the capability during initialization and generates the file locally. Verify
+policy changes by opening a new editor. Customer applications use the existing `open()` API.
+
+`getState()` reads the committed presentation and current permissions synchronously. The UI consumes
+`status`, `hasShare`, `canStartSharing`, `canStopSharing`, and `startBlockedReason`. During
+`synchronizing`, keep the last confirmed editor while the SDK recovers. The [customer integration
+example](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md) uses
+the same facade and events as the Meetings sample.
+
+Viewing an active board and starting a new board use separate permissions. After joining, the SDK
+can fetch missing start permissions on first access to `meeting.whiteboard`, including when the
+presentation is synchronizing or no board has been shared. It coalesces lookups for the joined
+Locus, retries one transient failure, and ignores responses from a departed meeting. A failed
+lookup leaves starting unavailable and preserves access to confirmed shares. The SDK requires the Locus
+`SHARE_WHITEBOARD` display hint and a participant policy response. An omitted or null
+`supportWhiteboard` field within a received policy response uses the service default. Explicit
+participant and meeting restrictions still apply.
+
+The production start route uses the approved editor on a trusted HTTPS `*.webex.com` app origin.
+An eligible `createAndShare()` request creates a fresh board and can replace an active screen share
+or whiteboard. The currently presenting participant and other eligible participants use the same
+action. The SDK checks the current board, presenter, device, and pending link before creating or
+granting a replacement. Locus receives one grant request with delayed status retry disabled and decides the outcome of requests that
+race after those checks. The current board stays visible until Locus confirms the new board,
+participant, and device. The SDK holds an authorization that is still referenced by a pending link.
+After confirmation, the outgoing editor has up to two seconds to finish writes to its own board
+before the new editor opens. Meeting teardown or loss of the confirmed share ends that window.
+Hosted `stopSharing()` uses the meeting-level [Locus whiteboard release](https://github.com/WebexServices/locus/blob/5659a77fc936648717165858378bda5d4488a818/docs/source/api/in-meeting-requests/mediashares/floor/release-floor.rst#L7-L36).
+The app reads `canStopSharing` to enable Close for all on the presenting device. The SDK checks
+the captured board and presenter device and rejects release when a replacement is already linking.
+Locus applies the release to the board active at processing time. A replacement granted after
+the SDK's checks can also close. The app follows the confirmed share event to close its editor.
+The SDK sends a release without a delayed Locus status retry and only revokes its own authorization.
+The [Web Client menu handler](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/callClient/src/components/In-call/CallControls/CallControlsMenu/index.tsx#L103-L158)
+allows eligible participants to start a new board during an active share. Its
+[create/share action](https://github.com/WebexServices/webex-web-client/blob/f56e345b3ce18e217c3d30848ab024c28a1cda22/src/state/whiteboards/actions.js#L197-L203)
+dispatches a release and a start for whiteboard replacement. The SDK requests the new grant directly
+so an unsuccessful replacement can leave the previous board presented.
+Requests with uncertain outcomes require reconciliation before the SDK can send another mutation.
+Authorization cleanup retains the operation's exact grant until its revoke request succeeds.
+A definitive authorization refusal can be retried against the same saved board. A second Stop
+after confirmed release can retry failed cleanup without releasing the floor again. If the bounded
+cleanup wait expires while the revoke is still pending, retries wait on the same request.
+A hosted preview requires a parent origin approved by the editor. The
+[customer example acceptance steps](../../../../../../docs/samples/browser-plugin-meetings/whiteboard-sdk-example.md#hosted-acceptance)
+cover whiteboard-to-whiteboard, screen-to-board, and board-to-screen transitions, competing starts,
+presenter release, and both media modes. Record the tested origin and build with the result.
+
+`WEBEX_LOCAL_WHITEBOARD_TEST=1` enables the development server's isolated meeting test at
+`https://localhost:8000/samples/browser-plugin-meetings/`. Use a regular non-Space meeting. Each
+participant must join with a distinct signed-in account.
+Each browser's SDK authenticates its own Board and Mercury operations. The hosted integration
+editor gets board data through the frame bridge. End the test through the normal meeting controls.
+The sample enables New Whiteboard when Webex grants the participant whiteboard sharing permission
+and the active integration supports the request. The localhost pilot still requires screen sharing
+to end first; screen-share takeover is supported only by the hosted route. The sample and SDK use the same start decision for
+sharing restrictions, external organization policy, away status, and the interpreter role. The pilot
+starts boards in the main meeting session. An eligible participant can replace the board that is
+currently shared. The adapter compares the observed board, presenter, and device before sending a
+single grant for the new board. Participants switch when Locus confirms that grant. Locus decides the
+outcome of concurrent grants received after the adapter's comparison. The sample opens the shared
+board automatically on share updates, join, and reconnect. The device that started the board can use
+Close for all while the joined participants meet these conditions and screen sharing is idle. The adapter rechecks
+the current board and device before sending the same floor release as the Web Client. Each
+participant closes the editor on the confirmed meeting update. The saved board remains available.
+Open failures distinguish Board registration, socket route validation, and connection setup, and
+may include an HTTP status. The SDK checks Board-provided socket destinations against Webex
+service discovery or the registered device's Mercury origin. An editor retry retires its earlier
+connection before opening a new one. The SDK removes only the owned channel even if socket cleanup
+fails. After a Mercury reconnect or a sequence gap on a connected socket, the editor fetches a
+fresh saved snapshot of the same board. Activity received on a retired socket or before the gap
+is discarded even if its decryption completes later. Incoming activity follows socket arrival
+order and outgoing activity follows editor request order. A failed or stalled live update triggers
+snapshot recovery. A permanent Board socket loss or an editor document reload retires the local
+editor and leaves the meeting running. Writes from one SDK client stay in order
+across editor timeouts and reopens. If a save is still pending, the editor can load the saved
+snapshot and receive incoming activity. The SDK rejects outbound edits until that request settles
+and the editor loads a fresh snapshot. A participant who joined through signaling alone can
+recover the board through its Mercury connection while Locus still confirms meeting membership.
+Automatic meeting media recovery requires a current device media session and a WebRTC connection.
+If Locus reports that this device left with `INACTIVE` or `MEDIA_RELEASED` and media recovery is
+unavailable, the SDK emits `meeting:self:left` with the device reason. The sample displays that
+reason and allows the participant to rejoin through the normal meeting flow. The sample keeps the
+read-only whiteboard video visible until its interactive editor is ready. Ordinary remote screen
+sharing continues to use its existing player and audio controls.
 
 Emitted events (`meetings-events`). Current source emits or forwards these observable literals for
 this operation boundary. Preserve literal values, scope, payload shape, and emission timing; a

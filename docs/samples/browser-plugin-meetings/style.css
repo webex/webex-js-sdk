@@ -89,6 +89,42 @@ button.btn-code {
   height: 0;
 }
 
+#screenshare-toggle:focus-visible {
+  outline: 2px solid #005e7d;
+  outline-offset: 3px;
+}
+
+.whiteboard-controls {
+  margin-top: 1rem;
+}
+
+.whiteboard-controls[inert] {
+  pointer-events: none;
+}
+
+.whiteboard-editor {
+  display: grid;
+  min-width: 0;
+  margin-top: 1rem;
+}
+
+.whiteboard-editor[hidden] {
+  display: none;
+}
+
+#remote-screenshare[hidden] {
+  display: none;
+}
+
+.whiteboard-frame {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: min(65vh, 42rem);
+  min-height: 20rem;
+  border: 1px solid #767676;
+  background: white;
+}
+
 .join-meeting-btn-grid {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;

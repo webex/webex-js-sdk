@@ -84,6 +84,7 @@ import {type FailureResult as MediaConnectionAwaiterFailureResult} from '../medi
 import MeetingStateMachine from './state';
 import {createMuteState} from './muteState';
 import LocusInfo, {LocusLLMEvent} from '../locus-info';
+import MediaSharesUtils from '../locus-info/mediaSharesUtils';
 import Metrics from '../metrics';
 import ReconnectionManager from '../reconnection-manager';
 import ReconnectionNotStartedError from '../common/errors/reconnection-not-started';
@@ -98,6 +99,16 @@ import RecordingUtil from '../recording-controller/util';
 import ControlsOptionsUtil from '../controls-options-manager/util';
 import MediaUtil from '../media/util';
 import {Reactions, SkinTones} from '../reactions/reactions';
+import WhiteboardController, {
+  WhiteboardError,
+  type Whiteboard,
+  type WhiteboardDependencies,
+  type WhiteboardSnapshot,
+  type WhiteboardStartPermission,
+} from './whiteboard';
+import {resolveHostedWhiteboardEditorUrl} from './whiteboard-frame';
+import createHostWhiteboardSession from './whiteboard-host-networking';
+import createWhiteboardSharing from './whiteboard-sharing';
 import PasswordError from '../common/errors/password-error';
 import CaptchaError from '../common/errors/captcha-error';
 import {
@@ -195,6 +206,8 @@ import {LocusDTO, LocusErrorCodes} from '../locus-info/types';
 import AIEnableRequest from '../aiEnableRequest';
 
 // default callback so we don't call an undefined function, but in practice it should never be used
+declare const __WEBEX_LOCAL_WHITEBOARD_TEST__: boolean;
+
 const DEFAULT_ICE_PHASE_CALLBACK = () => 'JOIN_MEETING_FINAL';
 
 const LLM_HEALTHCHECK_TIMER_MS = 3 * 60 * 1000;
@@ -607,6 +620,48 @@ export function storeEventForDebugging(
   }
 }
 
+type WhiteboardPermissionLookup = {
+  locusId: string;
+  status: 'requesting' | 'retry-pending' | 'finished' | 'unavailable';
+  retryTimer?: ReturnType<typeof setTimeout>;
+};
+
+const WHITEBOARD_PERMISSION_RETRY_DELAY_MS = 1000;
+const WHITEBOARD_PERMISSION_MAX_RETRY_DELAY_MS = 30000;
+
+/**
+ * @param {any} error The meeting info provider's failure.
+ * @returns {number | undefined} A bounded retry delay for a transient failure.
+ */
+function getWhiteboardPermissionRetryDelay(error): number | undefined {
+  if (
+    error instanceof MeetingInfoV2PolicyError ||
+    error instanceof MeetingInfoV2JoinWebinarError ||
+    error instanceof MeetingInfoV2JoinForbiddenError ||
+    error instanceof MeetingInfoV2PasswordError ||
+    error instanceof MeetingInfoV2CaptchaError
+  ) {
+    return undefined;
+  }
+
+  const statusCode = error?.statusCode;
+
+  if (statusCode === 429) {
+    const retryAfter = error.headers?.['retry-after'];
+    const delay = /^\d+$/.test(retryAfter)
+      ? Number(retryAfter) * 1000
+      : Date.parse(retryAfter) - Date.now();
+
+    if (delay > WHITEBOARD_PERMISSION_MAX_RETRY_DELAY_MS) return undefined;
+
+    return Math.max(WHITEBOARD_PERMISSION_RETRY_DELAY_MS, delay || 0);
+  }
+
+  return !statusCode || statusCode === 408 || (statusCode >= 500 && statusCode < 600)
+    ? WHITEBOARD_PERMISSION_RETRY_DELAY_MS
+    : undefined;
+}
+
 /**
  * @description Meeting is the crux of the plugin
  * @export
@@ -674,6 +729,7 @@ export default class Meeting extends StatelessWebexPlugin {
   // this group of properties is populated via updateMeetingObject() that's registered as a callback with LocusInfo
   isUserUnadmitted?: boolean;
   joinedWith?: any;
+  private currentMediaStatus?: {audio?: unknown; video?: unknown; share?: unknown};
   selfId?: string;
   roles: any[];
   canNotViewTheParticipantList?: boolean;
@@ -772,6 +828,10 @@ export default class Meeting extends StatelessWebexPlugin {
   brbState: BrbState;
   private emittedBreakoutJoinResponseMoveIds: Set<string> = new Set();
   private promisesWaitingForPropUpdate: Record<string, Defer> = {};
+  private whiteboardController?: WhiteboardController;
+  private whiteboardSuspended = false;
+  private whiteboardLifecycle = 0;
+  private whiteboardPermissionLookup?: WhiteboardPermissionLookup;
 
   voiceaListenerCallbacks: object = {
     [VOICEAEVENTS.VOICEA_ANNOUNCEMENT]: (payload: Transcription['languageOptions']) => {
@@ -1470,6 +1530,7 @@ export default class Meeting extends StatelessWebexPlugin {
     this.locusInfo = new LocusInfo(
       {
         updateMeeting: this.updateMeetingObject.bind(this),
+        onLocusSyncApplied: () => this.whiteboardController?.reconcile(),
         syncLatencyTracker: {
           // Compute/store latency timestamps live on CallDiagnosticLatencies, while
           // submitting the client.locus.sync.complete CA event is owned by the metrics
@@ -1896,6 +1957,350 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
+   * @returns {Whiteboard} Whiteboard controls for the current meeting.
+   */
+  get whiteboard(): Whiteboard {
+    if (!this.whiteboardController) {
+      const dependencies: WhiteboardDependencies = {
+        getSnapshot: () => this.getWhiteboardSnapshot(),
+      };
+
+      const browser = typeof window === 'undefined' ? undefined : window;
+      const location = browser?.location;
+      const localPilot =
+        typeof __WEBEX_LOCAL_WHITEBOARD_TEST__ !== 'undefined' &&
+        __WEBEX_LOCAL_WHITEBOARD_TEST__ &&
+        location?.pathname === '/samples/browser-plugin-meetings/' &&
+        location?.origin === 'https://localhost:8000';
+
+      const secureHostedPage = browser?.isSecureContext && location?.protocol === 'https:';
+      const getEditorUrl = () =>
+        localPilot
+          ? new URL('https://whiteboard-int.webex.com/webview.html?iframe=true')
+          : resolveHostedWhiteboardEditorUrl(
+              this.getWebexObject().internal.services.get('webex-devices-client')
+            );
+
+      if (localPilot || (secureHostedPage && location.hostname.endsWith('.webex.com'))) {
+        dependencies.sharing = createWhiteboardSharing(
+          this,
+          dependencies.getSnapshot,
+          localPilot
+            ? {localPilot: true}
+            : {localPilot: false, isEditorAvailable: () => !!getEditorUrl()}
+        );
+      }
+      if (localPilot || secureHostedPage) {
+        dependencies.getEditor = async (boardUrl) => {
+          const webex = this.getWebexObject();
+          const editorUrl = getEditorUrl();
+
+          if (!editorUrl) throw new WhiteboardError('WHITEBOARD_UNAVAILABLE');
+
+          this.refreshWhiteboardStartPermission();
+          const self = this.members.membersCollection.get(this.selfId);
+          const session = createHostWhiteboardSession(webex, boardUrl, self?.name, () =>
+            this.canDownloadWhiteboardPdf(boardUrl)
+          );
+
+          return {
+            url: editorUrl.href,
+            origin: editorUrl.origin,
+            getContext: (_, signal) => session.getContext(signal),
+            hostNetworking: session.networking,
+          };
+        };
+      }
+
+      this.whiteboardController = new WhiteboardController(dependencies);
+
+      if (dependencies.sharing && this.locusId && this.isJoined()) {
+        const {locusId, whiteboardLifecycle} = this;
+
+        queueMicrotask(() => {
+          if (this.locusId === locusId && this.whiteboardLifecycle === whiteboardLifecycle) {
+            this.refreshWhiteboardStartPermission();
+          }
+        });
+      }
+    }
+
+    return this.whiteboardController.facade;
+  }
+
+  /**
+   * Resolves the signed-in participant's export policy for the confirmed board.
+   * @param {string} boardUrl The editor session's board reference.
+   * @returns {boolean} Whether the editor may offer its built-in PDF download.
+   */
+  private canDownloadWhiteboardPdf(boardUrl: string): boolean {
+    const snapshot = this.getWhiteboardSnapshot();
+
+    if (
+      snapshot.status !== 'ready' ||
+      snapshot.hasContentShare ||
+      snapshot.share?.boardUrl !== boardUrl
+    ) {
+      return false;
+    }
+
+    const {device} = this.getWebexObject().internal;
+    const {orgId: meetingOrgId, externalUserWBSave} = this.meetingInfo ?? {};
+    const {registered, orgId, settings} = device ?? {};
+
+    if (
+      !registered ||
+      typeof orgId !== 'string' ||
+      !orgId ||
+      typeof meetingOrgId !== 'string' ||
+      !meetingOrgId ||
+      !settings ||
+      typeof settings !== 'object' ||
+      Array.isArray(settings)
+    ) {
+      return false;
+    }
+
+    const pdfSetting = settings['enable-whiteboard-save-as-pdf'];
+    const value = pdfSetting?.value;
+    // The WDM setting defaults to true when omitted from the registered device's settings.
+    const deviceAllowsDownload =
+      pdfSetting === undefined ||
+      value === true ||
+      (typeof value === 'string' && value.trim().toLowerCase() === 'true');
+
+    return (
+      deviceAllowsDownload &&
+      (meetingOrgId === orgId || externalUserWBSave === undefined || externalUserWBSave === true)
+    );
+  }
+
+  /**
+   * @returns {WhiteboardStartPermission} The current participant's whiteboard start decision.
+   */
+  private getWhiteboardStartPermission(): WhiteboardStartPermission {
+    const self = this.locusInfo?.parsedLocus?.self;
+
+    if (self?.isSharingBlocked) return 'sharing-blocked';
+    if (self?.brb?.enabled) return 'away';
+    if (self?.roles?.includes('INTERPRETER')) return 'interpreter';
+    if (this.breakouts?.sessionType === BREAKOUTS.SESSION_TYPES.BREAKOUT) return 'breakout';
+
+    const {orgId: meetingOrgId, externalUserWBShare} = this.meetingInfo ?? {};
+
+    if (externalUserWBShare === false && meetingOrgId && meetingOrgId !== this.orgId) {
+      return 'external-organization';
+    }
+
+    const supportWhiteboard = this.selfUserPolicies?.supportWhiteboard;
+    const canShareWhiteBoard = this.inMeetingActions?.canShareWhiteBoard;
+
+    if (supportWhiteboard != null && supportWhiteboard !== true) return 'denied';
+    if (this.selfUserPolicies == null || canShareWhiteBoard == null) {
+      return this.whiteboardPermissionLookup?.locusId === this.locusId &&
+        this.whiteboardPermissionLookup?.status === 'unavailable'
+        ? 'unavailable'
+        : 'pending';
+    }
+
+    return canShareWhiteBoard ? 'allowed' : 'denied';
+  }
+
+  /**
+   * Fetch missing sharing permission once a supported meeting has a joined Locus ID.
+   * The lookup can run while the presentation is synchronizing.
+   * Calls to getState() stay synchronous and never initiate a request.
+   * @returns {void}
+   */
+  private refreshWhiteboardStartPermission(): void {
+    if (
+      !this.whiteboardController?.hasSharingAdapter ||
+      !this.locusId ||
+      this.networkStatus === NETWORK_STATUS.DISCONNECTED ||
+      this.conversationUrl
+    ) {
+      return;
+    }
+    if (
+      this.getWhiteboardSnapshot().status === 'unavailable' ||
+      this.getWhiteboardStartPermission() !== 'pending'
+    ) {
+      return;
+    }
+
+    const existing = this.whiteboardPermissionLookup;
+
+    if (existing?.locusId === this.locusId) {
+      if (existing.status === 'retry-pending' && existing.retryTimer === undefined) {
+        this.runWhiteboardPermissionLookup(existing, false);
+      }
+
+      return;
+    }
+
+    this.clearWhiteboardPermissionLookup();
+    const lookup: WhiteboardPermissionLookup = {locusId: this.locusId, status: 'requesting'};
+
+    this.whiteboardPermissionLookup = lookup;
+    this.runWhiteboardPermissionLookup(lookup, true);
+  }
+
+  /**
+   * @param {WhiteboardPermissionLookup} lookup The current joined meeting's lookup.
+   * @param {boolean} mayRetry Whether this is the first attempt.
+   * @returns {Promise<void>}
+   */
+  private async runWhiteboardPermissionLookup(
+    lookup: WhiteboardPermissionLookup,
+    mayRetry: boolean
+  ): Promise<void> {
+    lookup.status = 'requesting';
+    const isCurrent = () =>
+      this.whiteboardPermissionLookup === lookup &&
+      this.locusId === lookup.locusId &&
+      this.isJoined() &&
+      !this.whiteboardSuspended;
+    const needsPermission = () => this.getWhiteboardStartPermission() === 'pending';
+    const {meetingInfo} = this;
+
+    try {
+      await this.fetchMeetingInfoInternal(
+        {
+          destination: this.destination,
+          destinationType: this.destinationType,
+          extraParams: this.meetingInfoExtraParams,
+        },
+        () => isCurrent() && needsPermission() && this.meetingInfo === meetingInfo
+      );
+    } catch (error) {
+      const retryDelay = mayRetry ? getWhiteboardPermissionRetryDelay(error) : undefined;
+
+      if (isCurrent() && needsPermission() && retryDelay !== undefined) {
+        lookup.status = 'retry-pending';
+        lookup.retryTimer = setTimeout(() => {
+          lookup.retryTimer = undefined;
+          if (isCurrent()) this.refreshWhiteboardStartPermission();
+        }, retryDelay);
+
+        return;
+      }
+    }
+
+    if (!isCurrent()) return;
+    if (!needsPermission()) {
+      lookup.status = 'finished';
+
+      return;
+    }
+
+    lookup.status = 'unavailable';
+    LoggerProxy.logger.warn(
+      'Meeting:index#refreshWhiteboardStartPermission --> Whiteboard sharing permission is unavailable.'
+    );
+    Trigger.trigger(
+      this,
+      {file: 'meeting/index', function: 'refreshWhiteboardStartPermission'},
+      EVENT_TRIGGERS.MEETING_ACTIONS_UPDATE,
+      this.inMeetingActions.get()
+    );
+  }
+
+  /** @returns {void} */
+  private clearWhiteboardPermissionLookup(): void {
+    clearTimeout(this.whiteboardPermissionLookup?.retryTimer);
+    this.whiteboardPermissionLookup = undefined;
+  }
+
+  /** @returns {WhiteboardSnapshot} The current authoritative presentation, when available. */
+  private getWhiteboardSnapshot(): WhiteboardSnapshot {
+    if (
+      this.whiteboardSuspended ||
+      !this.isJoined() ||
+      this.isUserUnadmitted ||
+      this.guest ||
+      this.wirelessShare ||
+      this.isLocusCall() ||
+      this.locusInfo?.info?.isWebinar ||
+      this.selfUserPolicies?.supportWhiteboard === false
+    ) {
+      return {status: 'unavailable'};
+    }
+
+    const shares = this.locusInfo?.parsedLocus?.mediaShares;
+    const locusStatus = this.locusInfo?.locusParser?.status;
+
+    if (
+      this.networkStatus === NETWORK_STATUS.DISCONNECTED ||
+      this.isMoveToInProgress ||
+      locusStatus === 'PAUSED' ||
+      locusStatus === 'BLOCKED' ||
+      !shares?.whiteboard ||
+      !shares.content
+    ) {
+      return {status: 'synchronizing'};
+    }
+
+    const {whiteboard: board, content} = shares;
+    const knownDispositions = [null, FLOOR_ACTION.GRANTED, FLOOR_ACTION.RELEASED];
+
+    if (
+      !knownDispositions.includes(board.disposition) ||
+      !knownDispositions.includes(content.disposition)
+    ) {
+      return {status: 'synchronizing'};
+    }
+
+    const granted = board?.disposition === FLOOR_ACTION.GRANTED;
+
+    if (
+      granted &&
+      (typeof board.resourceUrl !== 'string' || typeof board.beneficiaryId !== 'string')
+    ) {
+      return {status: 'synchronizing'};
+    }
+
+    const rawShare = granted
+      ? MediaSharesUtils.extractWhiteboard(this.locusInfo.mediaShares)
+      : null;
+    const {beneficiary, disposition} = rawShare?.floor ?? {};
+    const devices = beneficiary?.devices;
+    const soleDevice = Array.isArray(devices) && devices.length === 1 ? devices[0] : undefined;
+    const presentingDeviceUrl =
+      disposition === FLOOR_ACTION.GRANTED &&
+      rawShare.resourceUrl === board.resourceUrl &&
+      beneficiary?.id === board.beneficiaryId
+        ? beneficiary.deviceUrl ?? soleDevice?.url
+        : undefined;
+
+    return {
+      status: 'ready',
+      share: granted
+        ? {
+            boardUrl: board.resourceUrl,
+            memberId: board.beneficiaryId,
+            deviceId: typeof presentingDeviceUrl === 'string' ? presentingDeviceUrl : undefined,
+          }
+        : null,
+      hasContentShare: content.disposition === FLOOR_ACTION.GRANTED,
+      startPermission: this.getWhiteboardStartPermission(),
+      memberId: this.selfId,
+      deviceId: this.deviceUrl,
+    };
+  }
+
+  /**
+   * Retires local whiteboard work during meeting teardown.
+   * @returns {void}
+   * @internal
+   */
+  resetWhiteboard() {
+    this.whiteboardLifecycle += 1;
+    this.whiteboardSuspended = true;
+    this.clearWhiteboardPermissionLookup();
+    this.whiteboardController?.reset();
+  }
+
+  /**
    * Returns whether this meeting is a Locus CALL
    * @returns {Boolean}
    */
@@ -2127,18 +2532,23 @@ export default class Meeting extends StatelessWebexPlugin {
   /**
    * Internal method for fetching meeting info
    *
+   * @param {object} options
+   * @param {Function} [shouldApplyWhiteboardPermission] Guards background updates for a joined meeting.
    * @returns {Promise}
    */
-  private async fetchMeetingInfoInternal({
-    destination,
-    destinationType,
-    password = null,
-    captchaCode = null,
-    extraParams = {},
-    sendCAevents = false,
-    registrationId = null,
-    classificationId = null,
-  }): Promise<void> {
+  private async fetchMeetingInfoInternal(
+    {
+      destination,
+      destinationType,
+      password = null,
+      captchaCode = null,
+      extraParams = {},
+      sendCAevents = false,
+      registrationId = null,
+      classificationId = null,
+    },
+    shouldApplyWhiteboardPermission?: () => boolean
+  ): Promise<void> {
     try {
       const captchaInfo = captchaCode
         ? {code: captchaCode, id: this.requiredCaptcha.captchaId}
@@ -2159,11 +2569,20 @@ export default class Meeting extends StatelessWebexPlugin {
         classificationId
       );
 
+      if (
+        shouldApplyWhiteboardPermission &&
+        (!info?.body?.permissionToken || info.errors?.length || !shouldApplyWhiteboardPermission())
+      ) {
+        return Promise.resolve();
+      }
+
       this.parseMeetingInfo(info?.body, this.destination, info?.errors);
       this.setMeetingInfo(info?.body, info?.url);
 
       return Promise.resolve();
     } catch (err) {
+      if (shouldApplyWhiteboardPermission) throw err;
+
       this.updateMeetingActions();
 
       if (err instanceof MeetingInfoV2PolicyError) {
@@ -2790,9 +3209,7 @@ export default class Meeting extends StatelessWebexPlugin {
       );
 
       // @ts-ignore - config coming from registerPlugin
-      if (this.config.reconnection.autoRejoin) {
-        this.reconnect();
-      } else {
+      if (!this.config.reconnection.autoRejoin || !this.requestAutomaticMediaReconnect()) {
         Trigger.trigger(
           this,
           {
@@ -2866,6 +3283,10 @@ export default class Meeting extends StatelessWebexPlugin {
    * @memberof Meeting
    */
   private setNetworkStatus(networkStatus?: NETWORK_STATUS) {
+    const reconnected =
+      networkStatus === NETWORK_STATUS.CONNECTED &&
+      this.networkStatus === NETWORK_STATUS.DISCONNECTED;
+
     if (networkStatus === NETWORK_STATUS.DISCONNECTED) {
       Trigger.trigger(
         this,
@@ -2875,10 +3296,7 @@ export default class Meeting extends StatelessWebexPlugin {
         },
         EVENT_TRIGGERS.MEETINGS_NETWORK_DISCONNECTED
       );
-    } else if (
-      networkStatus === NETWORK_STATUS.CONNECTED &&
-      this.networkStatus === NETWORK_STATUS.DISCONNECTED
-    ) {
+    } else if (reconnected) {
       Trigger.trigger(
         this,
         {
@@ -2890,6 +3308,8 @@ export default class Meeting extends StatelessWebexPlugin {
     }
 
     this.networkStatus = networkStatus;
+    this.whiteboardController?.reconcile();
+    if (reconnected) this.refreshWhiteboardStartPermission();
   }
 
   /**
@@ -2902,6 +3322,9 @@ export default class Meeting extends StatelessWebexPlugin {
    */
   private setUpLocusSelfListener() {
     this.locusInfo.on(EVENTS.LOCUS_INFO_UPDATE_SELF, (payload) => {
+      this.whiteboardController?.reconcile();
+      this.refreshWhiteboardStartPermission();
+
       this.members.locusSelfUpdate(payload);
       this.pstnUpdate(payload);
 
@@ -3428,9 +3851,15 @@ export default class Meeting extends StatelessWebexPlugin {
   private setUpLocusMediaSharesListener() {
     // Will get triggered on local and remote share
     this.locusInfo.on(EVENTS.LOCUS_INFO_UPDATE_MEDIA_SHARES, async (payload) => {
+      this.whiteboardController?.reconcile();
+
       const {content: contentShare, whiteboard: whiteboardShare} = payload.current;
       const previousContentShare = payload.previous?.content;
       const previousWhiteboardShare = payload.previous?.whiteboard;
+      const localShareStreams = {
+        audio: this.mediaProperties.shareAudioStream,
+        video: this.mediaProperties.shareVideoStream,
+      };
 
       this.triggerAnnotationInfoEvent(contentShare, previousContentShare);
 
@@ -3511,6 +3940,16 @@ export default class Meeting extends StatelessWebexPlugin {
 
         // update our state before we send out any notifications
         this.shareStatus = newShareStatus;
+
+        if (
+          oldShareStatus === SHARE_STATUS.LOCAL_SHARE_ACTIVE &&
+          newShareStatus === SHARE_STATUS.WHITEBOARD_SHARE_ACTIVE
+        ) {
+          this.unpublishScreenShareForWhiteboard(
+            previousContentShare?.shareInstanceId,
+            localShareStreams
+          );
+        }
 
         // send out "stop" notifications for the old state
         switch (oldShareStatus) {
@@ -4070,9 +4509,9 @@ export default class Meeting extends StatelessWebexPlugin {
         locus_id: this.locusId,
       });
       LoggerProxy.logger.info(
-        'Meeting:index#setUpLocusInfoSelfListener --> MEDIA_INACTIVITY received, reconnecting...'
+        'Meeting:index#setUpLocusInfoSelfListener --> MEDIA_INACTIVITY received'
       );
-      this.reconnect();
+      this.requestAutomaticMediaReconnect();
     });
 
     // There is two stats for mute one is the actual media being sent or received
@@ -4301,6 +4740,11 @@ export default class Meeting extends StatelessWebexPlugin {
     // is not changed by any delta event
     if (object && Object.keys(object).length) {
       Object.keys(object).forEach((key) => {
+        // LocusInfo retains the projection under parsedLocus.mediaShares.
+        if (key === 'whiteboard') {
+          return;
+        }
+
         const previousValue = this[key];
 
         this[key] = object[key];
@@ -5044,6 +5488,7 @@ export default class Meeting extends StatelessWebexPlugin {
   setSelfUserPolicies() {
     this.selfUserPolicies = this.permissionTokenPayload?.permission?.userPolicies;
     this.enforceVBGImagesURL = this.permissionTokenPayload?.permission?.enforceVBGImagesURL;
+    this.whiteboardController?.reconcile();
   }
 
   /**
@@ -5130,6 +5575,7 @@ export default class Meeting extends StatelessWebexPlugin {
     // this.locus = mtgLocus;
     this.mediaConnections = data.mediaConnections;
     this.locusUrl = data.locusUrl;
+    if (this.locusId !== data.locusId) this.clearWhiteboardPermissionLookup();
     this.locusId = data.locusId;
     this.selfId = data.selfId;
     this.mediaId = data.mediaId;
@@ -5374,6 +5820,53 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
+   * Retires the local publication after Locus has replaced its floor with a whiteboard.
+   * The application continues to own the captured streams.
+   * @param {string} shareInstanceId The screen share that ended in the Locus update.
+   * @param {LocalStreams.screenShare} streams The streams captured before application callbacks.
+   * @returns {Promise<void>}
+   */
+  private unpublishScreenShareForWhiteboard(
+    shareInstanceId: string | undefined,
+    streams: NonNullable<LocalStreams['screenShare']>
+  ) {
+    if (shareInstanceId && shareInstanceId !== this.localShareInstanceId) {
+      // A newer local screen share request already owns the publication.
+      return Promise.resolve();
+    }
+
+    this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+    this.floorGrantPending = false;
+    this.localShareInstanceId = null;
+
+    const updates = [];
+
+    // Detach synchronously before notifying the application, which may start another share.
+    if (streams.audio && streams.audio === this.mediaProperties.shareAudioStream) {
+      updates.push(this.setLocalShareAudioStream(undefined));
+    }
+    if (streams.video && streams.video === this.mediaProperties.shareVideoStream) {
+      updates.push(this.setLocalShareVideoStream(undefined));
+    }
+    if (!this.isMultistream && updates.length) {
+      updates.push(this.updateTranscodedMediaConnection());
+    }
+
+    if (!this.mediaProperties.hasLocalShareStream()) {
+      this.statsAnalyzer?.updateMediaStatus({expected: {sendShare: false}});
+    }
+
+    // The server has already ended this floor. Do not use unpublishStreams(), which releases it.
+    return Promise.all(updates)
+      .then(() => undefined)
+      .catch(() => {
+        LoggerProxy.logger.warn(
+          'Meeting:index#unpublishScreenShareForWhiteboard --> Unable to finish local share cleanup'
+        );
+      });
+  }
+
+  /**
    * Stores the reference to a new screen share stream, sets up the required event listeners
    * on it, cleans up previous stream, etc.
    * It also sends the floor grant/release request.
@@ -5409,7 +5902,9 @@ export default class Meeting extends StatelessWebexPlugin {
       // for multistream WCME automatically un-publishes the old stream when we publish a new one
       await this.unpublishStream(MediaType.VideoSlides, oldStream);
     }
-    await this.publishStream(MediaType.VideoSlides, this.mediaProperties.shareVideoStream);
+    if (this.mediaProperties.shareVideoStream === localDisplayStream) {
+      await this.publishStream(MediaType.VideoSlides, localDisplayStream);
+    }
   }
 
   /**
@@ -5439,7 +5934,9 @@ export default class Meeting extends StatelessWebexPlugin {
       // for multistream WCME automatically un-publishes the old stream when we publish a new one
       await this.unpublishStream(MediaType.AudioSlides, oldStream);
     }
-    await this.publishStream(MediaType.AudioSlides, this.mediaProperties.shareAudioStream);
+    if (this.mediaProperties.shareAudioStream === localSystemAudioStream) {
+      await this.publishStream(MediaType.AudioSlides, localSystemAudioStream);
+    }
   }
 
   /**
@@ -6136,6 +6633,28 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
+   * Starts automatic recovery when the device has a media session and a WebRTC connection.
+   * @param {object} [options] The media recovery options.
+   * @returns {boolean} Whether media recovery was requested.
+   */
+  private requestAutomaticMediaReconnect(options?: {networkDisconnect?: boolean}): boolean {
+    if (
+      !this.mediaProperties.webrtcMediaConnection ||
+      !MeetingUtil.isMediaEstablished(this.currentMediaStatus)
+    ) {
+      return false;
+    }
+
+    this.reconnect(options).catch(() => {
+      LoggerProxy.logger.warn(
+        'Meeting:index#requestAutomaticMediaReconnect --> Automatic media recovery did not complete'
+      );
+    });
+
+    return true;
+  }
+
+  /**
    * Initiates the reconnection of the media in the meeting
    *
    * @param {object} options
@@ -6154,7 +6673,6 @@ export default class Meeting extends StatelessWebexPlugin {
       );
     }
 
-    // @ts-ignore - currentMediaStatus coming from SelfUtil
     if (!MeetingUtil.isMediaEstablished(this.currentMediaStatus)) {
       return Promise.reject(
         new ParameterError('Cannot reconnect, Media has not established to reconnect')
@@ -6607,6 +7125,8 @@ export default class Meeting extends StatelessWebexPlugin {
       return this.deferJoin;
     }
 
+    const {whiteboardLifecycle} = this;
+
     // Scope-up the resolve/reject methods for handling within join().
     let joinFailed;
     let joinSuccess;
@@ -6748,6 +7268,11 @@ export default class Meeting extends StatelessWebexPlugin {
 
     return MeetingUtil.joinMeetingOptions(this, options)
       .then((join) => {
+        if (this.whiteboardLifecycle === whiteboardLifecycle) {
+          this.whiteboardSuspended = false;
+          this.whiteboardController?.reconcile();
+          this.refreshWhiteboardStartPermission();
+        }
         this.meetingFiniteStateMachine.join();
         this.setupLocusMediaRequest();
 
@@ -6895,6 +7420,7 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {void}
    */
   private stopListeningForMeetingEvents() {
+    this.resetWhiteboard();
     this.stopListeningForLLMEvents();
     this.stopListeningForMercuryEvents();
     if (this.areVoiceaEventsSetup) {
@@ -7974,7 +8500,7 @@ export default class Meeting extends StatelessWebexPlugin {
           // so reset the timer as it's not needed anymore, we want to reconnect immediately
           this.reconnectionManager.resetReconnectionTimer();
 
-          this.reconnect({networkDisconnect: true});
+          this.requestAutomaticMediaReconnect({networkDisconnect: true});
 
           this.uploadLogs({
             file: 'peer-connection-manager/index',
@@ -10003,6 +10529,8 @@ export default class Meeting extends StatelessWebexPlugin {
           },
         });
 
+        const shareInstanceId = this.localShareInstanceId;
+
         return this.meetingRequest
           .changeMeetingFloor({
             disposition: FLOOR_ACTION.GRANTED,
@@ -10010,10 +10538,12 @@ export default class Meeting extends StatelessWebexPlugin {
             deviceUrl: this.deviceUrl,
             uri: content.url,
             resourceUrl: this.resourceUrl,
-            shareInstanceId: this.localShareInstanceId,
+            shareInstanceId,
           })
           .then(() => {
-            this.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+            if (this.localShareInstanceId === shareInstanceId) {
+              this.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+            }
 
             Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.MEETING_SHARE_SUCCESS, {
               correlation_id: this.correlationId,
@@ -10045,7 +10575,9 @@ export default class Meeting extends StatelessWebexPlugin {
               },
             });
 
-            this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+            if (this.localShareInstanceId === shareInstanceId) {
+              this.screenShareFloorState = ScreenShareFloorStatus.RELEASED;
+            }
 
             return Promise.reject(error);
           });

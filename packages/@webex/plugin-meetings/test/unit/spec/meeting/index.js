@@ -52,7 +52,7 @@ import {LocalStreamEventNames} from '@webex/media-helpers';
 import {CapabilityState, WebCapabilities} from '@webex/web-capabilities';
 import EventsScope from '@webex/plugin-meetings/src/common/events/events-scope';
 import Meetings, {CONSTANTS} from '@webex/plugin-meetings';
-import Meeting from '@webex/plugin-meetings/src/meeting';
+import Meeting, {ScreenShareFloorStatus} from '@webex/plugin-meetings/src/meeting';
 import {E2eeState} from '@webex/plugin-meetings/src/e2ee/types';
 import Members from '@webex/plugin-meetings/src/members';
 import * as MembersImport from '@webex/plugin-meetings/src/members';
@@ -9334,6 +9334,36 @@ describe('plugin-meetings', () => {
           });
         });
 
+        [
+          {succeeds: true, nextInstanceId: null, expectedState: 'RELEASED'},
+          {succeeds: false, nextInstanceId: null, expectedState: 'RELEASED'},
+          {succeeds: true, nextInstanceId: 'new-screen', expectedState: 'PENDING'},
+          {succeeds: false, nextInstanceId: 'new-screen', expectedState: 'PENDING'},
+        ].forEach(({succeeds, nextInstanceId, expectedState}) => {
+          it(`ignores a stale ${
+            succeeds ? 'success' : 'failure'
+          } after the screen floor changes to ${expectedState}`, async () => {
+            const deferred = new Defer();
+            const error = new Error('floor request failed');
+
+            meeting.meetingRequest.changeMeetingFloor.returns(deferred.promise);
+            sinon.stub(MeetingUtil, 'getChangeMeetingFloorErrorPayload').returns({});
+
+            const result = meeting.requestScreenShareFloor().then(
+              () => undefined,
+              (failure) => failure
+            );
+
+            meeting.localShareInstanceId = nextInstanceId;
+            meeting.screenShareFloorState = expectedState;
+            if (succeeds) deferred.resolve();
+            else deferred.reject(error);
+
+            assert.strictEqual(await result, succeeds ? undefined : error);
+            assert.equal(meeting.screenShareFloorState, expectedState);
+          });
+        });
+
         it('should submit expected metric on failure', async () => {
           const error = new Error('forced');
 
@@ -12127,6 +12157,53 @@ describe('plugin-meetings', () => {
         sandbox = null;
       });
 
+      describe('#requestAutomaticMediaReconnect', () => {
+        for (const {description, media, hasConnection, requested} of [
+          {description: 'missing media status', media: null, hasConnection: true, requested: false},
+          {description: 'empty media status', media: {}, hasConnection: true, requested: false},
+          {
+            description: 'a media session without a WebRTC connection',
+            media: {audio: true},
+            hasConnection: false,
+            requested: false,
+          },
+          {description: 'audio media', media: {audio: true}, hasConnection: true, requested: true},
+          {description: 'video media', media: {video: true}, hasConnection: true, requested: true},
+          {description: 'share media', media: {share: true}, hasConnection: true, requested: true},
+        ]) {
+          it(`${requested ? 'starts' : 'skips'} automatic recovery with ${description}`, () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+            const options = {networkDisconnect: true};
+
+            meeting.currentMediaStatus = media;
+            meeting.mediaProperties.webrtcMediaConnection = hasConnection ? {} : undefined;
+
+            assert.strictEqual(meeting.requestAutomaticMediaReconnect(options), requested);
+            if (requested) assert.calledOnceWithExactly(reconnect, options);
+            else assert.notCalled(reconnect);
+          });
+        }
+
+        it('handles an automatic reconnect rejection without exposing its service error', async () => {
+          const reconnect = sinon.stub(meeting, 'reconnect').rejects(new Error('fixture failure'));
+          const warn = sinon.stub();
+          const options = {networkDisconnect: true};
+
+          sandbox.replace(LoggerProxy.logger, 'warn', warn);
+          meeting.currentMediaStatus = {audio: true};
+          meeting.mediaProperties.webrtcMediaConnection = {};
+
+          assert.isTrue(meeting.requestAutomaticMediaReconnect(options));
+          await fakeClock.tickAsync(0);
+
+          assert.calledOnceWithExactly(reconnect, options);
+          assert.calledWithExactly(
+            warn,
+            'Meeting:index#requestAutomaticMediaReconnect --> Automatic media recovery did not complete'
+          );
+        });
+      });
+
       describe('#reconnect', () => {
         it('should have #reconnect', () => {
           assert.exists(meeting.reconnect);
@@ -12656,6 +12733,17 @@ describe('plugin-meetings', () => {
 
             assert.notCalled(webex.internal.newMetrics.submitClientEvent);
             checkBehavioralMetricSent(true);
+          });
+
+          it('does not reconnect missing media after a previously connected ICE session fails', async () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+            meeting.hasMediaConnectionConnectedAtLeastOnce = true;
+            meeting.currentMediaStatus = null;
+
+            await mockFailedEvent();
+
+            assert.notCalled(reconnect);
           });
 
           it('stop stats analyzer during reconnection ', async () => {
@@ -13259,6 +13347,24 @@ describe('plugin-meetings', () => {
       });
 
       describe('#setUpLocusInfoSelfListener', () => {
+        for (const hasMedia of [false, true]) {
+          it(`${hasMedia ? 'recovers media' : 'preserves a signaling-only meeting'} on media inactivity`, () => {
+            const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+            meeting.currentMediaStatus = hasMedia ? {audio: true} : null;
+            meeting.mediaProperties.webrtcMediaConnection = {};
+            TriggerProxy.trigger.resetHistory();
+            meeting.locusInfo.emit(
+              {function: 'test', file: 'test'},
+              LOCUSINFO.EVENTS.MEDIA_INACTIVITY
+            );
+
+            if (hasMedia) assert.calledOnceWithExactly(reconnect, undefined);
+            else assert.notCalled(reconnect);
+            assert.notCalled(TriggerProxy.trigger);
+          });
+        }
+
         it('listens to the self unadmitted guest event', (done) => {
           meeting.startKeepAlive = sinon.stub();
           meeting.updateLLMConnection = sinon.stub();
@@ -14152,9 +14258,11 @@ describe('plugin-meetings', () => {
 
         it('listens to disconnect due to in activity and rejoin', (done) => {
           TriggerProxy.trigger.reset();
-          sinon.stub(meeting, 'reconnect');
+          sinon.stub(meeting, 'reconnect').resolves();
 
           meeting.config.reconnection.autoRejoin = true;
+          meeting.currentMediaStatus = {audio: true};
+          meeting.mediaProperties.webrtcMediaConnection = {};
           meeting.locusInfo.emit(
             {function: 'test', file: 'test'},
             EVENTS.DISCONNECT_DUE_TO_INACTIVITY,
@@ -14175,6 +14283,28 @@ describe('plugin-meetings', () => {
           meeting.reconnect.restore();
 
           done();
+        });
+
+        it('emits self-left instead of reconnecting when a signaling-only participant is disconnected', () => {
+          const reconnect = sinon.stub(meeting, 'reconnect').resolves();
+
+          meeting.config.reconnection.autoRejoin = true;
+          meeting.currentMediaStatus = null;
+          TriggerProxy.trigger.resetHistory();
+          meeting.locusInfo.emit(
+            {function: 'test', file: 'test'},
+            EVENTS.DISCONNECT_DUE_TO_INACTIVITY,
+            {reason: 'inactive'}
+          );
+
+          assert.notCalled(reconnect);
+          assert.calledWithExactly(
+            TriggerProxy.trigger,
+            meeting,
+            {file: 'meeting/index', function: 'setUpLocusInfoMediaInactiveListener'},
+            EVENT_TRIGGERS.MEETING_SELF_LEFT,
+            'inactive'
+          );
         });
       });
 
@@ -15253,13 +15383,15 @@ describe('plugin-meetings', () => {
             {
               actionName: 'canShareWhiteBoard',
               requiredDisplayHints: [DISPLAY_HINTS.SHARE_WHITEBOARD],
-              requiredPolicies: [SELF_POLICY.SUPPORT_WHITEBOARD],
+              requiredPolicies: [],
+              requiresPolicyResponse: true,
             },
           ],
           ({
             actionName,
             requiredDisplayHints,
             requiredPolicies,
+            requiresPolicyResponse,
             enableUnifiedMeetings,
             meetingInfo,
             arePolicyRestrictionsSupported,
@@ -15313,7 +15445,7 @@ describe('plugin-meetings', () => {
               meeting.userDisplayHints = requiredDisplayHints;
               meeting.selfUserPolicies = undefined;
 
-              if (requiredPolicies) {
+              if (requiredPolicies && !requiresPolicyResponse) {
                 meeting.selfUserPolicies = {};
               }
               meeting.meetingInfo = isUndefined(meetingInfo) ? {some: 'info'} : meetingInfo;
@@ -17515,6 +17647,188 @@ describe('plugin-meetings', () => {
 
           it('should have #setUpLocusMediaSharesListener', () => {
             assert.exists(meeting.setUpLocusMediaSharesListener);
+          });
+
+          describe('whiteboard replaces a local screen share', () => {
+            let onMediaShares;
+            let payload;
+            let audioShareStream;
+            let videoShareStream;
+
+            beforeEach(() => {
+              sinon.stub(meeting.locusInfo, 'on');
+              meeting.setUpLocusMediaSharesListener();
+              [, onMediaShares] = meeting.locusInfo.on.firstCall.args;
+
+              audioShareStream = {on: sinon.stub(), off: sinon.stub(), stop: sinon.stub()};
+              videoShareStream = {on: sinon.stub(), off: sinon.stub(), stop: sinon.stub()};
+              meeting.mediaProperties.setLocalShareAudioStream(audioShareStream);
+              meeting.mediaProperties.setLocalShareVideoStream(videoShareStream);
+              meeting.mediaProperties.mediaDirection.sendShare = true;
+              meeting.localShareInstanceId = 'ended-screen';
+              meeting.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
+              meeting.floorGrantPending = true;
+              meeting.shareStatus = SHARE_STATUS.LOCAL_SHARE_ACTIVE;
+              meeting.statsAnalyzer = {updateMediaStatus: sinon.stub()};
+
+              sinon.stub(meeting, 'unpublishStream').resolves();
+              sinon.stub(meeting, 'publishStream').resolves();
+              sinon.stub(meeting, 'updateTranscodedMediaConnection').resolves();
+              sinon.stub(meeting, 'releaseScreenShareFloor').resolves();
+              sinon.spy(meeting, 'unpublishScreenShareForWhiteboard');
+              meeting.meetingRequest.changeMeetingFloor = sinon.stub().resolves();
+              payload = {
+                previous: {
+                  content: {
+                    ...generateContent(USER_IDS.ME, FLOOR_ACTION.GRANTED, DEVICE_URL.LOCAL_WEB),
+                    shareInstanceId: 'ended-screen',
+                  },
+                  whiteboard: generateWhiteboard(),
+                },
+                current: {
+                  content: generateContent(
+                    USER_IDS.ME,
+                    FLOOR_ACTION.RELEASED,
+                    DEVICE_URL.LOCAL_WEB
+                  ),
+                  whiteboard: generateWhiteboard(
+                    USER_IDS.REMOTE_A,
+                    FLOOR_ACTION.GRANTED,
+                    RESOURCE_URLS.WHITEBOARD_A
+                  ),
+                },
+              };
+              TriggerProxy.trigger.resetHistory();
+            });
+
+            [true, false].forEach((isMultistream) => {
+              it(`retires publication without releasing the ended floor (multistream=${isMultistream})`, async () => {
+                meeting.isMultistream = isMultistream;
+
+                await onMediaShares(payload);
+                await meeting.unpublishScreenShareForWhiteboard.firstCall.returnValue;
+
+                assert.isUndefined(meeting.mediaProperties.shareAudioStream);
+                assert.isUndefined(meeting.mediaProperties.shareVideoStream);
+                assert.isFalse(meeting.mediaProperties.mediaDirection.sendShare);
+                assert.equal(meeting.screenShareFloorState, ScreenShareFloorStatus.RELEASED);
+                assert.isFalse(meeting.floorGrantPending);
+                assert.isNull(meeting.localShareInstanceId);
+                assert.calledOnceWithExactly(
+                  meeting.unpublishStream.withArgs(MediaType.AudioSlides),
+                  MediaType.AudioSlides,
+                  audioShareStream
+                );
+                assert.calledOnceWithExactly(
+                  meeting.unpublishStream.withArgs(MediaType.VideoSlides),
+                  MediaType.VideoSlides,
+                  videoShareStream
+                );
+                assert.callCount(meeting.updateTranscodedMediaConnection, isMultistream ? 0 : 1);
+                assert.notCalled(meeting.releaseScreenShareFloor);
+                assert.notCalled(meeting.meetingRequest.changeMeetingFloor);
+                assert.notCalled(audioShareStream.stop);
+                assert.notCalled(videoShareStream.stop);
+                assert.deepEqual(
+                  TriggerProxy.trigger
+                    .getCalls()
+                    .map(({args}) => args[2])
+                    .filter((event) =>
+                      [
+                        EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                        EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
+                      ].includes(event)
+                    ),
+                  [
+                    EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                    EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
+                  ]
+                );
+              });
+            });
+
+            it('preserves a newer screen floor request', async () => {
+              meeting.localShareInstanceId = 'new-screen';
+              meeting.screenShareFloorState = 'PENDING';
+
+              await onMediaShares(payload);
+
+              assert.strictEqual(meeting.mediaProperties.shareAudioStream, audioShareStream);
+              assert.strictEqual(meeting.mediaProperties.shareVideoStream, videoShareStream);
+              assert.equal(meeting.localShareInstanceId, 'new-screen');
+              assert.equal(meeting.screenShareFloorState, 'PENDING');
+              assert.isTrue(meeting.floorGrantPending);
+              assert.notCalled(meeting.unpublishStream);
+              assert.notCalled(meeting.releaseScreenShareFloor);
+            });
+
+            it('does not detach replacement streams set by an annotation callback', async () => {
+              const newerStream = {on: sinon.stub(), off: sinon.stub()};
+
+              sinon.stub(meeting, 'triggerAnnotationInfoEvent').callsFake(() => {
+                meeting.mediaProperties.setLocalShareAudioStream(newerStream);
+                meeting.mediaProperties.setLocalShareVideoStream(newerStream);
+              });
+
+              await onMediaShares(payload);
+              await meeting.unpublishScreenShareForWhiteboard.firstCall.returnValue;
+
+              assert.strictEqual(meeting.mediaProperties.shareAudioStream, newerStream);
+              assert.strictEqual(meeting.mediaProperties.shareVideoStream, newerStream);
+              assert.isTrue(meeting.mediaProperties.mediaDirection.sendShare);
+              assert.notCalled(meeting.unpublishStream);
+              assert.notCalled(meeting.statsAnalyzer.updateMediaStatus);
+            });
+
+            it('does not publish a newer stream again when old cleanup finishes', async () => {
+              const cleanup = new Defer();
+              const newerStream = {on: sinon.stub(), off: sinon.stub()};
+
+              meeting.isMultistream = true;
+              meeting.unpublishStream.callsFake((mediaType, stream) =>
+                stream ? cleanup.promise : Promise.resolve()
+              );
+
+              await onMediaShares(payload);
+              const publish = meeting.setLocalShareVideoStream(newerStream);
+
+              meeting.localShareInstanceId = 'new-screen';
+              meeting.screenShareFloorState = 'PENDING';
+              cleanup.resolve();
+              await publish;
+              await meeting.unpublishScreenShareForWhiteboard.firstCall.returnValue;
+
+              assert.strictEqual(meeting.mediaProperties.shareVideoStream, newerStream);
+              assert.calledOnceWithExactly(
+                meeting.publishStream.withArgs(MediaType.VideoSlides),
+                MediaType.VideoSlides,
+                newerStream
+              );
+              assert.equal(meeting.screenShareFloorState, 'PENDING');
+              assert.notCalled(meeting.releaseScreenShareFloor);
+            });
+
+            it('still announces the whiteboard when publication cleanup fails', async () => {
+              meeting.unpublishStream.rejects(new Error('publication cleanup failed'));
+              LoggerProxy.logger.warn.resetHistory();
+
+              await onMediaShares(payload);
+              await meeting.unpublishScreenShareForWhiteboard.firstCall.returnValue;
+
+              assert.equal(meeting.shareStatus, SHARE_STATUS.WHITEBOARD_SHARE_ACTIVE);
+              assert.calledWith(
+                TriggerProxy.trigger,
+                meeting,
+                {file: 'meeting/index', function: 'startWhiteboardShare'},
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD,
+                {resourceUrl: RESOURCE_URLS.WHITEBOARD_A, memberId: USER_IDS.REMOTE_A}
+              );
+              assert.calledOnceWithExactly(
+                LoggerProxy.logger.warn,
+                'Meeting:index#unpublishScreenShareForWhiteboard --> Unable to finish local share cleanup'
+              );
+              assert.notCalled(meeting.releaseScreenShareFloor);
+            });
           });
 
           describe('Whiteboard Share - Webinar Attendee', () => {

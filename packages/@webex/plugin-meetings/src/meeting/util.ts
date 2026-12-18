@@ -366,6 +366,7 @@ const MeetingUtil = {
   },
 
   cleanUp: (meeting, {preserveVoiceaChannel = true}: {preserveVoiceaChannel?: boolean} = {}) => {
+    meeting.resetWhiteboard?.();
     meeting.getWebexObject().internal.device.meetingEnded();
     meeting.stopPeriodicLogUpload();
 
@@ -824,10 +825,17 @@ const MeetingUtil = {
 
   canUserRenameOthers: (displayHints) => displayHints.includes(DISPLAY_HINTS.CAN_RENAME_OTHERS),
 
-  // Default empty value for policies if we get an undefined value (ie permissionToken is not available)
-  canShareWhiteBoard: (displayHints, policies = {}) =>
-    displayHints.includes(DISPLAY_HINTS.SHARE_WHITEBOARD) &&
-    !!policies[SELF_POLICY.SUPPORT_WHITEBOARD],
+  canShareWhiteBoard: (displayHints, policies?: unknown) => {
+    if (!policies || typeof policies !== 'object' || Array.isArray(policies)) return false;
+
+    // Locus permits an unset participant policy when the meeting allows whiteboard sharing.
+    const supportWhiteboard = (policies as Record<string, unknown>)[SELF_POLICY.SUPPORT_WHITEBOARD];
+
+    return (
+      displayHints.includes(DISPLAY_HINTS.SHARE_WHITEBOARD) &&
+      (supportWhiteboard == null || supportWhiteboard === true)
+    );
+  },
 
   canMoveToLobby: (displayHints) => displayHints.includes(DISPLAY_HINTS.MOVE_TO_LOBBY),
 

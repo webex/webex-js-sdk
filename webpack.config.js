@@ -26,6 +26,36 @@ dotenv.config();
 dotenv.config({path: '.env.default'});
 
 /**
+ * @returns {boolean | {cert: Buffer, key: Buffer}} Optional local HTTPS credentials.
+ */
+function sampleHttpsOptions() {
+  const cert = process.env.WEBEX_SAMPLE_TLS_CERT;
+  const key = process.env.WEBEX_SAMPLE_TLS_KEY;
+
+  if (cert === undefined && key === undefined) return true;
+  if (!cert || !key) {
+    throw new Error('Set both WEBEX_SAMPLE_TLS_CERT and WEBEX_SAMPLE_TLS_KEY.');
+  }
+
+  return {
+    cert: fs.readFileSync(path.resolve(cert)),
+    key: fs.readFileSync(path.resolve(key)),
+  };
+}
+
+/**
+ * @param {object} env Webpack CLI environment.
+ * @returns {boolean} Whether this is the opt-in whiteboard test server.
+ */
+function isLocalWhiteboardTest(env) {
+  return Boolean(
+    env?.WEBPACK_SERVE &&
+      env.NODE_ENV === 'development' &&
+      process.env.WEBEX_LOCAL_WHITEBOARD_TEST === '1'
+  );
+}
+
+/**
  * Webpack Config
  *
  * @param {object} [env]
@@ -94,12 +124,18 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
         return 'packages/@webex/contact-center/umd/[name].min.js';
       }
 
+      if (env && env.WEBPACK_SERVE) {
+        // Serve the compiled SDK at the same URL the sample uses for its static bundle.
+        return 'samples/[name].min.js';
+      }
+
       return env && env.umd ? 'packages/webex/umd/[name].min.js' : 'docs/samples/[name].min.js';
     },
   },
   devtool: env && env.NODE_ENV === 'development' ? 'eval-cheap-module-source-map' : 'source-map',
   devServer: {
-    https: true,
+    https: env?.WEBPACK_SERVE ? sampleHttpsOptions() : true,
+    ...(isLocalWhiteboardTest(env) ? {host: 'localhost'} : {}),
     port: process.env.PORT || 8000,
     static: [
       './docs',
@@ -167,6 +203,9 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
     },
   }),
   plugins: [
+    new DefinePlugin({
+      __WEBEX_LOCAL_WHITEBOARD_TEST__: JSON.stringify(isLocalWhiteboardTest(env)),
+    }),
     ...(env && env.umd
       ? [
           new CopyWebpackPlugin({

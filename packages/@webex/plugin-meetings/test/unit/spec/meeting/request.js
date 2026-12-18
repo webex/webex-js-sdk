@@ -873,6 +873,22 @@ describe('plugin-meetings', () => {
         body: expectBody,
       });
     });
+
+    it('can send a release without the Locus status retry', async () => {
+      await meetingsRequest.changeMeetingFloor({
+        disposition: 'RELEASED',
+        uri: 'optionsUrl',
+        resourceUrl: 'resourceUrl',
+        skipLocusRetry: true,
+      });
+
+      assert.calledOnceWithExactly(meetingsRequest.request, {
+        method: 'PUT',
+        uri: 'optionsUrl',
+        body: {floor: {disposition: 'RELEASED'}, resourceUrl: 'resourceUrl'},
+        hasRetriedLocusRequest: true,
+      });
+    });
   });
 
   describe('#synchronizeStage', () => {

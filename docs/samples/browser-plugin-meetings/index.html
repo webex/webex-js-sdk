@@ -110,7 +110,7 @@
               <input id="guest-name" name="guestName" placeholder="Guest Name" value="guest user" type="text">
               <button id="get-guest-token" class="btn-code" type="button" onclick=getGuestAccessToken()>generate
                 Guest Token [prod only]</button>
-              <input id="access-token" name="accessToken" placeholder="Access Token" value="" type="text">
+              <input id="access-token" aria-label="Access token" placeholder="Access Token" type="password" autocomplete="off" spellcheck="false">
               <button id="access-token-save" class="btn-code" type="submit">webex.init()</button>
               <p id="access-token-status" class="status-par">Not initialized</p>
             </div>
@@ -830,12 +830,13 @@
   <!-- Screen share -->
   <div class="box">
     <section class="section-box">
-      <h2 class="collapsible">
+      <h2 class="collapsible" id="screenshare-toggle" role="button" tabindex="0"
+        aria-expanded="false" aria-controls="screenshare-content">
         Screen share
         <i class="arrow fa fa-angle-down" aria-hidden="true"></i>
       </h2>
 
-      <div class="section-content collapsed">
+      <div class="section-content collapsed" id="screenshare-content">
         <!-- Local screen share -->
         <form id="streams">
           <fieldset>
@@ -876,9 +877,25 @@
         <div class="u-mt" id="remote-transcoded-screenshare-wrapper">
           <fieldset>
             <legend>Remote Screenshare</legend>
+            <p id="remote-whiteboard-preview-note" class="note" hidden>Read-only whiteboard preview. Use the Whiteboard section below to draw.</p>
             <video id="remote-screenshare" autoplay playsinline></video>
           </fieldset>
         </div>
+        <fieldset id="whiteboard-controls" class="whiteboard-controls">
+          <legend>Whiteboard</legend>
+          <p class="note" id="whiteboard-create-note">Screen capture is not required.</p>
+          <label for="whiteboard-title">Title (optional)</label>
+          <input id="whiteboard-title" type="text" disabled />
+          <div class="btn-group">
+            <button id="whiteboard-new" type="button" class="btn-code" aria-describedby="whiteboard-create-note" disabled>New Whiteboard</button>
+            <button id="whiteboard-stop" type="button" class="btn-code" disabled>Close for all</button>
+            <button id="whiteboard-retry-share" type="button" class="btn-code" hidden disabled>Retry Sharing</button>
+          </div>
+          <p id="whiteboard-status" role="status" aria-live="polite" aria-atomic="true">
+            Select and join a regular signed-in meeting to use whiteboards.
+          </p>
+          <div id="whiteboard-editor" class="whiteboard-editor" hidden></div>
+        </fieldset>
       </div>
     </section>
   </div>
@@ -1019,7 +1036,6 @@
   </div>
   <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/handlebars@latest/dist/handlebars.js"></script>
-  <script src="../webex.min.js"></script>
   <script id="voicea-transcription-template" type="text/x-handlebars-template">
     {{#each data}}
       <div>
@@ -1035,7 +1051,27 @@
       </div>
     {{/each}}
   </script>
-  <script src="app.js"></script>
+  <script src="whiteboard.js"></script>
+  <script>
+    // Select one SDK before app.js can initialize either authentication flow.
+    (() => {
+      const sdk = document.createElement('script');
+      sdk.src = new URLSearchParams(window.location.search).has('meetings')
+        ? '../meetings.min.js' : '../webex.min.js';
+      const loadFailed = () => {
+        document.getElementById('whiteboard-status').textContent =
+          'The sample scripts could not be loaded. Build the samples and reload this page.';
+      };
+      sdk.addEventListener('load', () => {
+        const app = document.createElement('script');
+        app.src = 'app.js';
+        app.addEventListener('error', loadFailed, {once: true});
+        document.body.appendChild(app);
+      }, {once: true});
+      sdk.addEventListener('error', loadFailed, {once: true});
+      document.body.appendChild(sdk);
+    })();
+  </script>
 </body>
 
 </html>

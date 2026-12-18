@@ -1,4 +1,5 @@
 /* eslint-env browser */
+import '@webex/internal-plugin-board';
 import '@webex/internal-plugin-identity';
 import {registerPlugin} from '@webex/webex-core';
 
@@ -73,6 +74,16 @@ export type {
 } from './meetings/meetings.types';
 export type {Interpreter, InterpreterUsingResource} from './interpretation/interpretation.types';
 export type {E2eeControllerEvent, E2eeControllerEventMap} from './e2ee/types';
+export type {
+  Whiteboard,
+  WhiteboardCreateAndShareOptions,
+  WhiteboardError,
+  WhiteboardErrorCode,
+  WhiteboardOpenOptions,
+  WhiteboardOpenResult,
+  WhiteboardStartBlockedReason,
+  WhiteboardState,
+} from './meeting/whiteboard';
 
 export {
   CaptchaError,

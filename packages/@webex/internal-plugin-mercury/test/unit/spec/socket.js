@@ -165,6 +165,99 @@ describe('plugin-mercury', () => {
           assert.equal(socket.logLevelToken, 'mocklogleveltoken');
         });
       });
+
+      [
+        ['authorization', 'INVALID_STATE_ERROR'],
+        ['authorization', 'Fixture authorization send failed'],
+        ['ping', 'INVALID_STATE_ERROR'],
+        ['ping', 'Fixture initial ping failed'],
+      ].forEach(([type, message]) => {
+        it(`rejects Open when sending ${type} fails with ${message}`, async () => {
+          const error = new Error(message);
+          const send = sinon
+            .stub(socket, 'send')
+            .callsFake((data) => (data.type === type ? Promise.reject(error) : Promise.resolve()));
+          const opening = assert.isRejected(socket.open('ws://example.com', mockoptions));
+
+          try {
+            mockWebSocket.readyState = 1;
+            mockWebSocket.emit('open');
+            mockWebSocket.emit('message', {
+              data: JSON.stringify({
+                id: 'registration',
+                data: {eventType: 'mercury.registration_status'},
+              }),
+            });
+
+            assert.strictEqual(await opening, error);
+            assert.equal(socket.listenerCount('message'), 0);
+            assert.equal(socket.listenerCount('pong'), 0);
+          } finally {
+            send.restore();
+          }
+        });
+      });
+
+      it('rejects Open if the transport is closing when registration arrives', async () => {
+        const opening = assert.isRejected(
+          socket.open('ws://example.com', mockoptions),
+          /INVALID_STATE_ERROR/
+        );
+
+        mockWebSocket.readyState = 1;
+        mockWebSocket.emit('open');
+        mockWebSocket.readyState = 2;
+        mockWebSocket.emit('message', {
+          data: JSON.stringify({id: 'registration', data: {eventType: 'mercury.registration_status'}}),
+        });
+
+        await opening;
+        assert.equal(socket.listenerCount('message'), 0);
+        assert.equal(socket.listenerCount('pong'), 0);
+      });
+
+      it('keeps waiting for registration after an unrelated message', async () => {
+        const opened = sinon.spy();
+        const opening = socket.open('ws://example.com', mockoptions);
+
+        opening.then(opened);
+        mockWebSocket.readyState = 1;
+        mockWebSocket.emit('open');
+        mockWebSocket.emit('message', {
+          data: JSON.stringify({id: 'unrelated', data: {eventType: 'board.activity'}}),
+        });
+        await Promise.resolve();
+        assert.notCalled(opened);
+
+        mockWebSocket.emit('message', {
+          data: JSON.stringify({id: 'registration', data: {eventType: 'mercury.buffer_state'}}),
+        });
+        await opening;
+        assert.calledOnce(opened);
+        assert.equal(socket.listenerCount('message'), 0);
+      });
+
+      it('registers before authorization and sends its initial ping during readiness', async () => {
+        const send = sinon.stub(socket, 'send').callsFake((data) => {
+          if (data.type === 'authorization') {
+            socket.emit('message', {data: {data: {eventType: 'mercury.buffer_state'}}});
+          }
+
+          return Promise.resolve();
+        });
+
+        try {
+          const opening = socket.open('ws://example.com', mockoptions);
+
+          mockWebSocket.readyState = 1;
+          mockWebSocket.emit('open');
+          assert.calledWithMatch(send, {type: 'ping'});
+          await opening;
+          assert.equal(socket.listenerCount('message'), 0);
+        } finally {
+          send.restore();
+        }
+      });
     });
 
     describe('#binaryType', () => {
@@ -1162,6 +1255,93 @@ describe('plugin-mercury', () => {
             })
           );
         }));
+
+      [0, 2, 3].forEach((readyState) => {
+        it(`skips ping without leaving timers or listeners in socket state ${readyState}`, async () => {
+          const send = sinon.spy(socket, 'send');
+
+          try {
+            mockWebSocket.readyState = readyState;
+            await socket._ping(id);
+            assert.notCalled(send);
+            assert.equal(socket.listenerCount('pong'), 0);
+            assert.equal(clock.countTimers(), 0);
+          } finally {
+            send.restore();
+          }
+        });
+      });
+
+      it('cleans up when the socket closes between the state check and send', async () => {
+        const send = sinon.stub(socket, 'send').callsFake(() => {
+          mockWebSocket.readyState = 2;
+
+          return Promise.reject(new Error('INVALID_STATE_ERROR'));
+        });
+
+        try {
+          await socket._ping(id);
+          assert.calledOnceWithExactly(send, {id, type: 'ping'});
+          assert.equal(socket.listenerCount('pong'), 0);
+          assert.equal(clock.countTimers(), 0);
+        } finally {
+          send.restore();
+        }
+      });
+
+      it('propagates initial ping send errors and removes the failed ping state', async () => {
+        const error = new Error('Fixture ping transport failed');
+        const send = sinon.stub(socket, 'send').rejects(error);
+
+        try {
+          assert.strictEqual(
+            await assert.isRejected(socket._ping(id, {failOnSendError: true})),
+            error
+          );
+          assert.equal(socket.listenerCount('pong'), 0);
+          assert.equal(clock.countTimers(), 0);
+        } finally {
+          send.restore();
+        }
+      });
+
+      it('replaces its pending ping without accumulating timers or removing caller listeners', async () => {
+        const onPong = sinon.spy();
+
+        socket.on('pong', onPong);
+        mockWebSocket.send = sinon.stub();
+        await socket._ping('first');
+        await socket._ping('second');
+        assert.equal(socket.listenerCount('pong'), 4);
+        assert.equal(clock.countTimers(), 1);
+
+        mockWebSocket.readyState = 2;
+        await socket._ping('closed');
+        assert.deepEqual(socket.listeners('pong'), [onPong]);
+        assert.equal(clock.countTimers(), 0);
+        assert.notCalled(onPong);
+      });
+
+      it('observes a scheduled ping failure and closes the connection for recovery', async () => {
+        const error = new Error('Fixture background ping failed');
+        const send = sinon.stub(socket, 'send').rejects(error);
+        const warn = sinon.stub(socket.logger, 'warn');
+        const close = sinon.spy(socket, 'close');
+
+        try {
+          await clock.tickAsync(mockoptions.pingInterval);
+          assert.calledOnceWithExactly(warn, 'socket,example.com: failed to send ping', error);
+          assert.notCalled(close);
+          await clock.tickAsync(mockoptions.pongTimeout);
+          assert.calledOnceWithExactly(close, {code: 1000, reason: 'Pong not received'});
+          assert.equal(socket.listenerCount('pong'), 0);
+          assert.equal(clock.countTimers(), 0);
+        } finally {
+          send.restore();
+          warn.restore();
+          close.restore();
+        }
+      });
 
       it('considers the socket closed if no pong is received in an acceptable time period', () => {
         const spy = sinon.spy();

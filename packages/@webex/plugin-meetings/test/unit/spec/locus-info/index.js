@@ -23,7 +23,9 @@ import {
   EVENTS,
   DISPLAY_HINTS,
   _CALL_,
+  _LEFT_,
   LOCUS,
+  MEETING_END_REASON,
   MEETING_STATE,
   _MEETING_,
   _SIP_BRIDGE_,
@@ -2245,6 +2247,27 @@ describe('plugin-meetings', () => {
           SelfUtils.getMediaStatus(selfWithInactivity.mediaSessions)
         );
       });
+
+      for (const reason of [MEETING_END_REASON.INACTIVE, MEETING_END_REASON.MEDIA_RELEASED]) {
+        it(`emits the current device's ${reason} reason when it leaves the meeting`, () => {
+          const joined = cloneDeep(self);
+          joined.devices.push({...self.devices[0], url: 'second-device'});
+          locusInfo.webex.internal.device.url = self.deviceUrl;
+          locusInfo.updateSelf(joined);
+
+          const departed = cloneDeep(joined);
+          departed.devices[0].state = _LEFT_;
+          departed.devices[0].reason = reason;
+          const emitScoped = sinon.stub(locusInfo, 'emitScoped');
+          const scope = {file: 'locus-info', function: 'updateSelf'};
+          const event = LOCUSINFO.EVENTS.DISCONNECT_DUE_TO_INACTIVITY;
+          const disconnect = emitScoped.withArgs(scope, event);
+
+          locusInfo.updateSelf(departed);
+
+          assert.calledOnceWithExactly(disconnect, scope, event, {reason});
+        });
+      }
 
       it('should trigger SELF_REMOTE_MUTE_STATUS_UPDATED when muted on entry', () => {
         // usually "previous self" is just undefined when we get first self from locus with remote mute
