@@ -2,19 +2,13 @@
 /* eslint-disable no-underscore-dangle */
 import SDKConnector from '../SDKConnector';
 import {
-  RAW_REQUEST,
   SUCCESS_MESSAGE,
   SUCCESS_STATUS_CODE,
-  TRANSCRIPT,
-  USER,
-  XML_TYPE,
-  BW_XSI_ENDPOINT_VERSION,
   WEBEX_CALLING_CONNECTOR_FILE,
   METHOD_START_MESSAGE,
 } from '../common/constants';
 import {
   serviceErrorCodeHandler,
-  getXsiActionEndpoint,
   getSortedVoicemailList,
   resolveContact,
   storeVoicemailList,
@@ -27,41 +21,61 @@ import {
   IWxCallBackendConnector,
   MessageInfo,
   VoicemailResponseEvent,
-  VoicemailList,
   CallingPartyInfo,
 } from './types';
-import {
-  CALLING_BACKEND,
-  DisplayInformation,
-  HTTP_METHODS,
-  SORT,
-  WebexRequestPayload,
-} from '../common/types';
+import {DisplayInformation, HTTP_METHODS, SORT, WebexRequestPayload} from '../common/types';
 import log from '../Logger';
 
 import {
-  JSON_FORMAT,
-  MARK_AS_READ,
-  MARK_AS_UNREAD,
-  MESSAGE_MEDIA_CONTENT,
-  TRANSCRIPT_CONTENT,
-  VOICE_MESSAGING_MESSAGES,
+  AUDIO_WAV,
+  CXAPI_MARK_AS_READ,
+  CXAPI_MARK_AS_UNREAD,
+  CXAPI_SERVICE,
   NO_VOICEMAIL_MSG,
   NO_VOICEMAIL_STATUS_CODE,
   RADIX_RAND,
   PREFIX,
-  TRANSCRIPT_STATUS,
-  MESSAGE_SUMMARY,
-  CALLS,
-  SUMMARY,
-  NEW_MESSAGES,
-  NEW_URGENT_MESSAGES,
-  OLD_URGENT_MESSAGES,
-  OLD_MESSAGES,
+  TELEPHONY_VOICE_MESSAGES,
+  TRANSCRIPT_NA,
+  TRANSCRIPT_READY,
+  VOICE_MESSAGE_SUMMARY_PATH,
+  WAV_MEDIA_TYPE,
   METHODS,
 } from './constants';
+
+type CxapiCallingParty = {
+  name?: string;
+  number?: string;
+  personId?: string;
+  privacyEnabled?: boolean;
+};
+
+type CxapiTranscript = {
+  status?: string;
+  contentURI?: string;
+  kmsURI?: string;
+};
+
+type CxapiVoiceMessage = {
+  id: string;
+  created?: string;
+  duration?: number;
+  read?: boolean;
+  callingParty?: CxapiCallingParty;
+  mediaType?: string;
+  contentURI?: string;
+  kmsURI?: string;
+  cloudTranscriptionContent?: CxapiTranscript;
+};
+
+const VOICEMAIL_FAILURE_SECRET = /contentURI|kmsURI|X-Amz-|kms:\/\/|KMS_REQUEST:\s+\S+\s+\S+/i;
+
+function readErrorString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
 /**
- *
+ * Webex Calling voicemail transport.
  */
 export class WxCallBackendConnector implements IWxCallBackendConnector {
   public xsiEndpoint!: WebexRequestPayload;
@@ -72,11 +86,9 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
 
   private sdkConnector: ISDKConnector;
 
-  private xsiVoiceMessageURI!: string;
+  private voicemailUri!: string;
 
   private webex: WebexSDK;
-
-  private authHeaders: Record<string, string> | null = null;
 
   /**
    * @param webex - An object of the webex-js-sdk type.
@@ -99,16 +111,29 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
    * @returns Response.
    */
   public async init() {
-    this.authHeaders = await this.getAuthHeaders();
     const loggerContext = {
       file: WEBEX_CALLING_CONNECTOR_FILE,
       method: METHODS.INIT,
     };
 
     log.info(METHOD_START_MESSAGE, loggerContext);
-    const response = this.setXsiVoiceMessageURI();
 
-    return response as unknown as VoicemailResponseEvent;
+    try {
+      const base = this.webex.internal.services.get(CXAPI_SERVICE);
+
+      if (!base) {
+        throw new Error('CXAPI service unavailable');
+      }
+      this.voicemailUri = `${base.replace(/\/$/, '')}${TELEPHONY_VOICE_MESSAGES}`;
+
+      return {
+        statusCode: SUCCESS_STATUS_CODE,
+        data: {},
+        message: SUCCESS_MESSAGE,
+      };
+    } catch (err: unknown) {
+      return this.fail(err, loggerContext, 'Failed to initialize voicemail');
+    }
   }
 
   /**
@@ -118,32 +143,6 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
    */
   public getSDKConnector(): ISDKConnector {
     return this.sdkConnector;
-  }
-
-  /**
-   * Register XSI URL.
-   */
-  private async setXsiVoiceMessageURI() {
-    let responseDetails;
-    const loggerContext = {
-      file: WEBEX_CALLING_CONNECTOR_FILE,
-      method: METHODS.SET_XSI_VOICE_MESSAGE_URI,
-    };
-
-    log.info(METHOD_START_MESSAGE, loggerContext);
-    this.xsiEndpoint = await getXsiActionEndpoint(this.webex, loggerContext, CALLING_BACKEND.WXC);
-    log.log(`XsiEndpoint is ${this.xsiEndpoint}`, loggerContext);
-    if (this.userId) {
-      this.xsiVoiceMessageURI = `${this.xsiEndpoint}/${BW_XSI_ENDPOINT_VERSION}/${USER}/${this.userId}/${VOICE_MESSAGING_MESSAGES}`;
-
-      responseDetails = {
-        statusCode: SUCCESS_STATUS_CODE,
-        data: {},
-        message: SUCCESS_MESSAGE,
-      };
-    }
-
-    return responseDetails;
   }
 
   /**
@@ -171,50 +170,34 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
       loggerContext
     );
 
-    let messageinfo: MessageInfo[] | undefined;
-
     if (refresh) {
-      const urlXsi = `${this.xsiVoiceMessageURI}${JSON_FORMAT}`;
+      const unavailable = await this.rejectIfUnavailable(
+        loggerContext,
+        'Failed to get voicemail list'
+      );
+
+      if (unavailable) {
+        return unavailable;
+      }
 
       const sortParam = Object.values(SORT).includes(sort) ? sort : SORT.DEFAULT;
 
       try {
         const response = <WebexRequestPayload>await this.webex.request({
-          uri: `${urlXsi}`,
+          uri: this.voicemailUri,
           method: HTTP_METHODS.GET,
-          headers: {...this.authHeaders},
+          headers: {},
         });
 
         log.log(`Response code: ${response.statusCode}`, loggerContext);
         log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
 
-        const voicemailListResponse = response.body as VoicemailList;
+        const items = (response.body as {items?: CxapiVoiceMessage[]})?.items;
+        const messages = Array.isArray(items) ? items.map((item) => this.toMessage(item)) : [];
 
-        if (
-          Object.keys(voicemailListResponse?.VoiceMessagingMessages?.messageInfoList).length === 0
-        ) {
-          messageinfo = [];
-        } else if (
-          !Array.isArray(
-            voicemailListResponse?.VoiceMessagingMessages?.messageInfoList?.messageInfo
-          )
-        ) {
-          messageinfo = Array(
-            voicemailListResponse?.VoiceMessagingMessages?.messageInfoList?.messageInfo
-          ) as MessageInfo[];
-        } else {
-          messageinfo = voicemailListResponse?.VoiceMessagingMessages?.messageInfoList
-            ?.messageInfo as MessageInfo[];
-          messageinfo = getSortedVoicemailList(messageinfo, sortParam);
-        }
-
-        storeVoicemailList(this.context, messageinfo);
+        storeVoicemailList(this.context, getSortedVoicemailList(messages, sortParam));
       } catch (err: unknown) {
-        log.error(`Failed to get voicemail list: ${JSON.stringify(err)}`, loggerContext);
-        await uploadLogs();
-        const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-        return errorStatus;
+        return this.fail(err, loggerContext, 'Failed to get voicemail list');
       }
     }
 
@@ -252,44 +235,43 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
 
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
+    const unavailable = await this.rejectIfUnavailable(
+      loggerContext,
+      'Failed to get voicemail content'
+    );
+
+    if (unavailable) {
+      return unavailable;
+    }
+
     try {
-      const voicemailContentUrl = `${this.xsiEndpoint}${messageId}`;
+      const message = await this.getMessage(messageId);
 
-      const response = <WebexRequestPayload>await this.webex.request({
-        uri: `${voicemailContentUrl}`,
-        method: HTTP_METHODS.GET,
-        headers: {...this.authHeaders},
-      });
+      if (!message.contentURI || !message.kmsURI) {
+        throw Object.assign(new Error('Missing content metadata'), {statusCode: 422});
+      }
 
-      const parser = new DOMParser();
-      const xmlDOM = parser.parseFromString(response[RAW_REQUEST].response, XML_TYPE);
-      const mediaDetails = xmlDOM.getElementsByTagName(MESSAGE_MEDIA_CONTENT)[0];
-      const mediaType = mediaDetails.childNodes[1]?.textContent;
-      const mediaContent = mediaDetails.childNodes[2]?.textContent;
+      const encrypted = await this.download(message.contentURI);
+      const bytes = await this.webex.internal.encryption.decryptBinaryData(
+        message.kmsURI,
+        encrypted
+      );
+      const mediaType = message.mediaType;
 
-      log.info(`Media type is  ${mediaType}`, loggerContext);
-      log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
+      log.log('Successfully fetched voicemail content', loggerContext);
 
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
+      return {
+        statusCode: SUCCESS_STATUS_CODE,
         data: {
           voicemailContent: {
-            type: mediaType,
-            content: mediaContent,
+            type: !mediaType || mediaType === WAV_MEDIA_TYPE ? AUDIO_WAV : mediaType,
+            content: this.toBase64(bytes),
           },
         },
         message: SUCCESS_MESSAGE,
       };
-
-      log.log('Successfully fetched voicemail content', loggerContext);
-
-      return responseDetails;
     } catch (err: unknown) {
-      log.error(`Failed to get voicemail content: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
+      return this.fail(err, loggerContext, 'Failed to get voicemail content');
     }
   }
 
@@ -306,47 +288,40 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
 
     log.info(METHOD_START_MESSAGE, loggerContext);
 
+    const unavailable = await this.rejectIfUnavailable(
+      loggerContext,
+      'Failed to get voicemail summary'
+    );
+
+    if (unavailable) {
+      return unavailable;
+    }
+
     try {
-      const voicemailSummaryUrl = `${this.xsiEndpoint}/${BW_XSI_ENDPOINT_VERSION}/${USER}/${this.userId}/${CALLS}/${MESSAGE_SUMMARY}`;
-
       const response = <WebexRequestPayload>await this.webex.request({
-        uri: `${voicemailSummaryUrl}`,
+        uri: `${this.voicemailUri}${VOICE_MESSAGE_SUMMARY_PATH}`,
         method: HTTP_METHODS.GET,
-        headers: {...this.authHeaders},
+        headers: {},
       });
-
-      const parser = new DOMParser();
-      const xmlDOM = parser.parseFromString(response[RAW_REQUEST].response, XML_TYPE);
-      const voicemailSummary = xmlDOM.getElementsByTagName(SUMMARY)[0];
-
-      const newMessages = voicemailSummary.getElementsByTagName(NEW_MESSAGES)[0];
-      const newUrgentMessages = voicemailSummary.getElementsByTagName(NEW_URGENT_MESSAGES)[0];
-      const oldMessages = voicemailSummary.getElementsByTagName(OLD_MESSAGES)[0];
-      const oldUrgentMessages = voicemailSummary.getElementsByTagName(OLD_URGENT_MESSAGES)[0];
-
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
-        data: {
-          voicemailSummary: {
-            newMessages: newMessages ? Number(newMessages.textContent) : 0,
-            newUrgentMessages: newUrgentMessages ? Number(newUrgentMessages.textContent) : 0,
-            oldMessages: oldMessages ? Number(oldMessages.textContent) : 0,
-            oldUrgentMessages: oldUrgentMessages ? Number(oldUrgentMessages.textContent) : 0,
-          },
-        },
-        message: SUCCESS_MESSAGE,
-      };
+      const summary = (response.body || {}) as Record<string, unknown>;
 
       log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
       log.log('Successfully fetched voicemail summary', loggerContext);
 
-      return responseDetails;
+      return {
+        statusCode: Number(response.statusCode),
+        data: {
+          voicemailSummary: {
+            newMessages: Number(summary.newMessages) || 0,
+            newUrgentMessages: Number(summary.newUrgentMessages) || 0,
+            oldMessages: Number(summary.oldMessages) || 0,
+            oldUrgentMessages: Number(summary.oldUrgentMessages) || 0,
+          },
+        },
+        message: SUCCESS_MESSAGE,
+      };
     } catch (err: unknown) {
-      log.error(`Failed to get voicemail summary: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
+      return this.fail(err, loggerContext, 'Failed to get voicemail summary');
     }
   }
 
@@ -357,38 +332,7 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
    * @returns Promise.
    */
   public async voicemailMarkAsRead(messageId: string): Promise<VoicemailResponseEvent> {
-    const loggerContext = {
-      file: WEBEX_CALLING_CONNECTOR_FILE,
-      method: METHODS.VOICEMAIL_MARK_AS_READ,
-    };
-
-    log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
-
-    try {
-      const voicemailContentUrl = `${this.xsiEndpoint}${messageId}/${MARK_AS_READ}`;
-      const response = <WebexRequestPayload>await this.webex.request({
-        uri: voicemailContentUrl,
-        method: HTTP_METHODS.PUT,
-        headers: {...this.authHeaders},
-      });
-
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
-        data: {},
-        message: SUCCESS_MESSAGE,
-      };
-
-      log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
-      log.log('Successfully marked voicemail as read', loggerContext);
-
-      return responseDetails;
-    } catch (err: unknown) {
-      log.error(`Failed to mark voicemail as read: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
-    }
+    return this.updateMessage(messageId, CXAPI_MARK_AS_READ, METHODS.VOICEMAIL_MARK_AS_READ);
   }
 
   /**
@@ -398,38 +342,7 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
    * @returns Promise.
    */
   public async voicemailMarkAsUnread(messageId: string): Promise<VoicemailResponseEvent> {
-    const loggerContext = {
-      file: WEBEX_CALLING_CONNECTOR_FILE,
-      method: METHODS.VOICEMAIL_MARK_AS_UNREAD,
-    };
-
-    log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
-
-    try {
-      const voicemailContentUrl = `${this.xsiEndpoint}${messageId}/${MARK_AS_UNREAD}`;
-      const response = <WebexRequestPayload>await this.webex.request({
-        uri: voicemailContentUrl,
-        method: HTTP_METHODS.PUT,
-        headers: {...this.authHeaders},
-      });
-
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
-        data: {},
-        message: SUCCESS_MESSAGE,
-      };
-
-      log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
-      log.log('Successfully marked voicemail as unread', loggerContext);
-
-      return responseDetails;
-    } catch (err: unknown) {
-      log.error(`Failed to mark voicemail as unread: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
-    }
+    return this.updateMessage(messageId, CXAPI_MARK_AS_UNREAD, METHODS.VOICEMAIL_MARK_AS_UNREAD);
   }
 
   /**
@@ -446,31 +359,30 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
 
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
+    const unavailable = await this.rejectIfUnavailable(loggerContext, 'Failed to delete voicemail');
+
+    if (unavailable) {
+      return unavailable;
+    }
+
     try {
-      const voicemailContentUrl = `${this.xsiEndpoint}${messageId}`;
-
+      this.rejectStaleId(messageId);
       const response = <WebexRequestPayload>await this.webex.request({
-        uri: voicemailContentUrl,
+        uri: `${this.voicemailUri}/${encodeURIComponent(messageId)}`,
         method: HTTP_METHODS.DELETE,
-        headers: {...this.authHeaders},
+        headers: {},
       });
-
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
-        data: {},
-        message: SUCCESS_MESSAGE,
-      };
 
       log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
       log.log('Successfully deleted voicemail', loggerContext);
 
-      return responseDetails;
+      return {
+        statusCode: Number(response.statusCode),
+        data: {},
+        message: SUCCESS_MESSAGE,
+      };
     } catch (err: unknown) {
-      log.error(`Failed to delete voicemail: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
+      return this.fail(err, loggerContext, 'Failed to delete voicemail');
     }
   }
 
@@ -488,38 +400,42 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
 
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
+    const unavailable = await this.rejectIfUnavailable(
+      loggerContext,
+      'Failed to get voicemail transcript'
+    );
+
+    if (unavailable) {
+      return unavailable;
+    }
+
     try {
-      const voicemailContentUrl = `${this.xsiEndpoint}${messageId}/${TRANSCRIPT}`;
+      const transcript = (await this.getMessage(messageId)).cloudTranscriptionContent;
+      const status = transcript?.status;
 
-      const response = <WebexRequestPayload>await this.webex.request({
-        uri: voicemailContentUrl,
-        method: HTTP_METHODS.GET,
-        headers: {...this.authHeaders},
-      });
+      if (!transcript || status !== TRANSCRIPT_READY) {
+        return {
+          statusCode: SUCCESS_STATUS_CODE,
+          data: {},
+          message: status || TRANSCRIPT_NA,
+        };
+      }
+      if (!transcript.contentURI || !transcript.kmsURI) {
+        return {statusCode: SUCCESS_STATUS_CODE, data: {}, message: TRANSCRIPT_NA};
+      }
 
-      const parser = new DOMParser();
-      const xmlDOM = parser.parseFromString(response[RAW_REQUEST].response, XML_TYPE);
-      const status = xmlDOM.getElementsByTagName(TRANSCRIPT_STATUS)[0];
-      const transcript = xmlDOM.getElementsByTagName(TRANSCRIPT_CONTENT)[0];
+      const encrypted = await this.download(transcript.contentURI);
+      const text = await this.webex.internal.encryption.decryptText(transcript.kmsURI, encrypted);
 
-      const responseDetails: VoicemailResponseEvent = {
-        statusCode: Number(response.statusCode),
-        data: {
-          voicemailTranscript: transcript?.textContent,
-        },
-        message: status.textContent,
-      };
-
-      log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
       log.log('Successfully fetched voicemail transcript', loggerContext);
 
-      return responseDetails;
+      return {
+        statusCode: SUCCESS_STATUS_CODE,
+        data: {voicemailTranscript: text},
+        message: TRANSCRIPT_READY,
+      };
     } catch (err: unknown) {
-      log.error(`Failed to get voicemail transcript: ${JSON.stringify(err)}`, loggerContext);
-      await uploadLogs();
-      const errorStatus = serviceErrorCodeHandler(err as WebexRequestPayload, loggerContext);
-
-      return errorStatus;
+      return this.fail(err, loggerContext, 'Failed to get voicemail transcript');
     }
   }
 
@@ -532,18 +448,160 @@ export class WxCallBackendConnector implements IWxCallBackendConnector {
     return resolveContact(callingPartyInfo);
   }
 
-  /**
-   * Generates authorization headers based on the current Webex configuration.
-   *
-   * @returns A promise that resolves to a headers object containing the
-   */
-  private async getAuthHeaders(): Promise<Record<string, string>> {
-    const headers: Record<string, string> = {};
+  private toMessage(item: CxapiVoiceMessage): MessageInfo {
+    const created = Date.parse(item.created || '');
+    const caller = item.callingParty;
+    const hidden = caller?.privacyEnabled === true;
+    const message: MessageInfo = {
+      messageId: {$: item.id},
+      time: {$: Number.isNaN(created) ? 0 : created},
+      duration: {$: typeof item.duration === 'number' ? String(item.duration * 1000) : ''},
+      callingPartyInfo: {
+        name: {$: hidden ? '' : caller?.name || ''},
+        address: {$: hidden ? '' : caller?.number || ''},
+      },
+    };
 
-    if (this.webex?.config?.fedramp) {
-      headers.Authorization = await this.webex.credentials.getUserToken();
+    if (!hidden && caller?.personId) {
+      message.callingPartyInfo.userId = {$: caller.personId};
+    }
+    if (item.read === true) {
+      message.read = {};
     }
 
-    return headers;
+    return message;
+  }
+
+  private rejectStaleId(messageId: string): void {
+    if (messageId.includes('/')) {
+      throw Object.assign(new Error('Invalid message ID'), {statusCode: 400});
+    }
+  }
+
+  private async getMessage(messageId: string): Promise<CxapiVoiceMessage> {
+    this.rejectStaleId(messageId);
+    const response = <WebexRequestPayload>await this.webex.request({
+      uri: `${this.voicemailUri}/${encodeURIComponent(messageId)}`,
+      method: HTTP_METHODS.GET,
+      headers: {},
+    });
+
+    return (response.body || {}) as CxapiVoiceMessage;
+  }
+
+  private async download(uri: string): Promise<string> {
+    const response = <WebexRequestPayload>await this.webex.request({
+      uri,
+      method: HTTP_METHODS.GET,
+      addAuthHeader: false,
+      withCredentials: false,
+      headers: {},
+    });
+
+    return response.body as unknown as string;
+  }
+
+  private toBase64(bytes: Uint8Array): string {
+    const chunkSize = 0x8000;
+    let binary = '';
+
+    for (let index = 0; index < bytes.length; index += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
+    }
+
+    return btoa(binary);
+  }
+
+  private async updateMessage(
+    messageId: string,
+    action: string,
+    method: string
+  ): Promise<VoicemailResponseEvent> {
+    const loggerContext = {
+      file: WEBEX_CALLING_CONNECTOR_FILE,
+      method,
+    };
+
+    log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
+
+    const unavailable = await this.rejectIfUnavailable(
+      loggerContext,
+      method === METHODS.VOICEMAIL_MARK_AS_READ
+        ? 'Failed to mark voicemail as read'
+        : 'Failed to mark voicemail as unread'
+    );
+
+    if (unavailable) {
+      return unavailable;
+    }
+
+    try {
+      this.rejectStaleId(messageId);
+      const response = <WebexRequestPayload>await this.webex.request({
+        uri: `${this.voicemailUri}/${action}`,
+        method: HTTP_METHODS.POST,
+        headers: {},
+        body: {messageId},
+      });
+      const result =
+        method === METHODS.VOICEMAIL_MARK_AS_READ
+          ? 'Successfully marked voicemail as read'
+          : 'Successfully marked voicemail as unread';
+
+      log.log(`Response trackingId: ${response?.headers?.trackingid}`, loggerContext);
+      log.log(result, loggerContext);
+
+      return {
+        statusCode: Number(response.statusCode),
+        data: {},
+        message: SUCCESS_MESSAGE,
+      };
+    } catch (err: unknown) {
+      return this.fail(
+        err,
+        loggerContext,
+        method === METHODS.VOICEMAIL_MARK_AS_READ
+          ? 'Failed to mark voicemail as read'
+          : 'Failed to mark voicemail as unread'
+      );
+    }
+  }
+
+  private async rejectIfUnavailable(
+    loggerContext: {file: string; method: string},
+    message: string
+  ): Promise<VoicemailResponseEvent | undefined> {
+    if (this.voicemailUri) {
+      return undefined;
+    }
+
+    return this.fail(
+      Object.assign(new Error('CXAPI service unavailable'), {statusCode: 422}),
+      loggerContext,
+      message
+    );
+  }
+
+  private async fail(
+    error: unknown,
+    loggerContext: {file: string; method: string},
+    message: string
+  ): Promise<VoicemailResponseEvent> {
+    const details = error as {statusCode?: number; name?: string; message?: string};
+    const statusCode = details?.statusCode;
+    const name = readErrorString(details?.name);
+    let errorMessage = readErrorString(details?.message);
+
+    if (errorMessage && VOICEMAIL_FAILURE_SECRET.test(errorMessage)) {
+      errorMessage = '[REDACTED]';
+    }
+
+    log.error(
+      `${message}: ${JSON.stringify({statusCode, name, message: errorMessage})}`,
+      loggerContext
+    );
+    await uploadLogs();
+
+    return serviceErrorCodeHandler({statusCode}, loggerContext);
   }
 }
