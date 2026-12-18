@@ -4,6 +4,13 @@
 
 import {ClientEventError, ClientSubServiceType} from '../metrics.types';
 
+export const DEFAULT_CLIENT_EVENT_ERROR: Readonly<ClientEventError> = {
+  fatal: true,
+  shownToUser: false,
+  name: 'other',
+  category: 'other',
+};
+
 export const CALL_DIAGNOSTIC_LOG_IDENTIFIER = 'call-diagnostic-events -> ';
 export const CALL_FEATURE_LOG_IDENTIFIER = 'call-diagnostic-events-feature -> ';
 

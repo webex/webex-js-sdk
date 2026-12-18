@@ -6,6 +6,7 @@
 import {WebexPlugin} from '@webex/webex-core';
 
 import CallDiagnosticMetrics from './call-diagnostic/call-diagnostic-metrics';
+import {DEFAULT_CLIENT_EVENT_ERROR} from './call-diagnostic/config';
 import BehavioralMetrics from './behavioral-metrics';
 import OperationalMetrics from './operational-metrics';
 import BusinessMetrics from './business-metrics';
@@ -59,19 +60,19 @@ function isHttpStatusCode(statusCode: unknown): statusCode is number {
  */
 function buildAuthClientEventError({
   statusCode,
-  fatal,
+  fatal = DEFAULT_CLIENT_EVENT_ERROR.fatal,
+  shownToUser = DEFAULT_CLIENT_EVENT_ERROR.shownToUser,
+  name = DEFAULT_CLIENT_EVENT_ERROR.name,
+  // Status 0 means the SDK transport received no HTTP response.
+  category = statusCode === 0 ? 'network' : DEFAULT_CLIENT_EVENT_ERROR.category,
   errorDescription,
-  category = 'signaling',
 }: AuthClientEventFailure): ClientEventError {
-  // The HTTP transport uses status 0 when it receives no HTTP response.
-  const networkError = statusCode === 0;
-
   return {
-    name: networkError ? 'network-error' : 'service-api-error',
-    category: networkError ? 'network' : category,
+    name,
+    category,
     fatal,
-    shownToUser: false,
-    errorDescription,
+    shownToUser,
+    ...(errorDescription === undefined ? {} : {errorDescription}),
     ...(isHttpStatusCode(statusCode) ? {httpCode: statusCode} : {}),
   };
 }
@@ -456,16 +457,16 @@ class Metrics extends WebexPlugin {
    */
   public async submitAuthClientEvent({
     name,
-    context,
+    authContext,
     payload,
     failure,
     triggeredTime,
   }: SubmitAuthClientEventArgs): Promise<void> {
-    try {
-      if (!context?.correlationId || !context.loginInfo?.loginType) {
-        return;
-      }
+    if (!authContext) {
+      return;
+    }
 
+    try {
       const {
         correlationId,
         preLoginId,
@@ -473,7 +474,7 @@ class Metrics extends WebexPlugin {
         oauthProvider,
         telemetryOptOut,
         markAsTestEvent,
-      } = context;
+      } = authContext;
 
       await this.submitClientEvent({
         name,

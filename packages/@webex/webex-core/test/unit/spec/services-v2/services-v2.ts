@@ -9,7 +9,6 @@ import {ServicesV2} from '@webex/webex-core';
 import {NewMetrics} from '@webex/internal-plugin-metrics';
 import {formattedServiceHostmapV2, serviceHostmapV2} from '../../../fixtures/host-catalog-v2';
 import fedRampServices from '../../../../src/lib/services-v2/service-fed-ramp';
-import type {PreauthCatalogDiagnostics} from '../../../../src/lib/services-v2/types';
 
 const waitForAsync = () =>
   new Promise<void>((resolve) =>
@@ -982,13 +981,16 @@ describe('webex-core', () => {
           })
         );
 
-        const context: PreauthCatalogDiagnostics = {
+        const context = {
           ...diagnostics,
-          loginInfo: {...diagnostics.loginInfo},
+          loginInfo: {
+            ...diagnostics.loginInfo,
+            signInSignUpType: diagnostics.loginInfo.signInSignUpType as 'sign-in' | 'sign-up',
+          },
         };
         const lookup = services.collectPreauthCatalog({email}, false, context);
 
-        assert.calledOnceWithExactly(submitEvent, {name: requestName, context: diagnostics});
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
         assert.calledOnce(request);
         assert.callOrder(submitEvent, request);
 
@@ -998,8 +1000,8 @@ describe('webex-core', () => {
 
         assert.isUndefined(await lookup);
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, context: diagnostics}],
-          [{name: responseName, context: diagnostics}],
+          [{name: requestName, authContext: diagnostics}],
+          [{name: responseName, authContext: diagnostics}],
         ]);
         assert.isTrue(catalog.status.preauth.ready);
         assert.isFalse(catalog.status.preauth.collecting);
@@ -1015,11 +1017,11 @@ describe('webex-core', () => {
 
           assert.strictEqual(await assert.isRejected(lookup), error);
           assert.deepEqual(submitEvent.args, [
-            [{name: requestName, context: diagnostics}],
+            [{name: requestName, authContext: diagnostics}],
             [
               {
                 name: responseName,
-                context: diagnostics,
+                authContext: diagnostics,
                 failure: {
                   statusCode,
                   fatal: false,
@@ -1042,8 +1044,8 @@ describe('webex-core', () => {
         await services.collectPreauthCatalog({email}, false, context);
 
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, context}],
-          [{name: responseName, context}],
+          [{name: requestName, authContext: context}],
+          [{name: responseName, authContext: context}],
         ]);
       });
 
@@ -1099,8 +1101,8 @@ describe('webex-core', () => {
                   ...payload,
                   errors: [
                     {
-                      name: 'service-api-error',
-                      category: 'signaling',
+                      name: 'other',
+                      category: 'other',
                       fatal: false,
                       shownToUser: false,
                       errorDescription: 'Limited catalog lookup failed',
@@ -1141,7 +1143,7 @@ describe('webex-core', () => {
         const trackedLookup = services.collectPreauthCatalog({email}, false, diagnostics);
 
         assert.calledOnce(request);
-        assert.calledOnceWithExactly(submitEvent, {name: requestName, context: diagnostics});
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
 
         resolveRequest({body: serviceHostmapV2});
 
@@ -1150,8 +1152,8 @@ describe('webex-core', () => {
           undefined,
         ]);
         assert.deepEqual(submitEvent.args, [
-          [{name: requestName, context: diagnostics}],
-          [{name: responseName, context: diagnostics}],
+          [{name: requestName, authContext: diagnostics}],
+          [{name: responseName, authContext: diagnostics}],
         ]);
       });
 

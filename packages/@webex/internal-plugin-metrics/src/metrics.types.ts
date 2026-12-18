@@ -4,6 +4,7 @@ import type {
   MediaQualityEvent as RawMediaQualityEvent,
   FeatureEvent as RawFeatureEvent,
 } from '@webex/event-dictionary-ts';
+import type {AuthDiagnosticContext} from '@webex/webex-core/auth-diagnostics';
 
 export type Event = Omit<RawEvent, 'event'> & {
   event: RawClientEvent | RawMediaQualityEvent | RawFeatureEvent;
@@ -321,22 +322,18 @@ export type SubmitClientEventArgs = {
 
 type AuthLoginInfo = NonNullable<RawClientEvent['loginInfo']>;
 
-export type AuthClientEventContext = Pick<RawClientEvent, 'oauthProvider' | 'telemetryOptOut'> & {
-  correlationId: string;
-  preLoginId?: string;
-  loginInfo: AuthLoginInfo & Required<Pick<AuthLoginInfo, 'loginType'>>;
-  markAsTestEvent?: boolean;
-};
+export type AuthClientEventContext = AuthDiagnosticContext<
+  AuthLoginInfo & Required<Pick<AuthLoginInfo, 'loginType'>>
+>;
 
-export type AuthClientEventFailure = {
+export type AuthClientEventFailure = Partial<
+  Pick<ClientEventError, 'fatal' | 'shownToUser' | 'name' | 'category' | 'errorDescription'>
+> & {
   statusCode?: unknown;
-  fatal: ClientEventError['fatal'];
-  errorDescription: NonNullable<ClientEventError['errorDescription']>;
-  category?: ClientEventError['category'];
 };
 
 export type SubmitAuthClientEventArgs = Pick<SubmitClientEventArgs, 'name' | 'payload'> & {
-  context?: AuthClientEventContext;
+  authContext?: AuthClientEventContext;
   failure?: AuthClientEventFailure;
   triggeredTime?: AuthClientEventOptions['triggeredTime'];
 };

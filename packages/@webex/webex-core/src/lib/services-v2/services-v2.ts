@@ -700,15 +700,19 @@ const Services = WebexPlugin.extend({
    * @param {string} query.email - A standard format email.
    * @param {string} query.orgId - The user's OrgId.
    * @param {boolean} forceRefresh - Whether to bypass the U2C cache.
-   * @param {PreauthCatalogDiagnostics} [diagnostics] - Opt in to diagnostic events for this lookup.
+   * @param {PreauthCatalogDiagnostics} [authDiagnostics] - Opt in to diagnostic events for this lookup.
    * @returns {Promise<void>}
    */
   collectPreauthCatalog(
     query: QueryOptions,
     forceRefresh?: boolean,
-    diagnostics?: PreauthCatalogDiagnostics
+    authDiagnostics?: PreauthCatalogDiagnostics
   ) {
-    const context = diagnostics && {...diagnostics, loginInfo: {...diagnostics.loginInfo}};
+    // Use the same attempt ID and login info for both events while the lookup is pending.
+    const authDiagnosticsSnapshot = authDiagnostics && {
+      ...authDiagnostics,
+      loginInfo: {...authDiagnostics.loginInfo},
+    };
     const report = async (
       name: 'client.u2c.limited-catalog.request' | 'client.u2c.limited-catalog.response',
       failure?: {error: unknown}
@@ -716,7 +720,7 @@ const Services = WebexPlugin.extend({
       try {
         await this.webex.internal?.newMetrics?.submitAuthClientEvent?.({
           name,
-          context,
+          authContext: authDiagnosticsSnapshot,
           ...(failure
             ? {
                 failure: {
@@ -733,7 +737,7 @@ const Services = WebexPlugin.extend({
       }
     };
 
-    if (context) {
+    if (authDiagnosticsSnapshot) {
       report('client.u2c.limited-catalog.request');
     }
 
@@ -743,7 +747,7 @@ const Services = WebexPlugin.extend({
       forceRefresh: forceRefresh ?? false,
     });
 
-    if (context) {
+    if (authDiagnosticsSnapshot) {
       catalog.then(
         () => report('client.u2c.limited-catalog.response'),
         (error: unknown) => report('client.u2c.limited-catalog.response', {error})
