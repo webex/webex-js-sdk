@@ -948,8 +948,8 @@ const Device = WebexPlugin.extend({
       this.refreshTimer = safeSetTimeout(() => this.refresh(), delay);
     }
 
-    // Emit the registration:success event.
-    this.trigger(DEVICE_EVENT_REGISTRATION_SUCCESS, this);
+    // Include the settings from this response, without settings retained by the device model.
+    this.trigger(DEVICE_EVENT_REGISTRATION_SUCCESS, this, {settings: body.settings});
   },
 
   /**
