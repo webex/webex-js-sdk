@@ -49,7 +49,7 @@ import {
   WSS_DISCONNECT_REASON,
 } from './constants';
 import {AGENT_STATE_AVAILABLE, AGENT_STATE_AVAILABLE_ID} from './services/config/constants';
-import {AGENT, RTD_SUBSCRIBE_API, WEB_RTC_PREFIX} from './services/constants';
+import {AGENT, RTD_SUBSCRIBE_API, WCC_API_GATEWAY, WEB_RTC_PREFIX} from './services/constants';
 import Services from './services';
 import WebexRequest from './services/core/WebexRequest';
 import LoggerProxy from './logger-proxy';
@@ -357,7 +357,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
   /** Registered-session cache for the system WellbeingBreak idle code. */
   private wellbeingBreakIdleCode?: Entity;
 
-  /** Registration generation that owns the wellness idle-code cache and in-flight lookups. */
+  /** Registration generation that owns discovery and wellness idle-code lookups. */
   private wellnessRegistrationGeneration = 0;
   private rtdSubscriptionStarted = false;
   private pendingAutoAvailable = false;
@@ -916,6 +916,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    */
   public async register(): Promise<Profile> {
     this.terminateRegistration();
+    const registrationGeneration = this.wellnessRegistrationGeneration;
     LoggerProxy.log('Starting CC SDK registration', {
       module: CC_FILE,
       method: METHODS.REGISTER,
@@ -925,6 +926,14 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.WEBSOCKET_REGISTER_SUCCESS,
         METRIC_EVENT_NAMES.WEBSOCKET_REGISTER_FAILED,
       ]);
+      const services = this.$webex.internal?.services;
+      if (services?.ensurePostauthService) {
+        await services.ensurePostauthService(WCC_API_GATEWAY);
+        if (registrationGeneration !== this.wellnessRegistrationGeneration) {
+          return Promise.reject(createRegionRecoveryError('RECOVERY_INTERRUPTED'));
+        }
+      }
+
       this.setupEventListeners();
       this.services.webSocketManager.on('message', this.handleWebsocketMessage);
 
@@ -952,6 +961,10 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         ? {...resp, agentSessionId: this.currentAgentSessionId}
         : resp;
     } catch (error) {
+      if (registrationGeneration !== this.wellnessRegistrationGeneration) {
+        throw createRegionRecoveryError('RECOVERY_INTERRUPTED');
+      }
+
       this.services.connectionService.stop();
       this.services.webSocketManager.close(false, 'registrationFailed');
       this.pauseRtd();
