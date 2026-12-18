@@ -614,6 +614,11 @@ is delivered through Mercury. Remote mailbox state remains backend-owned.
 
 ## Protocol and wire format
 
+For BroadWorks, `getVoicemailContent`, `voicemailMarkAsRead`, `voicemailMarkAsUnread`, and
+`deleteVoicemail` validate the relative XSI message path before calling `fetch`. They accept the
+fixed path shape returned by `getVoicemailList` and reject invalid segments, query or fragment
+suffixes, and absolute URLs. Validation failures return the existing normalized 422 error response.
+
 | Message or frame | Version | Producer or serializer | Consumer or parser | Compatibility and ordering rule |
 | ---------------- | ------- | ---------------------- | ------------------ | ------------------------------- |
 | CXAPI voicemail list and summary, JSON | `{cxapi}/telephony/voiceMessages` | CXAPI | `src/Voicemail/WxCallBackendConnector.ts` | One GET returns the full list; summary counts use Number, or 0 when the field is missing |
