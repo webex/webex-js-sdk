@@ -296,7 +296,13 @@ describe('Call Tests', () => {
   });
 
   it('sends parsed RTP stats in the DELETE body when the call ends before any inbound RTP', async () => {
-    webex.request.mockReturnValue({statusCode: 200, body: {}});
+    const deleteRequest = new Promise<WebexRequestPayload>((resolve) => {
+      webex.request.mockImplementationOnce((request: WebexRequestPayload) => {
+        resolve(request);
+
+        return {statusCode: 200, body: {}};
+      });
+    });
     const warnSpy = jest.spyOn(log, 'warn');
     const {raw, parsed} = getSampleRawAndParsedMediaStats().statsWithOutboundPcmuAndNoInboundRtp;
     const call = callManager.createCall(CallDirection.OUTBOUND, deviceId, mockLineId, dest);
@@ -308,9 +314,8 @@ describe('Call Tests', () => {
     } as unknown as InternalMediaCoreModule.RoapMediaConnection;
 
     call.end();
-    await waitForMsecs(50);
 
-    const {metrics} = webex.request.mock.calls[0][0].body;
+    const {metrics} = (await deleteRequest).body as {metrics: CallRtpStats};
 
     expect(metrics).toStrictEqual(parsed);
     expect(metrics).not.toStrictEqual(DUMMY_METRICS);
