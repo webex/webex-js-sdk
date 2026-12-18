@@ -37,10 +37,7 @@ describe('webex-core', () => {
       let uri;
 
       beforeEach(() => {
-        uri = interceptor.generateUri(
-          fixture.serviceUrl,
-          fixture.resource
-        );
+        uri = interceptor.generateUri(fixture.serviceUrl, fixture.resource);
       });
       it('should remove all trailing slashes', () => assert.equal(uri.split('//').length, 2));
 
@@ -89,6 +86,14 @@ describe('webex-core', () => {
 
           assert.deepEqual(options, initialOptions);
         });
+
+        it('preserves a custom URI even when the request opts into postauth diagnostics', () => {
+          options.reportPostauthCatalogAuthFailure = true;
+          const initialOptions = {...options};
+
+          assert.strictEqual(interceptor.onRequest(options), options);
+          assert.deepEqual(options, initialOptions);
+        });
       });
 
       describe('when the uri parameter is not defined', () => {
@@ -129,6 +134,31 @@ describe('webex-core', () => {
             })
           ));
 
+        it('uses the scoped catalog diagnostic only for an opted-in named request', async () => {
+          const authFailure = Object.assign(new Error('invalid_access_token'), {
+            reason: 'invalid_access_token',
+            statusCode: 401,
+          });
+          const services = interceptor.webex.internal.services;
+
+          services.waitForPostauthService = sinon.stub().rejects(authFailure);
+          options.reportPostauthCatalogAuthFailure = true;
+
+          const error = await assert.isRejected(interceptor.onRequest(options));
+
+          assert.strictEqual(error, authFailure);
+          assert.calledOnceWithExactly(services.waitForPostauthService, options.service);
+          assert.notCalled(waitForService);
+        });
+
+        it('retains ordinary service resolution when a host lacks the optional lookup', async () => {
+          options.reportPostauthCatalogAuthFailure = true;
+
+          await interceptor.onRequest(options);
+
+          assert.calledOnceWithExactly(waitForService, {name: options.service, timeout: undefined});
+        });
+
         describe('when the service url was collected successfully', () => {
           it('should attempt to generate the full uri', () =>
             interceptor
@@ -149,10 +179,16 @@ describe('webex-core', () => {
             waitForService.rejects();
           });
 
-          it('should return a rejected promise', () => {
-            const promise = interceptor.onRequest(options);
+          it('rejects with the ordinary unknown-service error', async () => {
+            const error = await assert.isRejected(interceptor.onRequest(options));
 
-            assert.isRejected(promise);
+            assert.strictEqual(error.constructor, Error);
+            assert.strictEqual(
+              error.message,
+              `service-interceptor: '${fixture.service}' is not a known service`
+            );
+            assert.notProperty(error, 'statusCode');
+            assert.notProperty(error, 'reason');
           });
         });
       });

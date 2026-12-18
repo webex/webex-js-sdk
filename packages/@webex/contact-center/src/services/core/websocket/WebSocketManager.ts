@@ -1,6 +1,6 @@
 import EventEmitter from 'events';
 import {WebexSDK, SubscribeRequest, HTTP_METHODS} from '../../../types';
-import {WCC_API_GATEWAY} from '../../constants';
+import {SUBSCRIBE_API, WCC_API_GATEWAY} from '../../constants';
 import {ConnectionLostDetails} from './types';
 import {CC_EVENTS, SubscribeResponse, WelcomeResponse} from '../../config/types';
 import LoggerProxy from '../../../logger-proxy';
@@ -57,15 +57,16 @@ export class WebSocketManager extends EventEmitter {
   async initWebSocket(options: {
     body: SubscribeRequest;
     resource: string;
+    reportPostauthCatalogAuthFailure?: boolean;
   }): Promise<WelcomeResponse> {
-    const {body: connectionConfig, resource} = options;
+    const {body: connectionConfig, resource, reportPostauthCatalogAuthFailure} = options;
     this.cleanupWebSocket(interrupted());
     this.shouldReconnect = true;
 
     return new Promise((resolve, reject) => {
       this.welcomePromiseResolve = resolve;
       this.welcomePromiseReject = reject;
-      this.register(connectionConfig, resource)
+      this.register(connectionConfig, resource, reportPostauthCatalogAuthFailure)
         .then((webSocketUrl) => {
           if (this.welcomePromiseResolve !== resolve) return undefined;
           this.url = webSocketUrl;
@@ -103,11 +104,28 @@ export class WebSocketManager extends EventEmitter {
     this.isConnectionLost = event.isConnectionLost;
   }
 
-  private async register(connectionConfig: SubscribeRequest, resource: string) {
+  private async register(
+    connectionConfig: SubscribeRequest,
+    resource: string,
+    reportPostauthCatalogAuthFailure?: boolean
+  ) {
     try {
+      const services = this.webex.internal?.services;
+      const scopedRegistration =
+        reportPostauthCatalogAuthFailure === true && resource === SUBSCRIBE_API;
       // X-ORGANIZATION-ID header is only required for INT environments
-      const isIntEnv = this.webex.internal?.services?.isIntegrationEnvironment() || false;
-      const orgId = this.webex.credentials.getOrgId();
+      const isIntEnv = services?.isIntegrationEnvironment() || false;
+      let orgId: string;
+      try {
+        orgId = this.webex.credentials.getOrgId();
+      } catch (error) {
+        // An invalid grant can clear the credential before organization ID extraction.
+        const catalogError = scopedRegistration
+          ? await services?.getPostauthCatalogAuthError?.()
+          : undefined;
+
+        throw catalogError ?? error;
+      }
 
       if (isIntEnv && orgId) {
         LoggerProxy.log(`[WebSocketManager] Adding X-ORGANIZATION-ID header for INT environment`, {
@@ -123,6 +141,8 @@ export class WebSocketManager extends EventEmitter {
         body: connectionConfig,
         headers: isIntEnv && orgId ? {'X-ORGANIZATION-ID': orgId} : undefined,
         timeout: TIMEOUT_REQ,
+        ...(scopedRegistration &&
+          services?.waitForPostauthService && {reportPostauthCatalogAuthFailure: true}),
       });
       const {webSocketUrl} = subscribeResponse.body;
 

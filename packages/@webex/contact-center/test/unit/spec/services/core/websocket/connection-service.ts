@@ -512,7 +512,9 @@ describe('ConnectionService', () => {
     welcome.resolve({agentId: 'agent'});
     await expect(connection).resolves.toEqual({agentId: 'agent'});
     expect(mockWebSocketManager.initWebSocket).toHaveBeenCalledWith({
-      body: mockSubscribeRequest, resource: SUBSCRIBE_API,
+      body: mockSubscribeRequest,
+      resource: SUBSCRIBE_API,
+      reportPostauthCatalogAuthFailure: true,
     });
     expect(events).not.toHaveBeenCalled();
   });

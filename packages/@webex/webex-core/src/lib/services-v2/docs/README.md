@@ -169,6 +169,8 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 
 ## Requirements
 
+Explicit Contact Center registration shares the [authenticated service lookup contract](../../services/docs/README.md#requirements) with Services v1. It reports only terminal authentication outcomes from the relevant postauth catalog attempt. Ordinary service discovery and device header lookup use `waitForService`.
+
 | ID | WHAT | WHY | Source evidence | Test or example evidence | Assumptions or gaps | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SV2-001` | v2 is the default `services` plugin, registered with `ServiceInterceptor` and `ServerErrorInterceptor`; v1 is exported but active only through an explicit `registerInternalPlugin('services', Services, {replace: true, interceptors})` call | v2 is the actively developed implementation (U2CV2 catalog, Mercury-driven invalidation and cluster moves) | `src/index.js`, `src/lib/services-v2/register.js`, `src/lib/services/index.js`, `src/lib/webex-internal-core-plugin-mixin.js` | `test/unit/spec/webex-core.js` (`#internal.services` is services v2 by default) | None | Present |

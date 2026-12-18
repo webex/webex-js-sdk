@@ -7,7 +7,17 @@ import METRICS from '../metrics';
 import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
+import {DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS} from '../services/constants';
 import {matchesCatalogUrl} from '../services/service-catalog';
+import {
+  assertPostauthCatalogAttemptActive,
+  getPostauthCatalogAuthError,
+  startPostauthCatalogAttempt,
+  trackPostauthCatalogRequest,
+  trackPostauthCatalogUpdate,
+  waitForInitialPostauthCatalog,
+  waitForPostauthService,
+} from '../services/postauth-catalog';
 import {
   ActiveServices,
   IServiceCatalog,
@@ -317,11 +327,13 @@ const Services = WebexPlugin.extend({
         break;
     }
     // confirm catalog update for group is not in progress.
-    if (catalog.status?.[serviceGroup]?.collecting) {
+    const status = catalog.status[serviceGroup];
+
+    if (status.collecting) {
       return this.waitForCatalog(serviceGroup);
     }
 
-    catalog.status[serviceGroup].collecting = true;
+    status.collecting = true;
 
     if (serviceGroup === 'preauth') {
       const queryKey = query && Object.keys(query)[0];
@@ -345,38 +357,40 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    return this._fetchNewServiceHostmap({
+    const postauthAttempt = !from ? startPostauthCatalogAttempt(this, status) : undefined;
+    const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
-    })
-      .then((serviceHostMap: ServiceHostmap) => {
-        catalog.updateServiceGroups(
-          serviceGroup,
-          serviceHostMap?.services,
-          serviceHostMap?.timestamp
-        );
-        // Build selection metadata for caching discrimination (preauth/signin)
-        let selectionMeta: SelectionMeta | undefined;
-        if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
-          const key = formattedQuery && Object.keys(formattedQuery || {})[0];
-          if (key) {
-            selectionMeta = {
-              selectionType: key,
-              selectionValue: formattedQuery[key],
-            };
-          }
+      ...(postauthAttempt && {postauthAttempt}),
+    }).then((serviceHostMap: ServiceHostmap) => {
+      assertPostauthCatalogAttemptActive(postauthAttempt);
+      catalog.updateServiceGroups(
+        serviceGroup,
+        serviceHostMap?.services,
+        serviceHostMap?.timestamp
+      );
+      // Build selection metadata for caching discrimination (preauth/signin)
+      let selectionMeta: SelectionMeta | undefined;
+      if (serviceGroup === 'preauth' || serviceGroup === 'signin') {
+        const key = formattedQuery && Object.keys(formattedQuery || {})[0];
+        if (key) {
+          selectionMeta = {
+            selectionType: key,
+            selectionValue: formattedQuery[key],
+          };
         }
-        this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
-        this.updateCredentialsConfig();
-        catalog.status[serviceGroup].collecting = false;
-      })
-      .catch((error) => {
-        catalog.status[serviceGroup].collecting = false;
+      }
+      this._cacheCatalog(serviceGroup, serviceHostMap, selectionMeta);
+      this.updateCredentialsConfig();
+    });
 
-        return Promise.reject(error);
-      });
+    return postauthAttempt
+      ? trackPostauthCatalogUpdate(postauthAttempt, update)
+      : update.finally(() => {
+          status.collecting = false;
+        });
   },
 
   /**
@@ -815,7 +829,7 @@ const Services = WebexPlugin.extend({
    */
   waitForService({
     name,
-    timeout = 5,
+    timeout = DEFAULT_SERVICE_LOOKUP_TIMEOUT_SECONDS,
     url,
   }: {
     name: string;
@@ -880,6 +894,23 @@ const Services = WebexPlugin.extend({
         reject(new Error(`services: service '${name}' was not found after waiting`));
       });
     });
+  },
+
+  /**
+   * Resolve a required service and report a terminal postauth catalog failure.
+   * @param {string} name - The service name.
+   * @returns {Promise<string>}
+   */
+  waitForPostauthService(name: string): Promise<string> {
+    return waitForPostauthService(this, name);
+  },
+
+  /**
+   * Read the auth outcome of the current postauth catalog attempt.
+   * @returns {Promise<Error | undefined>}
+   */
+  getPostauthCatalogAuthError(): Promise<Error | undefined> {
+    return getPostauthCatalogAuthError(this);
   },
 
   /**
@@ -1258,14 +1289,16 @@ const Services = WebexPlugin.extend({
    * @param {string} [param.query.orgId] - must be an organization id
    * @param {string} [param.query.userId] - must be a user id
    * @param {string} [param.token] - used for signin catalog
+   * @param {object} [param.postauthAttempt] - The authenticated update being tracked.
    * @returns {Promise<object>}
    */
   _fetchNewServiceHostmap(
-    {from, query, token, forceRefresh} = {} as {
+    {from, query, token, forceRefresh, postauthAttempt} = {} as {
       from: string;
       query: QueryOptions;
       token: string;
       forceRefresh: boolean;
+      postauthAttempt?: ReturnType<typeof startPostauthCatalogAttempt>;
     }
   ): Promise<object> {
     const service = 'u2c';
@@ -1293,15 +1326,23 @@ const Services = WebexPlugin.extend({
     }
 
     const sendRequest = () => this.request(requestObject);
+    const fetchCatalog = () =>
+      postauthAttempt
+        ? trackPostauthCatalogRequest(postauthAttempt, requestObject, sendRequest)
+        : sendRequest();
 
     const responsePromise = this.webex.internal.newMetrics
       ? this.webex.internal.newMetrics.callDiagnosticLatencies.measureLatency(
-          sendRequest,
+          fetchCatalog,
           'internal.get.u2c.time'
         )
-      : sendRequest();
+      : fetchCatalog();
 
-    return responsePromise.then(({body}) => this._formatReceivedHostmap(body || {}));
+    return responsePromise.then(({body}) => {
+      assertPostauthCatalogAttemptActive(postauthAttempt);
+
+      return this._formatReceivedHostmap(body || {});
+    });
   },
 
   /**
@@ -1394,7 +1435,13 @@ const Services = WebexPlugin.extend({
             // ready. Setting `isReady` here - rather than only in the init
             // callers - means a slow postauth fetch that loses the gated-init
             // timeout race still marks the catalog ready once it completes.
-            return this.updateServices({forceRefresh: refresh})
+            const collectCatalog = () => this.updateServices({forceRefresh: refresh});
+            const collection =
+              refresh || catalog.isReady
+                ? collectCatalog()
+                : waitForInitialPostauthCatalog(this, collectCatalog);
+
+            return collection
               .then(() => {
                 catalog.isReady = true;
               })

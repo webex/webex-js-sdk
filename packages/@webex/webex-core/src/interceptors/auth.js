@@ -3,6 +3,13 @@
  */
 
 import {Interceptor} from '@webex/http-core';
+import {
+  bindPostauthCatalogCredentials,
+  canReplayRedirectedCatalogAfterRotation,
+  followPostauthCatalogRefresh,
+  isRedirectedPostauthCatalogRefreshFailure,
+  recordPostauthCatalogFailure,
+} from '../lib/services/postauth-catalog';
 
 /**
  * @class
@@ -25,6 +32,7 @@ export default class AuthInterceptor extends Interceptor {
 
     // If Authorizations is already set, don't overwrite it
     if ('authorization' in options.headers || 'auth' in options) {
+      bindPostauthCatalogCredentials(options);
       // If Authorization is set to null, false, or undefined, delete it to
       // prevent a CORS preflight.
       if (!options.headers.authorization) {
@@ -39,11 +47,21 @@ export default class AuthInterceptor extends Interceptor {
         return options;
       }
 
-      return this.webex.credentials.getUserToken().then((token) => {
-        options.headers.authorization = token.toString();
+      const attachToken = (retry = true) =>
+        this.webex.credentials.getUserToken().then((token) => {
+          if (!bindPostauthCatalogCredentials(options, token)) {
+            // Sign-in can replace the credential after token selection has completed.
+            if (retry) return attachToken(false);
 
-        return options;
-      });
+            throw new Error('credentials: catalog token no longer belongs to the current session');
+          }
+
+          options.headers.authorization = token.toString();
+
+          return options;
+        });
+
+      return attachToken();
     });
   }
 
@@ -121,6 +139,10 @@ export default class AuthInterceptor extends Interceptor {
    * @returns {Object}
    */
   onResponseError(options, reason) {
+    if (isRedirectedPostauthCatalogRefreshFailure(options, reason)) {
+      return Promise.reject(reason);
+    }
+
     return this.shouldAttemptReauth(reason, options).then((shouldAttemptReauth) => {
       if (shouldAttemptReauth) {
         this.webex.logger.info('auth: received 401, attempting to reauthenticate');
@@ -129,12 +151,18 @@ export default class AuthInterceptor extends Interceptor {
           Reflect.deleteProperty(reason.options.headers, 'authorization');
         }
 
+        if (reason.options === options && canReplayRedirectedCatalogAfterRotation(options)) {
+          return this.replay(options, reason.statusCode);
+        }
+
         if (this.webex.credentials.canRefresh) {
-          return this.webex.credentials
-            .refresh()
-            .then(() => this.replay(options, reason.statusCode));
+          return followPostauthCatalogRefresh(options, (...args) =>
+            this.webex.credentials.refresh(...args)
+          ).then(() => this.replay(options, reason.statusCode));
         }
       }
+
+      recordPostauthCatalogFailure(options, reason);
 
       return Promise.reject(reason);
     });
@@ -163,6 +191,7 @@ export default class AuthInterceptor extends Interceptor {
       );
 
       if (statusCode !== undefined) error.statusCode = statusCode;
+      recordPostauthCatalogFailure(options, error);
 
       return Promise.reject(error);
     }
