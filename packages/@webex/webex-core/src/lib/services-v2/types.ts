@@ -1,3 +1,5 @@
+import type {AuthDiagnosticContext} from '../../../auth-diagnostics';
+
 type ServiceName = string;
 type ClusterId = string;
 export type ServiceGroup = 'discovery' | 'override' | 'preauth' | 'postauth' | 'signin';
@@ -34,6 +36,12 @@ export type QueryOptions = {
   userId?: string;
   timestamp?: number;
 };
+
+export type PreauthCatalogDiagnostics = AuthDiagnosticContext<{
+  loginType: 'web-client';
+  signInSignUpType: 'sign-in' | 'sign-up';
+  method?: 'idbroker' | 'enterprise' | 'social';
+}>;
 
 export interface ServiceHostmap {
   activeServices: ActiveServices;

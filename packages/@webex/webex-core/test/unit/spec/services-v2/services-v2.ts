@@ -937,6 +937,251 @@ describe('webex-core', () => {
       });
     });
 
+    describe('#collectPreauthCatalog diagnostics', () => {
+      const email = 'person@example.com';
+      const requestName = 'client.u2c.limited-catalog.request';
+      const responseName = 'client.u2c.limited-catalog.response';
+      const diagnostics = {
+        correlationId: '9d2afc19-e975-4c27-a459-6d90fe12982a',
+        preLoginId: 'test-prelogin-id',
+        loginInfo: {
+          loginType: 'web-client',
+          signInSignUpType: 'sign-in',
+          method: 'social',
+        },
+        oauthProvider: 'google',
+        telemetryOptOut: 'manual',
+        markAsTestEvent: true,
+      } as const;
+      let request: sinon.SinonStub;
+      let submitEvent: sinon.SinonStub;
+
+      const createLookupError = (statusCode?: number) =>
+        Object.assign(new Error(`Catalog lookup failed for ${email}`), {
+          ...(statusCode === undefined ? {} : {statusCode}),
+          body: {message: email},
+          options: {url: 'https://u2c.example.com/limited/catalog?emailhash=test-hash'},
+        });
+
+      beforeEach(() => {
+        request = sinon.stub(services, 'request').resolves({body: serviceHostmapV2});
+        submitEvent = sinon.stub(webex.internal.newMetrics, 'submitAuthClientEvent').resolves();
+      });
+
+      afterEach(() => {
+        sinon.restore();
+      });
+
+      it('reports the request before discovery and success after the response', async () => {
+        let resolveRequest!: (response: {body: typeof serviceHostmapV2}) => void;
+
+        request.returns(
+          new Promise((resolve) => {
+            resolveRequest = resolve;
+          })
+        );
+
+        const context = {
+          ...diagnostics,
+          loginInfo: {
+            ...diagnostics.loginInfo,
+            signInSignUpType: diagnostics.loginInfo.signInSignUpType as 'sign-in' | 'sign-up',
+          },
+        };
+        const lookup = services.collectPreauthCatalog({email}, false, context);
+
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
+        assert.calledOnce(request);
+        assert.callOrder(submitEvent, request);
+
+        context.correlationId = '153ddc57-a75b-4973-8e73-4ed799bb29ee';
+        context.loginInfo.signInSignUpType = 'sign-up';
+        resolveRequest({body: serviceHostmapV2});
+
+        assert.isUndefined(await lookup);
+        assert.deepEqual(submitEvent.args, [
+          [{name: requestName, authContext: diagnostics}],
+          [{name: responseName, authContext: diagnostics}],
+        ]);
+        assert.isTrue(catalog.status.preauth.ready);
+        assert.isFalse(catalog.status.preauth.collecting);
+      });
+
+      it.each([503, 0, undefined])(
+        'passes safe failure details and preserves the lookup rejection for status %s',
+        async (statusCode) => {
+          const error = createLookupError(statusCode);
+          request.rejects(error);
+
+          const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
+
+          assert.strictEqual(await assert.isRejected(lookup), error);
+          assert.deepEqual(submitEvent.args, [
+            [{name: requestName, authContext: diagnostics}],
+            [
+              {
+                name: responseName,
+                authContext: diagnostics,
+                failure: {
+                  statusCode,
+                  fatal: false,
+                  errorDescription: 'Limited catalog lookup failed',
+                },
+              },
+            ],
+          ]);
+          assert.isFalse(catalog.status.preauth.ready);
+          assert.isFalse(catalog.status.preauth.collecting);
+        }
+      );
+
+      it('passes on the context when the caller provides only required fields', async () => {
+        const context = {
+          correlationId: diagnostics.correlationId,
+          loginInfo: {loginType: 'web-client', signInSignUpType: 'sign-up'},
+        } as const;
+
+        await services.collectPreauthCatalog({email}, false, context);
+
+        assert.deepEqual(submitEvent.args, [
+          [{name: requestName, authContext: context}],
+          [{name: responseName, authContext: context}],
+        ]);
+      });
+
+      it('collects the catalog without diagnostics when the caller does not opt in', async () => {
+        assert.isUndefined(await services.collectPreauthCatalog({email}));
+        assert.calledOnce(request);
+        assert.notCalled(submitEvent);
+      });
+
+      describe('shared auth reporter', () => {
+        const options = {
+          diagnosticType: 'auth',
+          correlationId: diagnostics.correlationId,
+          preLoginId: diagnostics.preLoginId,
+        };
+        const payload = {
+          loginInfo: diagnostics.loginInfo,
+          oauthProvider: diagnostics.oauthProvider,
+          telemetryOptOut: diagnostics.telemetryOptOut,
+          eventData: {markAsTestEvent: true},
+        };
+        let submitClientEvent: sinon.SinonStub;
+
+        beforeEach(() => {
+          const metrics = webex.internal.newMetrics;
+          submitEvent.restore();
+          metrics.isReady = true;
+          submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        });
+
+        it('submits the request and successful response', async () => {
+          assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+          assert.deepEqual(submitClientEvent.args, [
+            [{name: requestName, options, payload}],
+            [{name: responseName, options, payload}],
+          ]);
+        });
+
+        it('submits a sanitized failed response and preserves the original rejection', async () => {
+          const error = createLookupError(503);
+          request.rejects(error);
+
+          const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
+
+          assert.strictEqual(await assert.isRejected(lookup), error);
+          assert.deepEqual(submitClientEvent.args, [
+            [{name: requestName, options, payload}],
+            [
+              {
+                name: responseName,
+                options,
+                payload: {
+                  ...payload,
+                  errors: [
+                    {
+                      name: 'other',
+                      category: 'other',
+                      fatal: false,
+                      shownToUser: false,
+                      errorDescription: 'Limited catalog lookup failed',
+                      httpCode: 503,
+                    },
+                  ],
+                },
+              },
+            ],
+          ]);
+        });
+      });
+
+      it('collects the catalog with an older metrics plugin that has no auth reporter', async () => {
+        const metrics = webex.internal.newMetrics;
+        submitEvent.restore();
+        sinon.stub(metrics, 'submitAuthClientEvent').value(undefined);
+        const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
+        const warn = services.logger.warn;
+
+        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.calledOnce(request);
+        assert.notCalled(submitClientEvent);
+        assert.notCalled(warn);
+        assert.isTrue(catalog.status.preauth.ready);
+      });
+
+      it('reports the tracked lookup while it waits for an existing request', async () => {
+        let resolveRequest!: (response: {body: typeof serviceHostmapV2}) => void;
+
+        request.returns(
+          new Promise((resolve) => {
+            resolveRequest = resolve;
+          })
+        );
+
+        const existingLookup = services.collectPreauthCatalog({email});
+        const trackedLookup = services.collectPreauthCatalog({email}, false, diagnostics);
+
+        assert.calledOnce(request);
+        assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
+
+        resolveRequest({body: serviceHostmapV2});
+
+        assert.deepEqual(await Promise.all([existingLookup, trackedLookup]), [
+          undefined,
+          undefined,
+        ]);
+        assert.deepEqual(submitEvent.args, [
+          [{name: requestName, authContext: diagnostics}],
+          [{name: responseName, authContext: diagnostics}],
+        ]);
+      });
+
+      it.each([
+        {
+          outcome: 'throws',
+          stubSubmission: (submit: sinon.SinonStub) =>
+            submit.throws(new Error('Metrics unavailable')),
+        },
+        {
+          outcome: 'rejects',
+          stubSubmission: (submit: sinon.SinonStub) =>
+            submit.rejects(new Error('Metrics unavailable')),
+        },
+        {
+          outcome: 'does not settle',
+          stubSubmission: (submit: sinon.SinonStub) => submit.returns(new Promise(() => undefined)),
+        },
+      ])('collects the catalog when diagnostics submission $outcome', async ({stubSubmission}) => {
+        stubSubmission(submitEvent);
+
+        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.calledTwice(submitEvent);
+        assert.calledOnce(request);
+        assert.isTrue(catalog.status.preauth.ready);
+      });
+    });
+
     describe('#_fetchNewServiceHostmap()', () => {
       beforeEach(() => {
         sinon.spy(webex.internal.newMetrics.callDiagnosticLatencies, 'measureLatency');
