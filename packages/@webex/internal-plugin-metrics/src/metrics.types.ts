@@ -329,7 +329,7 @@ export type AuthClientEventContext = AuthDiagnosticContext<
 export type AuthClientEventFailure = Partial<
   Pick<ClientEventError, 'fatal' | 'shownToUser' | 'name' | 'category' | 'errorDescription'>
 > & {
-  statusCode?: unknown;
+  statusCode?: ClientEventError['httpCode'];
 };
 
 export type SubmitAuthClientEventArgs = Pick<SubmitClientEventArgs, 'name' | 'payload'> & {

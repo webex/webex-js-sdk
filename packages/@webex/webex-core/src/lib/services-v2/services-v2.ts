@@ -724,7 +724,7 @@ const Services = WebexPlugin.extend({
           ...(failure
             ? {
                 failure: {
-                  statusCode: (failure.error as {statusCode?: unknown} | null | undefined)
+                  statusCode: (failure.error as {statusCode?: number} | null | undefined)
                     ?.statusCode,
                   fatal: false,
                   errorDescription: 'Limited catalog lookup failed',

@@ -40,20 +40,6 @@ import PrivacyAndSecurityPermissionEnricher from './privacy-and-security-permiss
 import {startUnhandledExceptionTelemetry} from './unhandled-exception-telemetry';
 
 /**
- * Check whether a status can be sent as an HTTP status code.
- * @param statusCode - Status from the operation that failed.
- * @returns Whether the status is a valid HTTP code.
- */
-function isHttpStatusCode(statusCode: unknown): statusCode is number {
-  return (
-    typeof statusCode === 'number' &&
-    Number.isInteger(statusCode) &&
-    statusCode >= 100 &&
-    statusCode <= 599
-  );
-}
-
-/**
  * Format the caller's safe failure details for an auth diagnostic.
  * @param failure - Status and outcome supplied by the operation.
  * @returns The structured client event error.
@@ -73,7 +59,7 @@ function buildAuthClientEventError({
     fatal,
     shownToUser,
     ...(errorDescription === undefined ? {} : {errorDescription}),
-    ...(isHttpStatusCode(statusCode) ? {httpCode: statusCode} : {}),
+    ...(statusCode !== undefined && statusCode !== 0 ? {httpCode: statusCode} : {}),
   };
 }
 

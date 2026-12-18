@@ -186,10 +186,9 @@ describe('internal-plugin-metrics', () => {
         {description: 'the upper HTTP limit', statusCode: 599, expected: {httpCode: 599}},
         {description: 'network status 0', statusCode: 0, expected: {category: 'network'}},
         {description: 'no status'},
-        {description: 'a string status', statusCode: '503'},
-        {description: 'a fractional status', statusCode: 502.5},
-        {description: 'a status below the HTTP range', statusCode: 99},
-        {description: 'a status above the HTTP range', statusCode: 600},
+        {description: 'a fractional status', statusCode: 502.5, expected: {httpCode: 502.5}},
+        {description: 'a status below the HTTP range', statusCode: 99, expected: {httpCode: 99}},
+        {description: 'a status above the HTTP range', statusCode: 600, expected: {httpCode: 600}},
       ].forEach(({description, statusCode, expected}) => {
         it(`formats a catalog failure with ${description}`, async () => {
           const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
