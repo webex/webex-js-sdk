@@ -1,0 +1,18 @@
+{
+  "//": "test:types, tests: strict, like src. Only Node's types are global; each test imports Jest's API from @jest/globals. `paths` resolve the package's own specifiers to src, so the check never depends on a build. test/declarations has its own projects.",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "emitDeclarationOnly": false,
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "baseUrl": "..",
+    "paths": {
+      "@webex/http-core": ["src/index.ts"],
+      "@webex/http-core/*": ["*"]
+    }
+  },
+  "include": ["**/*.ts", "../typings"],
+  "exclude": ["declarations"]
+}

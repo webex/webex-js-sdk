@@ -1,6 +1,6 @@
 /* eslint-disable import/prefer-default-export */
 import {EventEmitter} from 'events';
-import Interceptor from '../lib/interceptor';
+import type Interceptor from '../lib/interceptor';
 
 /**
  * @param {Object} options
@@ -14,12 +14,12 @@ export function intercept(
   options: object,
   interceptors: Array<Interceptor>,
   key: string,
-  res: object = undefined
+  res?: unknown
 ): Promise<any> {
   const successKey = `on${key}`;
   const errorKey = `on${key}Error`;
 
-  return interceptors.reduce(
+  return interceptors.reduce<Promise<any>>(
     (promise, interceptor) =>
       promise.then(
         (result) => {

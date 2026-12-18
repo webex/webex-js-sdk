@@ -5,9 +5,9 @@ okf_version: '0.1'
 doc_kind: standing-doc
 generated_from: docs-index@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-09-23T06:29:48Z
-validation_status: pass-with-warnings
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # @webex/http-core documentation
@@ -33,7 +33,7 @@ contract is the npm package export surface declared by `package.json`.
 - [specs/README.md](specs/README.md) — manifest-backed module and contract registry
 - `<module-path>/docs/README.md` — the owning specification beside each module's code:
   - [src/docs/README.md](../src/docs/README.md) — the package surface: exports, error taxonomy, interceptor contract
-  - [src/request/docs/README.md](../src/request/docs/README.md) — the request pipeline and its Node and browser transports
+  - [src/request/docs/README.md](../src/request/docs/README.md) — the request pipeline and its Axios façade with Node and browser platform modules
 - [adr/](adr/) — concrete architectural decisions; blank ADR templates remain under `.sdd/`
 
 Use the manifest-linked native source for exact contract details. For this package that is
