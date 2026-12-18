@@ -8,6 +8,7 @@ import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
+import {createPostauthUpdate, ensurePostauthService} from './postauth-service';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
@@ -404,13 +405,15 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    return this._fetchNewServiceHostmap({
+    const postauth = serviceGroup === 'postauth' ? createPostauthUpdate(this) : undefined;
+    const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
     })
       .then((serviceHostMap) => {
+        postauth?.assertCurrent();
         const formattedServiceHostMap = this._formatReceivedHostmap(serviceHostMap);
         // Build selection metadata for caching discrimination
         let selectionMeta;
@@ -433,6 +436,8 @@ const Services = WebexPlugin.extend({
 
         return Promise.reject(error);
       });
+
+    return postauth ? postauth.track(update) : update;
   },
 
   /**
@@ -797,6 +802,22 @@ const Services = WebexPlugin.extend({
     }
 
     return catalog.waitForCatalog(serviceGroup, timeout);
+  },
+
+  /**
+   * Obtain the required service before explicit registration.
+   * @param {string} name Required service name.
+   * @returns {Promise<void>} Completion of the required lookup.
+   * @internal
+   */
+  ensurePostauthService(name) {
+    const {services} = this.webex.config;
+
+    return ensurePostauthService(this, name, () =>
+      services?.servicesNotNeedValidation?.includes(name)
+        ? this._serviceUrls[name]
+        : this.get(name, true)
+    );
   },
 
   /**

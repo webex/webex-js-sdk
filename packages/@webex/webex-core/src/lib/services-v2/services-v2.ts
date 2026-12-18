@@ -8,6 +8,7 @@ import ServiceCatalog from './service-catalog';
 import fedRampServices from './service-fed-ramp';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 import {matchesCatalogUrl} from '../services/service-catalog';
+import {createPostauthUpdate, ensurePostauthService} from '../services/postauth-service';
 import {
   ActiveServices,
   IServiceCatalog,
@@ -345,13 +346,16 @@ const Services = WebexPlugin.extend({
       }
     }
 
-    return this._fetchNewServiceHostmap({
+    const postauth = serviceGroup === 'postauth' ? createPostauthUpdate(this) : undefined;
+    const update = this._fetchNewServiceHostmap({
       from,
       token,
       query: formattedQuery,
       forceRefresh,
+      ...(postauth && {assertCurrent: postauth.assertCurrent}),
     })
       .then((serviceHostMap: ServiceHostmap) => {
+        postauth?.assertCurrent();
         catalog.updateServiceGroups(
           serviceGroup,
           serviceHostMap?.services,
@@ -377,6 +381,8 @@ const Services = WebexPlugin.extend({
 
         return Promise.reject(error);
       });
+
+    return postauth ? postauth.track(update) : update;
   },
 
   /**
@@ -795,6 +801,22 @@ const Services = WebexPlugin.extend({
     }
 
     return catalog.waitForCatalog(serviceGroup, timeout);
+  },
+
+  /**
+   * Obtain the required service before explicit registration.
+   * @param {string} name Required service name.
+   * @returns {Promise<void>} Completion of the required lookup.
+   * @internal
+   */
+  ensurePostauthService(name: string): Promise<void> {
+    const {services} = this.webex.config;
+
+    return ensurePostauthService(this, name, () =>
+      services?.servicesNotNeedValidation?.includes(name)
+        ? this.get(this._activeServices[name])
+        : this.get(name)
+    );
   },
 
   /**
@@ -1258,14 +1280,16 @@ const Services = WebexPlugin.extend({
    * @param {string} [param.query.orgId] - must be an organization id
    * @param {string} [param.query.userId] - must be a user id
    * @param {string} [param.token] - used for signin catalog
+   * @param {Function} [param.assertCurrent] - Checks credential ownership before formatting.
    * @returns {Promise<object>}
    */
   _fetchNewServiceHostmap(
-    {from, query, token, forceRefresh} = {} as {
+    {from, query, token, forceRefresh, assertCurrent} = {} as {
       from: string;
       query: QueryOptions;
       token: string;
       forceRefresh: boolean;
+      assertCurrent?: () => void;
     }
   ): Promise<object> {
     const service = 'u2c';
@@ -1301,7 +1325,11 @@ const Services = WebexPlugin.extend({
         )
       : sendRequest();
 
-    return responsePromise.then(({body}) => this._formatReceivedHostmap(body || {}));
+    return responsePromise.then(({body}) => {
+      assertCurrent?.();
+
+      return this._formatReceivedHostmap(body || {});
+    });
   },
 
   /**
