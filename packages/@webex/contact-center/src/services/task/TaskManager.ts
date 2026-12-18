@@ -108,7 +108,7 @@ export default class TaskManager extends EventEmitter {
     this.webCallingService = webCallingService;
     this.webSocketManager = webSocketManager;
     this.rtdWebSocketManager = rtdWebSocketManager;
-    this.taskCollection = {};
+    this.taskCollection = Object.create(null);
     this.webRtcEnabled = false;
     this.registerTaskListeners();
   }
@@ -119,7 +119,7 @@ export default class TaskManager extends EventEmitter {
       (task as Task).invalidateForRegionRecovery();
       this.removeTaskFromCollection(task);
     }
-    this.taskCollection = {};
+    this.taskCollection = Object.create(null);
   }
 
   public handleRealtimeWebsocketEvent(event: string) {

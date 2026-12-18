@@ -1265,6 +1265,20 @@ describe('Utils', () => {
     });
   });
 
+  describe('isTypedFrame', () => {
+    it.each([
+      ['an object with a string type field', {type: 'Welcome'}, true],
+      ['null', null, false],
+      ['a non-object primitive', 'string', false],
+      ['an object without a type field', {keepalive: 'true'}, false],
+      ['an object with a non-string type field', {type: 123}, false],
+      ['an array (which isRecord accepts but isTypedFrame rejects)', ['x'], false],
+      ['an object with an empty-string type field', {type: ''}, false],
+    ])('returns correct result for %s', (_label, input, expected) => {
+      expect(Utils.isTypedFrame(input as any)).toBe(expected);
+    });
+  });
+
   describe('isAllowedUrlHost', () => {
     it('returns true when the hostname exactly matches an allowed domain', () => {
       expect(Utils.isAllowedUrlHost('wss://cisco.com', ['cisco.com'])).toBe(true);

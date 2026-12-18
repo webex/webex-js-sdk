@@ -456,4 +456,74 @@ describe('WebSocketManager subscription and connection', () => {
     }]);
     expect(JSON.stringify(calls)).not.toContain('private-sentinel');
   });
+
+  describe('onmessage frame validation', () => {
+    it('drops a malformed frame without throwing or reaching listeners', async () => {
+      const socket = await admit();
+      const message = jest.fn();
+      webSocketManager.on('message', message);
+      (LoggerProxy.error as jest.Mock).mockClear();
+
+      expect(() => socket.message('not-json')).not.toThrow();
+
+      expect(LoggerProxy.error).toHaveBeenCalledWith(
+        '[WebSocketStatus] | event=malformedFrame | Failed to parse WebSocket frame',
+        {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CONNECT}
+      );
+      expect(message).not.toHaveBeenCalled();
+      expect(socket.close).not.toHaveBeenCalled();
+    });
+
+    it('leaves the Welcome wait pending when a malformed frame arrives first', async () => {
+      const {promise, socket} = await start();
+      socket.open();
+
+      expect(() => socket.message('not-json')).not.toThrow();
+
+      expect(webSocketManager.hasUsableSocket()).toBe(false);
+      jest.advanceTimersByTime(WELCOME_TIMEOUT);
+      await expect(promise).rejects.toThrow('Welcome deadline');
+    });
+
+    it.each([
+      ['an array', '["x"]'],
+      ['a non-string type', JSON.stringify({type: 123})],
+      ['a keepalive with no type', JSON.stringify({keepalive: 'true'})],
+    ])('emits %s to listeners without driving Welcome or multi-login', async (_name, frame) => {
+      const socket = await admit();
+      const message = jest.fn();
+      webSocketManager.on('message', message);
+
+      expect(() => socket.message(frame)).not.toThrow();
+
+      expect(message).toHaveBeenCalledWith(frame);
+      expect(socket.close).not.toHaveBeenCalled();
+      expect(webSocketManager.hasUsableSocket()).toBe(true);
+    });
+
+    it('resolves the Welcome wait with the frame data', async () => {
+      const {promise, socket} = await start();
+      socket.open();
+
+      socket.message({type: 'Welcome', data: {agentId: 'agent-1', orgId: 'org-1'}});
+
+      await expect(promise).resolves.toEqual({agentId: 'agent-1', orgId: 'org-1'});
+      expect(webSocketManager.hasUsableSocket()).toBe(true);
+      expect(socket.close).not.toHaveBeenCalled();
+    });
+
+    it('closes the socket without reconnect on AGENT_MULTI_LOGIN', async () => {
+      const socket = await admit();
+      (LoggerProxy.error as jest.Mock).mockClear();
+
+      socket.message({type: 'AGENT_MULTI_LOGIN'});
+
+      expect(socket.close).toHaveBeenCalledTimes(1);
+      expect(webSocketManager.shouldReconnect).toBe(false);
+      expect(LoggerProxy.error).toHaveBeenCalledWith(
+        '[WebSocketStatus] | event=agentMultiLogin | WebSocket connection closed by agent multiLogin',
+        {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CONNECT}
+      );
+    });
+  });
 });

@@ -11,8 +11,9 @@ jest.mock('../../../../../src/logger-proxy', () => ({
   __esModule: true,
   default: {
     log: jest.fn(),
-      error: jest.fn(),
-      info: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
     initialize: jest.fn(),
   },
 }));
@@ -416,6 +417,12 @@ describe('AqmReqs', () => {
       expect(LoggerProxy.info).toHaveBeenCalledWith(
         'event=missingEventHandler | [AqmReqs] missing routing message handler', {"method": "onMessage", "module": AQM_REQS_FILE}
       );
+    });
+
+    it('does not throw when onMessage receives a malformed JSON frame', () => {
+      expect(() => {
+        webSocketManagerInstance.emit('message', 'not-json');
+      }).not.toThrow();
     });
 
     it('should correctly print bind object', () => {
