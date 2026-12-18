@@ -51,3 +51,14 @@ export const METHODS = {
   GET_AUTH_HEADERS: 'getAuthHeaders',
   SET_UCM_VOICE_MESSAGE_BASE_URI: 'setUcmVoiceMessageBaseURI',
 };
+
+/**
+ * Fixed relative XSI voicemail-message path shape:
+ * `/v2.0/user/{userId}/VoiceMessagingMessages/{messageId}`. The raw value is
+ * matched exactly as received (no decoding/normalization); percent-encoding,
+ * backslashes, whitespace, control characters, `?`/`#`, and any scheme or
+ * authority prefix are excluded implicitly because none of those characters
+ * are members of the allowed segment character classes below.
+ */
+export const XSI_VOICE_MESSAGE_PATH_REGEX =
+  /^\/v2\.0\/user\/([A-Za-z0-9._@-]+)\/VoiceMessagingMessages\/([A-Za-z0-9._-]+)$/;
