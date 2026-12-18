@@ -642,6 +642,13 @@ stateDiagram-v2
 
 `ready` never returns to false; `initFailed` is independent and is set by errors or timeouts in either mode.
 
+With `waitForCatalogInit` enabled, a consumer can read `webex.internal.services.catalogInitError`
+when `webex.ready` fires. The value is absent when gated startup has no failure to report. A failure
+reports its `stage` (`preauth`, `postauth`, or `startup`) and the HTTP `statusCode` where available.
+A startup timeout reports `{stage: 'startup', code: 'timeout'}`. The result belongs to startup and the
+credential it used. Background catalog collections and fetches that finish after the startup
+timeout do not update this error. The `initFailed` boolean keeps its existing behavior.
+
 Per-URL failover state inside a `ServiceDetail`:
 
 ```mermaid
