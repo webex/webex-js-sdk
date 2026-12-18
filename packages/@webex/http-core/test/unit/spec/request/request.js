@@ -1,4 +1,5 @@
 import {assert} from '@webex/test-helper-chai';
+import sinon from 'sinon';
 import nodeRequest from '../../../../src/request/request';
 
 const requestBehavior = {
@@ -12,13 +13,23 @@ jest.mock('request', () => (options, callback) => {
 });
 
 describe('node request', () => {
+  const sandbox = sinon.createSandbox();
+
+  beforeEach(() => {
+    sandbox.stub(requestBehavior, 'run');
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
   it('does not log a presigned voicemail URL when the download fails', async () => {
     const signedUrl = 'https://storage.example/vm?X-Amz-Signature=secret';
     const warnings = [];
 
-    requestBehavior.run = (options, callback) => {
+    requestBehavior.run.callsFake((options, callback) => {
       callback(new Error('socket hang up'));
-    };
+    });
 
     const response = await nodeRequest({
       uri: signedUrl,
@@ -38,9 +49,9 @@ describe('node request', () => {
   it('logs an ordinary network error', async () => {
     const warnings = [];
 
-    requestBehavior.run = (options, callback) => {
+    requestBehavior.run.callsFake((options, callback) => {
       callback(new Error('socket hang up'));
-    };
+    });
 
     await nodeRequest({
       uri: 'https://cxapi.example/api/v1/telephony/voiceMessages/message-1',
