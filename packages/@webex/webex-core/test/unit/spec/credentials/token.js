@@ -7,7 +7,7 @@ import sinon from 'sinon';
 import {nodeOnly, browserOnly} from '@webex/test-helper-mocha';
 import FakeTimers from '@sinonjs/fake-timers';
 import MockWebex from '@webex/test-helper-mock-webex';
-import {Token} from '@webex/webex-core';
+import {Token, grantErrors} from '@webex/webex-core';
 
 /* eslint camelcase: [0] */
 
@@ -320,6 +320,32 @@ describe('webex-core', () => {
       });
 
       describe('#refresh()', () => {
+        it('reports unavailable credentials when the token cannot be refreshed', () => {
+          const token = makeToken({refresh_token: undefined});
+
+          const error = assert.throws(
+            () => token.refresh(),
+            /Not enough information available to refresh this access token/
+          );
+
+          assert.instanceOf(error, grantErrors.CredentialsUnavailableError);
+        });
+
+        browserOnly(it)('reports a missing refresh callback after capability was computed', () => {
+          webex.config.credentials.refreshCallback = noop;
+          const token = makeToken();
+
+          assert.isTrue(token.canRefresh);
+          webex.config.credentials.refreshCallback = undefined;
+
+          const error = assert.throws(
+            () => token.refresh(),
+            /Cannot refresh access token without refreshCallback/
+          );
+
+          assert.instanceOf(error, grantErrors.CredentialsUnavailableError);
+        });
+
         browserOnly(it)('refreshes the access_token', () => {
           const token = makeToken({scope: 'scope1'});
 

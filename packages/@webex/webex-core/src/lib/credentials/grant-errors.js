@@ -70,7 +70,12 @@ class UnsupportGrantTypeError extends OAuthError {}
  */
 class InvalidScopeError extends OAuthError {}
 
-const errors = {
+/**
+ * The SDK lacks the local state required to authorize or refresh credentials.
+ */
+class CredentialsUnavailableError extends Error {}
+
+const oauthErrors = {
   OAuthError,
   InvalidRequestError,
   InvalidClientError,
@@ -84,9 +89,12 @@ const errors = {
   unauthorized_client: UnauthorizedClientError,
   unsupported_grant_type: UnsupportGrantTypeError,
   invalid_scope: InvalidScopeError,
-  select(errorString) {
-    return errors[errorString] || OAuthError;
-  },
 };
 
-export default errors;
+export default {
+  ...oauthErrors,
+  CredentialsUnavailableError,
+  select(errorString) {
+    return oauthErrors[errorString] || OAuthError;
+  },
+};

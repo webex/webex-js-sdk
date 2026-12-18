@@ -437,7 +437,11 @@ const Credentials = WebexPlugin.extend({
       if (!this.canAuthorize) {
         this.logger.info('credentials: cannot produce an access token from current state');
 
-        return Promise.reject(new Error('Current state cannot produce an access token'));
+        return Promise.reject(
+          new grantErrors.CredentialsUnavailableError(
+            'Current state cannot produce an access token'
+          )
+        );
       }
 
       if (!scope) {
@@ -587,6 +591,12 @@ const Credentials = WebexPlugin.extend({
           .jwtRefreshCallback(this.webex)
           // eslint-disable-next-line no-shadow
           .then((jwt) => this.webex.authorization.requestAccessTokenFromJwt({jwt}))
+      );
+    }
+
+    if (!supertoken) {
+      throw new grantErrors.CredentialsUnavailableError(
+        'Cannot refresh credentials without a supertoken'
       );
     }
 

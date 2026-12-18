@@ -346,14 +346,18 @@ const Token = WebexPlugin.extend({
    */
   refresh({scope, upgradeScope} = {}) {
     if (!this.canRefresh) {
-      throw new Error('Not enough information available to refresh this access token');
+      throw new grantErrors.CredentialsUnavailableError(
+        'Not enough information available to refresh this access token'
+      );
     }
 
     let promise;
 
     if (inBrowser) {
       if (!this.config.refreshCallback) {
-        throw new Error('Cannot refresh access token without refreshCallback');
+        throw new grantErrors.CredentialsUnavailableError(
+          'Cannot refresh access token without refreshCallback'
+        );
       }
 
       promise = Promise.resolve(

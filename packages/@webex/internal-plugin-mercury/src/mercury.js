@@ -12,20 +12,41 @@ import backoff from 'backoff';
 
 import Socket from './socket';
 import {
-  BadRequest,
-  Forbidden,
+  abortable,
+  abortError,
+  createRecoveryBackoff,
+  isTerminalRecoveryError,
+  isTerminalCloseCode,
+  retryAfterDelay,
+  retryRegistration,
+  waitForRecovery,
+} from './recovery';
+import {
   NotAuthorized,
   UnknownResponse,
   ConnectionError,
+  ConnectionUrlHookError,
   // NotFound
 } from './errors';
 
-const normalReconnectReasons = ['idle', 'done (forced)', 'pong not received', 'pong mismatch'];
 const MERCURY_CLOSE_4000_METRIC = 'JS_SDK_MERCURY_CLOSE_4000';
+const MERCURY_RECOVERY_STOPPED_METRIC = 'JS_SDK_MERCURY_RECOVERY_STOPPED';
 const pendingDisconnects = new WeakMap();
 const URL_SELECTION_TIMEOUT = 30000;
 
-class ConnectionUrlHookError extends Error {}
+class RecoveryPreparationError extends Error {
+  constructor(error, closeCode) {
+    super('Mercury recovery preparation failed');
+    Object.defineProperty(this, 'error', {value: error});
+    this.closeCode = closeCode;
+  }
+}
+
+function classifyCredentialFailure(error, signal, closeCode) {
+  if (signal.aborted || !isTerminalRecoveryError(error)) return error;
+
+  return new RecoveryPreparationError(error, closeCode);
+}
 
 function parseHookUrl(value) {
   let destination;
@@ -100,6 +121,9 @@ const Mercury = WebexPlugin.extend({
     backoffCall: 'object',
     _connectPromise: 'object',
     _disconnectingSocket: 'object',
+    _connectionController: 'object',
+    _reconnectStrategy: 'object',
+    _authorizedAt: 'number',
     _connectionAttemptSequence: {type: 'number', default: 0},
     _activeSocketAttemptId: 'number',
     _shutdownSwitchoverBackoffCall: 'object',
@@ -233,7 +257,7 @@ const Mercury = WebexPlugin.extend({
         })
         .catch((err) => {
           this.logger.info(
-            `${this.namespace}: [shutdown] switchover exhausted retries; will fall back to normal reconnection`,
+            `${this.namespace}: [shutdown] switchover failed; normal recovery applies when the active socket closes`,
             err
           );
           this._emit('event:mercury_shutdown_switchover_failed', {reason: err});
@@ -266,7 +290,7 @@ const Mercury = WebexPlugin.extend({
     return this._connect(webSocketUrl);
   },
 
-  _connect(webSocketUrl, isReconnect = false, {preparedUrl} = {}) {
+  _connect(webSocketUrl, isReconnect = false, {preparedUrl, recovery} = {}) {
     if (this.connected) {
       this.logger.info(`${this.namespace}: already connected, will not connect again`);
 
@@ -289,18 +313,54 @@ const Mercury = WebexPlugin.extend({
 
     this.logger.info(`${this.namespace}: starting connection attempt`);
 
-    const connectPromise = Promise.resolve(
-      this.webex.internal.device.registered || this.webex.internal.device.register()
-    )
+    this._connectionController?.abort();
+    const controller = new AbortController();
+    const {signal} = controller;
+
+    this._connectionController = controller;
+    const maxRetries =
+      (!this.hasEverConnected && this.config.initialConnectionMaxRetries) || this.config.maxRetries;
+    const retry = (operation) =>
+      retryRegistration(operation, {signal, config: this.config, maxRetries});
+    const connectPromise = Promise.resolve()
+      .then(async () => {
+        if (isReconnect) {
+          if (
+            !this._reconnectStrategy ||
+            Date.now() - this._authorizedAt >= this._reconnectStrategy.getMaxDelay()
+          ) {
+            this._reconnectStrategy = createRecoveryBackoff(this.config);
+          }
+          await waitForRecovery(
+            Math.max(this._reconnectStrategy.next(), retryAfterDelay(recovery)),
+            signal
+          );
+          await this._prepareRecovery(recovery, signal, retry);
+          if (recovery?.code === 4404 && this._isPrimaryConnection()) {
+            webSocketUrl = undefined;
+            preparedUrl = undefined;
+          }
+        }
+        if (signal.aborted) throw abortError();
+        if (!this.webex.internal.device.registered) {
+          await retry(() => this.webex.internal.device.register());
+        }
+      })
+      .catch((error) => {
+        throw new RecoveryPreparationError(error, recovery?.code);
+      })
       .then(() => {
         if (this._connectPromise !== connectPromise) {
-          throw new Error('Mercury Connection Aborted');
+          throw abortError();
         }
         this.logger.info(`${this.namespace}: connecting`);
 
         return this._connectWithBackoff(webSocketUrl, {
           preparedUrl,
           kind: isReconnect ? 'reconnect' : 'initial',
+          renewRegistration: this._isPrimaryConnection()
+            ? () => this._renewDeviceRegistration(signal, retry)
+            : undefined,
         });
       })
       .finally(() => {
@@ -308,6 +368,26 @@ const Mercury = WebexPlugin.extend({
           this.connecting = false;
           this._connectPromise = null;
         }
+      })
+      .catch((failure) => {
+        if (!(failure instanceof RecoveryPreparationError)) throw failure;
+        const {error, closeCode} = failure;
+
+        if (!signal.aborted && this._connectionController === controller) {
+          this.lastError = error;
+          const stoppedDuringSetup =
+            error instanceof ConnectionError && isTerminalCloseCode(error.code);
+
+          if (stoppedDuringSetup || (isReconnect && isTerminalRecoveryError(error))) {
+            const outcome = stoppedDuringSetup
+              ? error
+              : {code: closeCode ?? recovery?.code, reason: 'Recovery preparation failed'};
+
+            this._reportRecoveryStopped(outcome);
+            if (isReconnect) this._emit('offline.permanent', outcome);
+          }
+        }
+        throw error;
       });
     this._connectPromise = connectPromise;
 
@@ -340,6 +420,8 @@ const Mercury = WebexPlugin.extend({
       }, socket exists: ${!!this.socket}, options: ${JSON.stringify(options)}`
     );
 
+    this._connectionController?.abort();
+    this._reconnectStrategy = undefined;
     this._connectPromise = null;
     this.connecting = false;
     if (this.backoffCall) {
@@ -528,6 +610,7 @@ const Mercury = WebexPlugin.extend({
       kind = isShutdownSwitchover ? 'shutdown' : 'initial',
       onSuccess = null,
       preparedUrl,
+      renewRegistration,
     } = options;
 
     const socket = new Socket();
@@ -569,6 +652,9 @@ const Mercury = WebexPlugin.extend({
     this._connectionAttemptSequence = attemptId;
     const controller = new AbortController();
     const {signal} = controller;
+    // The success callback may emit online and replace the connection owner.
+    // Keep post-authorization work tied to this connection, not a later one.
+    const connectionSignal = this._connectionController?.signal || signal;
     let phase = 'preparation';
     let attemptAborted = false;
     let outcomeReported = false;
@@ -645,6 +731,7 @@ const Mercury = WebexPlugin.extend({
       return this._prepareAndOpenSocket(socket, routeUrl, isShutdownSwitchover, {
         preparedUrl: validateDestination ? undefined : preparedUrl,
         validateDestination,
+        signal,
         onSetup: () => {
           phase = 'setup';
         },
@@ -668,7 +755,7 @@ const Mercury = WebexPlugin.extend({
       openPromise = Promise.reject(error);
     }
 
-    return openPromise
+    return abortable(openPromise, signal)
       .then((webSocketUrl) => {
         if (!isCurrentAttempt()) {
           return closeSupersededSocket();
@@ -698,7 +785,11 @@ const Mercury = WebexPlugin.extend({
           .getFeature('developer', 'web-high-availability')
           .then((haMessagingEnabled) => {
             if (haMessagingEnabled) {
-              return this.webex.internal.device.refresh();
+              return retryRegistration(() => this.webex.internal.device.refresh(), {
+                signal: connectionSignal,
+                config: this.config,
+                maxRetries: this.config.maxRetries,
+              });
             }
 
             return Promise.resolve();
@@ -706,7 +797,9 @@ const Mercury = WebexPlugin.extend({
       })
       .catch((reason) => {
         if (connectionEstablished) {
-          this.logger.warn(`${this.namespace}: post-connection device refresh failed`, reason);
+          if (reason?.name !== 'AbortError') {
+            this.logger.warn(`${this.namespace}: post-connection device refresh failed`, reason);
+          }
 
           return Promise.resolve();
         }
@@ -716,8 +809,13 @@ const Mercury = WebexPlugin.extend({
         reportOutcome('failed', reason);
         if (!isCurrentAttempt()) return closeSupersededSocket();
 
-        if (reason instanceof ConnectionUrlHookError) {
-          if (!isShutdownSwitchover) this.lastError = reason;
+        if (
+          reason instanceof ConnectionUrlHookError ||
+          reason instanceof RecoveryPreparationError
+        ) {
+          if (!isShutdownSwitchover && reason instanceof ConnectionUrlHookError) {
+            this.lastError = reason;
+          }
           if (this.socket === socket) {
             socket.removeAllListeners();
             this.unset('socket');
@@ -757,11 +855,14 @@ const Mercury = WebexPlugin.extend({
 
           return this.webex.internal.device.refresh().then(() => callback(reason));
         }
-        // NotAuthorized implies expired token
+        // Authentication may have failed with the previous token after rotation.
         if (reason instanceof NotAuthorized) {
           this.logger.info(`${this.namespace}: received authorization error, reauthorizing`);
 
-          return this.webex.credentials.refresh({force: true}).then(() => callback(reason));
+          return this._refreshCredentials(socket.token, signal).then(
+            () => callback(reason),
+            (error) => callback(classifyCredentialFailure(error, signal, reason.code))
+          );
         }
         // // NotFound implies expired web socket url
         // else if (reason instanceof NotFound) {
@@ -769,15 +870,22 @@ const Mercury = WebexPlugin.extend({
         //   return this.webex.internal.device.refresh()
         //     .then(() => callback(reason));
         // }
-        // BadRequest implies current credentials are for a Service Account
-        // Forbidden implies current user is not entitle for Webex
-        if (reason instanceof BadRequest || reason instanceof Forbidden) {
-          this.logger.warn(`${this.namespace}: received unrecoverable response from mercury`);
-          this.backoffCall.abort();
-
-          return callback(reason);
+        if (reason instanceof ConnectionError && isTerminalCloseCode(reason.code)) {
+          return callback(new RecoveryPreparationError(reason, reason.code));
+        }
+        if (reason instanceof ConnectionError && reason.code === 4404 && renewRegistration) {
+          return renewRegistration().then(
+            () => callback(reason),
+            (error) => callback(new RecoveryPreparationError(error, reason.code))
+          );
         }
         if (reason instanceof ConnectionError) {
+          if (reason.code === 1007 || reason.code === 1008) {
+            // A data or policy close does not indicate a failed host. The next attempt
+            // checks credentials and retries the current registration with backoff.
+            return callback(reason);
+          }
+
           return this.webex.internal.feature
             .getFeature('developer', 'web-high-availability')
             .then((haMessagingEnabled) => {
@@ -821,7 +929,7 @@ const Mercury = WebexPlugin.extend({
     socket,
     socketUrl,
     isShutdownSwitchover = false,
-    {preparedUrl, onSetup, validateDestination} = {}
+    {preparedUrl, onSetup, validateDestination, signal} = {}
   ) {
     const logPrefix = isShutdownSwitchover ? '[shutdown] switchover' : 'connection';
     const backoffCall = isShutdownSwitchover
@@ -832,53 +940,53 @@ const Mercury = WebexPlugin.extend({
       ? Promise.resolve(preparedUrl)
       : this._prepareUrl(socketUrl, {validateDestination});
 
-    return Promise.all([route, this.webex.credentials.getUserToken()]).then(
-      ([webSocketUrl, token]) => {
-        if (
-          backoffCall !==
+    return Promise.all([route, this._getConnectionToken(signal)]).then(([webSocketUrl, token]) => {
+      if (
+        signal?.aborted ||
+        backoffCall !==
           (isShutdownSwitchover ? this._shutdownSwitchoverBackoffCall : this.backoffCall)
-        ) {
-          throw new Error('Mercury Connection Aborted');
-        }
-        let options = {
-          forceCloseDelay: this.config.forceCloseDelay,
-          pingInterval: this.config.pingInterval,
-          pongTimeout: this.config.pongTimeout,
-          token: token.toString(),
-          trackingId: `${this.webex.sessionId}_${Date.now()}`,
-          logger: this.logger,
-        };
-
-        if (this.webex.config.defaultMercuryOptions) {
-          const customOptionsMsg = isShutdownSwitchover
-            ? 'setting custom options for switchover'
-            : 'setting custom options';
-
-          this.logger.info(`${this.namespace}: ${customOptionsMsg}`);
-          options = {...options, ...this.webex.config.defaultMercuryOptions};
-        }
-
-        this.logger.info(`${this.namespace}: ${logPrefix} url: ${webSocketUrl}`);
-
-        // Store the resolved URL before socket.open(), which may be rewritten by
-        // an interceptor (e.g. same-site websocket proxy). On reconnection we need
-        // the original catalog-valid URL, not the post-proxy one from socket.url.
-        if (!isShutdownSwitchover) {
-          this.resolvedWebSocketUrl = webSocketUrl;
-        }
-
-        if (webSocketUrl) onSetup?.();
-
-        return socket
-          .open(webSocketUrl, options)
-          .then(() => webSocketUrl)
-          .catch((err) => {
-            err.webSocketUrl = webSocketUrl;
-
-            return Promise.reject(err);
-          });
+      ) {
+        throw abortError();
       }
-    );
+      if (token.isExpired) throw new Error('Mercury credentials expired during route preparation');
+      let options = {
+        forceCloseDelay: this.config.forceCloseDelay,
+        pingInterval: this.config.pingInterval,
+        pongTimeout: this.config.pongTimeout,
+        token: token.toString(),
+        trackingId: `${this.webex.sessionId}_${Date.now()}`,
+        logger: this.logger,
+      };
+
+      if (this.webex.config.defaultMercuryOptions) {
+        const customOptionsMsg = isShutdownSwitchover
+          ? 'setting custom options for switchover'
+          : 'setting custom options';
+
+        this.logger.info(`${this.namespace}: ${customOptionsMsg}`);
+        options = {...options, ...this.webex.config.defaultMercuryOptions};
+      }
+
+      this.logger.info(`${this.namespace}: ${logPrefix} url: ${webSocketUrl}`);
+
+      // Store the resolved URL before socket.open(), which may be rewritten by
+      // an interceptor (e.g. same-site websocket proxy). On reconnection we need
+      // the original catalog-valid URL, not the post-proxy one from socket.url.
+      if (!isShutdownSwitchover) {
+        this.resolvedWebSocketUrl = webSocketUrl;
+      }
+
+      if (webSocketUrl) onSetup?.();
+
+      return socket
+        .open(webSocketUrl, options)
+        .then(() => webSocketUrl)
+        .catch((err) => {
+          err.webSocketUrl = webSocketUrl;
+
+          return Promise.reject(err);
+        });
+    });
   },
 
   _connectWithBackoff(webSocketUrl, context = {}) {
@@ -887,7 +995,16 @@ const Mercury = WebexPlugin.extend({
       kind = isShutdownSwitchover ? 'shutdown' : 'initial',
       attemptOptions = {},
       preparedUrl,
+      renewRegistration,
     } = context;
+    const strategy = createRecoveryBackoff(this.config);
+    const renewSetupRegistration = renewRegistration
+      ? async () => {
+          await renewRegistration();
+          // The next attempt must discover the new WDM registration URL.
+          webSocketUrl = undefined;
+        }
+      : undefined;
 
     return new Promise((resolve, reject) => {
       // eslint gets confused about whether or not call is actually used
@@ -918,6 +1035,7 @@ const Mercury = WebexPlugin.extend({
         if (!isShutdownSwitchover) {
           this.connected = true;
           this.hasEverConnected = true;
+          this._authorizedAt = Date.now();
         }
         this._emit('online');
         if (!isShutdownSwitchover && this.connected) {
@@ -939,16 +1057,19 @@ const Mercury = WebexPlugin.extend({
           ...attemptOptions,
           kind,
           preparedUrl: attemptNum === 0 ? preparedUrl : undefined,
+          ...(renewSetupRegistration && {renewRegistration: renewSetupRegistration}),
         });
       }, onComplete);
 
-      call.setStrategy(
-        new backoff.ExponentialStrategy({
-          initialDelay: this.config.backoffTimeReset,
-          maxDelay: this.config.backoffTimeMax,
-        })
-      );
-      call.retryIf((error) => !(error instanceof ConnectionUrlHookError));
+      const shouldRetry = (error) =>
+        !(
+          error instanceof ConnectionUrlHookError ||
+          error instanceof RecoveryPreparationError ||
+          (error instanceof ConnectionError && isTerminalCloseCode(error.code))
+        );
+
+      call.setStrategy(strategy);
+      call.retryIf(shouldRetry);
 
       if (
         this.config.initialConnectionMaxRetries &&
@@ -964,14 +1085,14 @@ const Mercury = WebexPlugin.extend({
         const msg = isShutdownSwitchover ? 'Shutdown Switchover' : 'Connection';
 
         this.logger.info(`${this.namespace}: ${msg} aborted`);
-        reject(new Error(`Mercury ${msg} Aborted`));
+        reject(abortError(`Mercury ${msg} Aborted`));
       });
 
       call.on('callback', (err) => {
-        if (err instanceof ConnectionUrlHookError) return;
+        if (!shouldRetry(err)) return;
         if (err) {
           const number = call.getNumRetries();
-          const delay = Math.min(call.strategy_.nextBackoffDelay_, this.config.backoffTimeMax);
+          const delay = Math.min(strategy.nextBackoffDelay_, strategy.getMaxDelay());
           const logPrefix = isShutdownSwitchover ? '[shutdown] switchover' : '';
 
           this.logger.info(
@@ -1043,6 +1164,17 @@ const Mercury = WebexPlugin.extend({
     return handlers;
   },
 
+  _reportRecoveryStopped(event) {
+    this.logger.warn(`${this.namespace}: recovery stopped; close code ${event.code}`);
+    try {
+      this.webex.internal.metrics.submitClientMetrics(MERCURY_RECOVERY_STOPPED_METRIC, {
+        fields: {close_code: event.code, close_reason: event.reason},
+      });
+    } catch {
+      this.logger.warn(`${this.namespace}: failed to report stopped recovery`);
+    }
+  },
+
   _submitMercuryClose4000Metric(event, options) {
     const {action, isActiveSocket, messageType} = options;
 
@@ -1074,6 +1206,7 @@ const Mercury = WebexPlugin.extend({
       const wasEstablished = isActiveSocket && sourceSocket && this.connected;
       const attemptId = this._activeSocketAttemptId;
       const pendingSwitchover = this._shutdownSwitchoverBackoffCall;
+      const authorizationToken = sourceSocket?.token;
       const reason = event.reason && event.reason.toLowerCase();
 
       if (isActiveSocket) {
@@ -1084,6 +1217,7 @@ const Mercury = WebexPlugin.extend({
         this.unset('socket');
         this.unset('_activeSocketAttemptId');
         this.connected = false;
+        this._connectionController?.abort();
         this._emit('offline', event);
         this._setCallDiagnosticMercuryConnectedStatus(false);
       } else {
@@ -1110,7 +1244,7 @@ const Mercury = WebexPlugin.extend({
         const action = isActiveSocket ? 'reconnect' : 'ignore_non_active';
 
         this._submitMercuryClose4000Metric(event, {
-          action: wasReplaced ? 'no_action' : action,
+          action: wasReplaced && !isActiveSocket ? 'no_action' : action,
           isActiveSocket,
           messageType: wasReplaced ? 'replaced' : 'other',
         });
@@ -1147,72 +1281,20 @@ const Mercury = WebexPlugin.extend({
         return;
       }
 
-      switch (event.code) {
-        case 1003:
-          // metric: disconnect
-          this.logger.info(
-            `${this.namespace}: Mercury service rejected last message; will not reconnect: ${event.reason}`
-          );
-          if (isActiveSocket) this._emit('offline.permanent', event);
+      if (!isActiveSocket) {
+        if (event.code === 4001) this._emit('offline.replaced', event);
 
-          return;
-        case 4000:
-          if (reason === 'replaced') {
-            this.logger.info(`${this.namespace}: socket replaced; will not reconnect`);
-            if (isActiveSocket) this._emit('offline.replaced', event);
-
-            return;
-          }
-          break;
-        case 4001:
-          // replaced during shutdown
-          if (isActiveSocket) {
-            // Server closed active socket with 4001, meaning it expected this connection
-            // to be replaced, but the switchover in _handleImminentShutdown failed.
-            // This is a permanent failure - do not reconnect.
-            this.logger.warn(
-              `${this.namespace}: active socket closed with 4001; shutdown switchover failed`
-            );
-            this._emit('offline.permanent', event);
-          } else {
-            // Expected: old socket closed after successful switchover
-            this.logger.info(
-              `${this.namespace}: old socket closed with 4001 (replaced during shutdown); no reconnect needed`
-            );
-            this._emit('offline.replaced', event);
-          }
-
-          return;
-        case 1001:
-        case 1005:
-        case 1006:
-        case 1011:
-          break;
-        case 1000:
-        case 3050: // 3050 indicates logout form of closure, default to old behavior, use config reason defined by consumer to proceed with the permanent block
-          if (!normalReconnectReasons.includes(reason)) {
-            this.logger.info(
-              `${this.namespace}: socket disconnected; will not reconnect: ${event.reason}`
-            );
-            if (isActiveSocket) this._emit('offline.permanent', event);
-
-            return;
-          }
-          break;
-        default:
-          this.logger.info(
-            `${this.namespace}: socket disconnected unexpectedly; will not reconnect`
-          );
-          if (isActiveSocket) this._emit('offline.permanent', event);
-
-          return;
+        return;
       }
+      if (isTerminalCloseCode(event.code)) {
+        this._reportRecoveryStopped(event);
+        this._emit('offline.permanent', event);
 
-      if (!isActiveSocket) return;
-
+        return;
+      }
       this._emit('offline.transient', event);
       this.logger.info(`${this.namespace}: socket disconnected; reconnecting`);
-      this._reconnect(socketUrl);
+      this._reconnect(socketUrl, {code: event.code, authorizationToken});
     } catch (error) {
       this.logger.error(`${this.namespace}: error occurred in close handler`, error);
     }
@@ -1286,15 +1368,75 @@ const Mercury = WebexPlugin.extend({
     }
   },
 
-  _reconnect(webSocketUrl) {
+  _isPrimaryConnection() {
+    const primary = this.webex.internal.mercury;
+
+    return this === primary || this === primary?._mercury;
+  },
+
+  async _getConnectionToken(signal = new AbortController().signal) {
+    if (signal.aborted) throw abortError();
+    let token;
+
+    try {
+      token = await abortable(this.webex.credentials.getUserToken(), signal);
+      if (!token.isExpired) return token;
+
+      if (signal.aborted) throw abortError();
+      await abortable(this.webex.credentials.refresh(), signal);
+      if (signal.aborted) throw abortError();
+      token = await abortable(this.webex.credentials.getUserToken(), signal);
+    } catch (error) {
+      throw classifyCredentialFailure(error, signal);
+    }
+    if (token.isExpired) throw new Error('Mercury credentials remain expired after refresh');
+
+    return token;
+  },
+
+  async _refreshCredentials(authorizationToken, signal) {
+    if (signal?.aborted) throw abortError();
+    const current = await this.webex.credentials.getUserToken();
+
+    if (signal?.aborted) throw abortError();
+    if (current.isExpired || !authorizationToken || current.toString() === authorizationToken) {
+      await this.webex.credentials.refresh({force: true});
+    }
+  },
+
+  async _prepareRecovery(recovery, signal, retry) {
+    if (!recovery) return;
+    if (recovery.code === 4401 || recovery.code === 1008) {
+      if (recovery.code === 4401) {
+        await retry(() => this._refreshCredentials(recovery.authorizationToken, signal));
+      } else {
+        const token = await retry(() => this.webex.credentials.getUserToken());
+
+        if (token.isExpired) await retry(() => this.webex.credentials.refresh());
+      }
+    }
+    if (recovery.code === 4404 && this._isPrimaryConnection()) {
+      await this._renewDeviceRegistration(signal, retry);
+    }
+  },
+
+  async _renewDeviceRegistration(signal, retry) {
+    if (signal.aborted) throw abortError();
+    this.connectionWebSocketUrl = undefined;
+    this.resolvedWebSocketUrl = undefined;
+    this.webex.internal.device.clear();
+    await retry(() => this.webex.internal.device.register());
+  },
+
+  _reconnect(webSocketUrl, recovery) {
     this.logger.info(`${this.namespace}: reconnecting`);
 
     if (this._shutdownSwitchoverBackoffCall) {
       this._shutdownSwitchoverBackoffCall.abort();
     }
 
-    return this._connect(webSocketUrl, true).catch((error) => {
-      this.logger.info(`${this.namespace}: automatic reconnection failed`, error);
+    return this._connect(webSocketUrl, true, {recovery}).catch(() => {
+      this.logger.info(`${this.namespace}: automatic reconnection failed`);
     });
   },
 
