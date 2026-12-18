@@ -117,7 +117,7 @@ operations.
 | **Mark Read/Unread** | Updates the read status of a voicemail message. |
 | **Delete Voicemail** | Deletes a voicemail message by its messageId. |
 | **Voicemail Transcript** | Retrieves the text transcript of a voicemail. WXC reads `cloudTranscriptionContent` from the CXAPI message. BWRKS and UCM return `null`. |
-| **Contact Resolution** | Resolves caller identity from `CallingPartyInfo` using `userExternalId` (SCIM query) and `name` (People search API). Only supported on WXC; BWRKS and UCM return `null`. |
+| **Contact Resolution** | WXC stores CXAPI `personId` on `userId`. Lookup uses `userExternalId` for SCIM when that field is present, otherwise People search on `name`. The list does not set `userExternalId`, so WXC lookup is by name. BWRKS and UCM return `null`. |
 | **Metrics Integration** | Automatically submits success/error metrics for every list, content, mark, and delete operation, and for non-null summary and transcript results, via MetricManager. |
 | **Multi-Backend Support** | Delegates to WXC, Broadworks, or UCM connectors based on user entitlements. |
 
@@ -732,7 +732,7 @@ Shared values from `src/common/constants.ts`:
 | BWRKS token missing, unreadable, or without a user id | `init()` resolves `statusCode: 401` 'User is unauthorised, possible token expiry' | Do not call other methods | Call `init()` again after the user re-authenticates | `src/Voicemail/BroadworksBackendConnector.test.ts` |
 | WXC call made before `cxapi` is resolved | The call resolves status 422 | Do not send the request | Call `init()` again after the catalog is available | `src/Voicemail/WxCallBackendConnector.test.ts` |
 | Remote request rejects or returns non-OK | Resolves the mapped status: 400, 401, 403, 404, 408, 500, 501, or 503 with a fixed message, otherwise the code itself or 422 | Branch on `statusCode` | Caller-owned; 401 suggests a token refresh | `src/Voicemail/WxCallBackendConnector.test.ts` |
-| Content XML has no `messageMediaContent` element | Resolves 422 | Treat the message as unplayable | Fetch the list again | `src/Voicemail/WxCallBackendConnector.test.ts` |
+| BWRKS content XML has no `messageMediaContent` element | The content call fails | Treat the message as unplayable | Fetch the list again | `src/Voicemail/BroadworksBackendConnector.ts` |
 | List page with no further messages | Resolves 204 'No additional voicemails' with the page in `data.voicemailList` | Render the page and stop paging | None needed | `src/Voicemail/BroadworksBackendConnector.test.ts` |
 | Summary, transcript, or contact resolution on BWRKS or UCM | Resolves `null`; no metric | Hide the feature | None | `src/Voicemail/UcmBackendConnector.test.ts` |
 | UCM content still downloading and the Mercury event never arrives | The promise never settles | Apply an application timeout | Call again later | `src/Voicemail/UcmBackendConnector.ts` |
