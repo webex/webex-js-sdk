@@ -25,6 +25,7 @@ import BrowserDetection from '../common/browser-detection';
 import {TurnServerInfo} from '../roap/types';
 
 const {isBrowser} = BrowserDetection();
+const SFRAME_CIPHER_SUITE_AES_GCM_256_SHA512 = 'AES_256_GCM_SHA512_128';
 
 export type BundlePolicy = MultistreamConnectionConfig['bundlePolicy'];
 
@@ -148,6 +149,7 @@ Media.createMediaConnection = (
     enableAudioTwcc?: boolean;
     enableAv1SlidesSupport?: boolean;
     stopIceGatheringAfterFirstRelayCandidate?: boolean;
+    enableSFrame?: boolean;
   }
 ) => {
   const {
@@ -164,6 +166,7 @@ Media.createMediaConnection = (
     enableAudioTwcc,
     enableAv1SlidesSupport,
     stopIceGatheringAfterFirstRelayCandidate,
+    enableSFrame,
   } = options;
 
   const iceServers = [];
@@ -184,6 +187,12 @@ Media.createMediaConnection = (
       disableAudioTwcc: !enableAudioTwcc,
       enableAV1SlidesSupport: !!enableAv1SlidesSupport,
     };
+
+    if (enableSFrame) {
+      (
+        config as MultistreamConnectionConfig & {sframeOptions?: {cipherSuite: string}}
+      ).sframeOptions = {cipherSuite: SFRAME_CIPHER_SUITE_AES_GCM_256_SHA512};
+    }
 
     if (bundlePolicy) {
       config.bundlePolicy = bundlePolicy;

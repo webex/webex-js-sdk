@@ -7720,7 +7720,7 @@ describe('plugin-meetings', () => {
               createReceiveSlot: sinon.stub().resolves({on: sinon.stub()}),
               createSendSlot: sinon.stub().returns({
                 publishStream: sinon.stub(),
-                unpublishStream: sinon.stub(),
+                unpublishStream: sinon.stub().resolves(),
                 setNamedMediaGroups: sinon.stub(),
               }),
               enableMultistreamAudio: sinon.stub(),
@@ -8042,6 +8042,63 @@ describe('plugin-meetings', () => {
               );
             }
           };
+
+          describe('e2ee media connection wiring', () => {
+            [
+              {description: 'E2EE is required', e2ee: {requiresMediaEncryption: true}},
+              {description: 'E2EE is not required', e2ee: {requiresMediaEncryption: false}},
+              {description: 'the meeting has no e2ee', e2ee: undefined},
+            ].forEach(({description, e2ee}) => {
+              it(`enables SFrame and attaches the connection to e2ee only for multistream when ${description}`, async () => {
+                meeting.e2ee = e2ee && {...e2ee, setMediaConnection: sinon.stub()};
+                sinon.spy(Media, 'createMediaConnection');
+
+                await meeting.addMedia();
+
+                assert.calledOnce(Media.createMediaConnection);
+                assert.strictEqual(
+                  Media.createMediaConnection.firstCall.args[3].enableSFrame,
+                  isMultistream && !!e2ee?.requiresMediaEncryption
+                );
+
+                if (e2ee) {
+                  assert.calledOnceWithExactly(
+                    meeting.e2ee.setMediaConnection,
+                    isMultistream ? fakeMultistreamRoapMediaConnection : undefined
+                  );
+                }
+              });
+            });
+          });
+
+          it('detaches the connection from e2ee when addMedia() retries with TURN', async () => {
+            meeting.e2ee = {requiresMediaEncryption: true, setMediaConnection: sinon.stub()};
+            meeting.mediaProperties.waitForMediaConnectionConnected = sinon
+              .stub()
+              .onFirstCall()
+              .rejects({iceConnected: false})
+              .onSecondCall()
+              .resolves();
+            meeting.roap.doTurnDiscovery = sinon
+              .stub()
+              .onFirstCall()
+              .resolves({turnServerInfo: undefined, turnDiscoverySkippedReason: 'reachability'})
+              .onSecondCall()
+              .resolves({
+                turnServerInfo: {urls: ['turns:turn-server-url1:443?transport=tcp']},
+                turnDiscoverySkippedReason: undefined,
+              });
+
+            await meeting.addMedia();
+
+            const connection = isMultistream ? fakeMultistreamRoapMediaConnection : undefined;
+
+            assert.deepEqual(meeting.e2ee.setMediaConnection.args, [
+              [connection], // first connection created
+              [undefined], // cleanup before the retry
+              [connection], // second connection created
+            ]);
+          });
 
           it('addMedia() works correctly when media is enabled without streams to publish', async () => {
             await meeting.addMedia();
@@ -8969,6 +9026,24 @@ describe('plugin-meetings', () => {
               it('resets iceTransportPolicy to undefined when falling back from multistream (relay) to transcoded', async () => {
                 // simulate a relay-only retry falling back to transcoded and verify iceTransportPolicy is reset
                 await runCheck(undefined, false, 'relay');
+              });
+
+              it('detaches the multistream connection from e2ee and disables SFrame for the transcoded connection', async () => {
+                meeting.e2ee = {requiresMediaEncryption: true, setMediaConnection: sinon.stub()};
+                sinon.spy(Media, 'createMediaConnection');
+
+                await runCheck(undefined, false);
+
+                assert.calledTwice(Media.createMediaConnection);
+                assert.deepEqual(
+                  Media.createMediaConnection.getCalls().map((call) => call.args[3].enableSFrame),
+                  [true, false]
+                );
+                assert.deepEqual(meeting.e2ee.setMediaConnection.args, [
+                  [fakeMultistreamRoapMediaConnection], // multistream connection created
+                  [undefined], // downgrade to transcoded
+                  [undefined], // transcoded connection created
+                ]);
               });
             });
           }
@@ -14198,7 +14273,7 @@ describe('plugin-meetings', () => {
             const e2eeStop = sinon.stub().resolves();
             const destroyListener = sinon.spy();
 
-            meeting.e2ee = {stop: e2eeStop};
+            meeting.e2ee = {stop: e2eeStop, setMediaConnection: sinon.stub()};
             meeting.locusInfo.parsedLocus = parsedLocus;
             meeting.locusInfo.fullState = parsedLocus.fullState;
             meeting.locusInfo.on(EVENTS.DESTROY_MEETING, destroyListener);
@@ -14606,9 +14681,58 @@ describe('plugin-meetings', () => {
           assert.equal(meeting.video, fakeVideo);
           assert.equal(meeting.mediaProperties.webrtcMediaConnection, null);
         });
+
+        it('should detach the media connection from e2ee when closing it', async () => {
+          const fakeWebrtcMediaConnection = {close: sinon.stub()};
+
+          meeting.e2ee = {setMediaConnection: sinon.stub()};
+          meeting.mediaProperties.webrtcMediaConnection = fakeWebrtcMediaConnection;
+
+          await meeting.closePeerConnections();
+
+          assert.calledOnceWithExactly(meeting.e2ee.setMediaConnection, undefined);
+        });
+
+        it('should not touch e2ee if there is no webrtc media connection', async () => {
+          meeting.e2ee = {setMediaConnection: sinon.stub()};
+          meeting.mediaProperties.webrtcMediaConnection = null;
+
+          await meeting.closePeerConnections();
+
+          assert.notCalled(meeting.e2ee.setMediaConnection);
+        });
+
+        it('should close the webrtc media connection if the meeting has no e2ee', async () => {
+          const fakeWebrtcMediaConnection = {close: sinon.stub()};
+
+          meeting.e2ee = undefined;
+          meeting.mediaProperties.webrtcMediaConnection = fakeWebrtcMediaConnection;
+
+          await meeting.closePeerConnections();
+
+          assert.calledOnce(fakeWebrtcMediaConnection.close);
+        });
       });
 
       describe('#unsetPeerConnections', () => {
+        it('should detach the media connection from e2ee', () => {
+          meeting.e2ee = {setMediaConnection: sinon.stub()};
+          meeting.mediaProperties.unsetPeerConnection = sinon.stub();
+
+          meeting.unsetPeerConnections();
+
+          assert.calledOnceWithExactly(meeting.e2ee.setMediaConnection, undefined);
+        });
+
+        it('should unset the peer connections if the meeting has no e2ee', () => {
+          meeting.e2ee = undefined;
+          meeting.mediaProperties.unsetPeerConnection = sinon.stub();
+
+          meeting.unsetPeerConnections();
+
+          assert.calledOnce(meeting.mediaProperties.unsetPeerConnection);
+        });
+
         it('should unset the peer connections', () => {
           meeting.mediaProperties.unsetPeerConnection = sinon.stub().returns(true);
           meeting.webex.internal.mercury.off = sinon.stub().returns(true);
