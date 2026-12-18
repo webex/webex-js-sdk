@@ -131,7 +131,7 @@ Related context: [documentation index](../../docs/index.md) ·
 | Default export `Authorization` and named export `config` (`credentials.clientType: 'public'`) | `@webex/plugin-authorization` browser entry; webex-core config merge | `config` is merged into `webex.config.credentials` | `src/index.js`, `src/config.js` |
 | `webex.authorization.initiateLogin(options)` | Browser applications | Resolves once navigation starts; picks implicit or code grant from `clientType` | `src/authorization.js` |
 | `webex.authorization.initiateImplicitGrant(options)` and `initiateAuthorizationCodeGrant(options)` | `initiateLogin`; applications calling them directly | Resolve once navigation starts; neither adds a CSRF token | `src/authorization.js` |
-| `webex.authorization.requestAccessTokenFromJwt({jwt})` | Applications with guest or app-user JWTs; webex-core credentials in JWT mode | Resolves with no value after storing the supertoken and initializing the service catalogs | `src/authorization.js` |
+| `webex.authorization.requestAccessTokenFromJwt({jwt})` | Applications with guest or app-user JWTs | Resolves with no value after storing the supertoken and initializing the service catalogs | `src/authorization.js` |
 | `webex.authorization.createJwt({issuer, secretId, displayName, expiresIn})` | Applications minting guest JWTs | Resolves `{jwt}`; rejects when signing fails | `src/authorization.js` |
 | `webex.authorization.logout(options)` | `WebexCore#logout` | Navigates to the logout URL unless `noRedirect` | `src/authorization.js` |
 | Properties `isAuthorizing`, `isAuthenticating`, `ready` | Applications and the webex instance proxies | `isAuthenticating` is a derived alias of `isAuthorizing` | `src/authorization.js` |
@@ -193,8 +193,10 @@ credentials by one tick. Tokens are read only from the hash; the query is checke
 `error`. A code in the query is left to the host's backend, because this package has no code exchange.
 
 JWT login stays on one page: the host obtains a JWT (or mints a guest one with `createJwt`) and
-`requestAccessTokenFromJwt` exchanges it with hydra. Credentials also reuses that method when JWT mode
-refreshes through `jwtRefreshCallback`.
+`requestAccessTokenFromJwt` exchanges it with hydra. Credentials shares the token exchange when JWT mode
+refreshes through `jwtRefreshCallback`. Token renewal completes before authenticated catalog
+requests resume. Explicit sign-in still waits for catalog initialization. A failed JWT exchange
+returns its error without starting another token refresh.
 
 ## Data flow and sequence coverage
 
@@ -352,7 +354,7 @@ classDiagram
   Authorization ..> Credentials : build URLs, set supertoken, grantErrors
   Authorization ..> Services : get hydra, initServiceCatalogs
   Authorization ..> config : clientType
-  Credentials ..> Authorization : requestAccessTokenFromJwt in JWT mode
+  Credentials ..> Authorization : shared token exchange in JWT mode
 ```
 
 `Authorization` reaches credentials and services through `this.webex` at call time, so it holds no
@@ -366,7 +368,7 @@ references of its own.
 | `UC-002` | Public client using a popup | Calls `initiateLogin({separateWindow: true})` or an object of window features | The popup completes the redirect; the opener is not notified by this module | `src/authorization.js`, `test/unit/spec/authorization.js` |
 | `UC-003` | Confidential client | Sets `credentials.clientType` to `confidential` and calls `initiateLogin`; the tab navigates with `response_type=code` | The returned code is not exchanged by this package; the host backend must exchange it | `src/authorization.js`, `src/config.js`, `test/automation/fixtures/app.js` |
 | `UC-004` | Application with an app-user or guest JWT | Calls `requestAccessTokenFromJwt({jwt})`, optionally after `createJwt` | Request rejection propagates | `src/authorization.js`, `test/integration/spec/authorization.js` |
-| `UC-005` | JWT-mode refresh | Credentials calls `jwtRefreshCallback`, then `requestAccessTokenFromJwt` with the new JWT | Rejection fails the refresh | `src/authorization.js` |
+| `UC-005` | JWT-mode refresh | Credentials calls `jwtRefreshCallback`, then the shared JWT exchange with the new JWT | Rejection fails the refresh | `src/authorization.js` |
 | `UC-006` | Application signing out | Calls `webex.logout()`; core calls `authorization.logout` | `noRedirect` keeps the page | `src/authorization.js`, `test/automation/fixtures/app.js` |
 
 ### Cross-boundary use-case flow
