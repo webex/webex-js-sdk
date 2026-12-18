@@ -33,7 +33,11 @@ import {
   MediaCodecMimeType,
 } from '@webex/internal-media-core';
 
-import {DataChannelTokenType, type RegisterAndConnectTiming} from '@webex/internal-plugin-llm';
+import {
+  DataChannelTokenType,
+  type LLMRegistrationRecovery,
+  type RegisterAndConnectTiming,
+} from '@webex/internal-plugin-llm';
 import type LLMChannel from '@webex/internal-plugin-llm';
 
 import {
@@ -850,6 +854,8 @@ export default class Meeting extends StatelessWebexPlugin {
    * Created in updateLLMConnection, cleaned up in cleanupLLMConneciton.
    */
   private llmChannel?: LLMChannel;
+  private llmChannelDisconnecting?: LLMChannel;
+  private llmRegistrationRecoveries = new Map<string, LLMRegistrationRecovery>();
 
   /**
    * The Voicea channel for transcription/captions, bound to this meeting's LLM channel.
@@ -6536,28 +6542,6 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Restores LLM subchannel subscriptions after reconnect when captions are active.
-   * @returns {void}
-   */
-  private restoreLLMSubscriptionsIfNeeded(): void {
-    try {
-      const keepTranscriptionSubscribed = this.voiceaChannel?.getKeepTranscriptionSubscribed();
-
-      if (!keepTranscriptionSubscribed) {
-        return;
-      }
-
-      this.voiceaChannel?.updateSubchannelSubscriptions({subscribe: ['transcription']});
-    } catch (error) {
-      const msg = error?.message || String(error);
-
-      LoggerProxy.logger.warn(
-        `Meeting:index#restoreLLMSubscriptionsIfNeeded --> failed to restore subscriptions after LLM online: ${msg}`
-      );
-    }
-  }
-
-  /**
    * This is a callback for the LLM event that is triggered when it comes online
    * This method in turn will trigger an event to the developers that the LLM is connected
    * @private
@@ -6565,7 +6549,6 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {null}
    */
   private handleLLMOnline = (): void => {
-    this.restoreLLMSubscriptionsIfNeeded();
     this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
     Trigger.trigger(
@@ -6927,16 +6910,20 @@ export default class Meeting extends StatelessWebexPlugin {
     // When a transient reconnect fails (LLM registration error), llmChannel is undefined
     // but voiceaChannel may still exist with listeners attached to the old emitter.
     if (!preserveVoiceaChannel) {
+      this.llmRegistrationRecoveries.clear();
       this.voiceaChannel?.deregisterEvents();
       this.voiceaChannel = undefined;
     }
 
-    if (!this.llmChannel) {
+    const channel = this.llmChannel;
+
+    if (!channel) {
       return;
     }
 
+    this.llmChannelDisconnecting = channel;
     try {
-      await this.llmChannel.disconnect({
+      await channel.disconnect({
         code: 3050,
         reason: 'done (permanent)',
       });
@@ -6950,9 +6937,12 @@ export default class Meeting extends StatelessWebexPlugin {
         throw error;
       }
     } finally {
-      this.stopListeningForLLMEvents();
-      this.llmChannel = undefined;
-      this.e2ee?.llmChannelChanged();
+      if (this.llmChannelDisconnecting === channel) this.llmChannelDisconnecting = undefined;
+      if (this.llmChannel === channel) {
+        this.stopListeningForLLMEvents();
+        this.llmChannel = undefined;
+        this.e2ee?.llmChannelChanged();
+      }
     }
   };
 
@@ -7053,6 +7043,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
     const isJoined = this.isJoined();
     const dataChannelUrl = datachannelUrl;
+    let previousToken: string | undefined;
 
     // If we have an existing channel, check if we should reuse it or clean it up
     if (this.llmChannel) {
@@ -7060,18 +7051,30 @@ export default class Meeting extends StatelessWebexPlugin {
         url === this.llmChannel.getLocusUrl() &&
         dataChannelUrl === this.llmChannel.getDatachannelUrl();
 
-      // If already connected to same URLs, skip reconnect
-      if (this.llmChannel.isConnected() && isSameUrls && isJoined) {
+      // Repeated updates must not reopen registration after a terminal response.
+      if (
+        isSameUrls &&
+        isJoined &&
+        (this.llmChannel.isConnected() ||
+          this.llmChannel.isConnecting() ||
+          this.llmChannel.isRegistrationRetryStopped())
+      ) {
         return undefined;
       }
 
-      // If currently connecting to same URLs, wait for that to complete
-      if (this.llmChannel.isConnecting() && isSameUrls && isJoined) {
-        return undefined;
+      // Replace a channel that no longer serves the joined meeting.
+      if (isJoined && isSameUrls) {
+        previousToken = this.llmChannel.getDatachannelToken();
       }
-
-      // URLs changed or not joined, disconnect existing channel
       await this.cleanupLLMConneciton({preserveVoiceaChannel: true});
+      if (
+        this.llmChannel ||
+        !this.isJoined() ||
+        url !== this.locusInfo?.url ||
+        dataChannelUrl !== this.locusInfo?.info?.datachannelUrl
+      ) {
+        return undefined;
+      }
     }
 
     if (!isJoined || !url || !dataChannelUrl) {
@@ -7083,45 +7086,65 @@ export default class Meeting extends StatelessWebexPlugin {
       return undefined;
     }
 
-    // Create a new LLM channel for this meeting
+    let registrationRecovery = this.llmRegistrationRecoveries.get(dataChannelUrl);
+
+    if (!registrationRecovery) {
+      registrationRecovery = {
+        datachannelUrl: dataChannelUrl,
+        lookupNotBefore: 0,
+        registrationRetry: 'available',
+      };
+      this.llmRegistrationRecoveries.set(dataChannelUrl, registrationRecovery);
+    }
+
     // @ts-ignore - Fix type
-    this.llmChannel = this.webex.internal.llm.createChannel();
+    const channel: LLMChannel = this.webex.internal.llm.createChannel({
+      enableFailover: true,
+      registrationRecovery,
+    });
+    const ownsChannel = () =>
+      this.llmChannel === channel && this.llmChannelDisconnecting !== channel;
+
+    this.llmChannel = channel;
     this.e2ee?.llmChannelChanged();
 
-    // Get token from pending (saved from join response) or channel
-    const datachannelToken = this._pendingDatachannelToken ?? this.llmChannel.getDatachannelToken();
+    const datachannelToken =
+      this._pendingDatachannelToken ?? previousToken ?? channel.getDatachannelToken();
 
-    // Set up refresh handler before registration so interceptor-triggered token
-    // refresh during register POST can resolve a valid handler.
-    this.llmChannel.setRefreshHandler(() => this.refreshDataChannelToken());
+    // The main channel may recover while the webinar practice channel is active.
+    channel.setRefreshHandler(() =>
+      this.refreshDataChannelTokenForSession(DataChannelTokenType.Default)
+    );
 
     // If we have a pending token, store it on the channel
     if (this._pendingDatachannelToken) {
-      this.llmChannel.setDatachannelToken(this._pendingDatachannelToken);
+      channel.setDatachannelToken(this._pendingDatachannelToken);
       this._pendingDatachannelToken = undefined;
     }
 
-    return this.llmChannel
+    return channel
       .registerAndConnect(url, dataChannelUrl, datachannelToken)
       .then((registerAndConnectResult) => {
+        if (!ownsChannel() || channel.isRegistrationRetryStopped()) return undefined;
+
         this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
         // Register event listeners on the channel
-        this.llmChannel.off('event:relay.event', this.processRelayEvent);
-        this.llmChannel.on('event:relay.event', this.processRelayEvent);
-        this.llmChannel.off(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
-        this.llmChannel.on(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
-        this.llmChannel.off('online', this.handleLLMOnline);
-        this.llmChannel.on('online', this.handleLLMOnline);
+        channel.off('event:relay.event', this.processRelayEvent);
+        channel.on('event:relay.event', this.processRelayEvent);
+        channel.off(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
+        channel.on(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
+        channel.off('online', this.handleLLMOnline);
+        channel.on('online', this.handleLLMOnline);
 
         // Register annotation channel only if not in practice session
         // (practice session manages its own annotation channel via updatePSDataChannel)
         if (!this.webinar?.isJoinPracticeSessionDataChannel()) {
-          this.annotation.registerChannel(this.llmChannel);
+          this.annotation.registerChannel(channel);
         }
 
         // Register breakouts channel
-        this.breakouts.registerLLMChannel(this.llmChannel);
+        this.breakouts.registerLLMChannel(channel);
 
         LoggerProxy.logger.info(
           'Meeting:index#updateLLMConnection --> enabled to receive relay events!'
@@ -7144,9 +7167,9 @@ export default class Meeting extends StatelessWebexPlugin {
           // transcription is always initialized (reset to initial shape, never null),
           // so no re-init needed here.
           this.voiceaChannel
-            .switchLLMChannel(this.llmChannel)
+            .switchLLMChannel(channel)
             .then(() => {
-              this.startTranscriptionIfNeeded();
+              if (ownsChannel()) this.startTranscriptionIfNeeded();
             })
             .catch((error) => {
               LoggerProxy.logger.warn(
@@ -7170,6 +7193,8 @@ export default class Meeting extends StatelessWebexPlugin {
         return Promise.resolve(registerAndConnectResult);
       })
       .catch((error) => {
+        if (!ownsChannel()) return undefined;
+
         // Prefer the partial timing registerAndConnect attaches when register succeeded but the
         // websocket connect() failed, so a ws failure isn't misreported as register never completing.
         const llmLatency = {
@@ -11408,14 +11433,20 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {Promise}
    */
   public async refreshDataChannelToken() {
-    const isPracticeSession = this.webinar.isJoinPracticeSessionDataChannel();
-    const dataChannelTokenType = this.getDataChannelTokenType();
+    return this.refreshDataChannelTokenForSession(this.getDataChannelTokenType());
+  }
 
+  /**
+   * Fetch a Data Channel token for a specific channel.
+   * @param {DataChannelTokenType} dataChannelTokenType - The channel requesting the token.
+   * @returns {Promise} The refreshed channel token.
+   */
+  private async refreshDataChannelTokenForSession(dataChannelTokenType: DataChannelTokenType) {
     try {
       const res = await this.meetingRequest.fetchDatachannelToken({
         locusUrl: this.locusUrl,
         requestingParticipantId: this.members.selfId,
-        isPracticeSession,
+        isPracticeSession: dataChannelTokenType === DataChannelTokenType.PracticeSession,
       });
 
       return {

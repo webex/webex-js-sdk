@@ -24,6 +24,8 @@ export default function request(options) {
 
   return intercept(options, options.interceptors, 'Request')
     .then((...args) => {
+      options.onRequestDispatch?.();
+
       // if provided own request function, use that instead
       // there are use cases where developer may want to provide whatever request promise they wish
       // for example, may even use window.postMessages for parent iframe uses cases

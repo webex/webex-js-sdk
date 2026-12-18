@@ -27,6 +27,8 @@ const URL_SELECTION_TIMEOUT = 30000;
 
 class ConnectionUrlHookError extends Error {}
 
+class ConnectionUrlDestinationError extends ConnectionUrlHookError {}
+
 function parseHookUrl(value) {
   let destination;
 
@@ -41,13 +43,13 @@ function parseHookUrl(value) {
     destination.password ||
     destination.href.includes('#')
   ) {
-    throw new ConnectionUrlHookError('Mercury URL hook must select an absolute wss URL');
+    throw new ConnectionUrlDestinationError('Mercury URL hook must select an absolute wss URL');
   }
 
   return destination;
 }
 
-function awaitHookUrl(selection, controller) {
+function awaitHookSelection(selection, controller, timeoutMs) {
   const {signal} = controller;
   let onAbort;
   let timeout;
@@ -59,10 +61,12 @@ function awaitHookUrl(selection, controller) {
       return;
     }
     signal.addEventListener('abort', onAbort, {once: true});
-    timeout = setTimeout(() => {
-      reject(new Error('Mercury URL selection timed out'));
-      controller.abort();
-    }, URL_SELECTION_TIMEOUT);
+    if (timeoutMs !== undefined) {
+      timeout = setTimeout(() => {
+        reject(new Error('Mercury URL selection timed out'));
+        controller.abort();
+      }, timeoutMs);
+    }
   });
   const selectedUrl = Promise.resolve(selection).catch(() => {
     throw new Error('Mercury URL selection failed');
@@ -71,6 +75,19 @@ function awaitHookUrl(selection, controller) {
   return Promise.race([selectedUrl, interruption]).finally(() => {
     clearTimeout(timeout);
     signal.removeEventListener('abort', onAbort);
+  });
+}
+
+function awaitDeferredHookUrl({ready, resolveUrl}, controller) {
+  return awaitHookSelection(ready, controller).then(() => {
+    if (controller.signal.aborted) throw new Error('Mercury URL selection aborted');
+
+    try {
+      return awaitHookSelection(resolveUrl(), controller, URL_SELECTION_TIMEOUT);
+    } catch {
+      // A synchronous throw is a hook failure. Async selection failures use normal backoff.
+      throw new ConnectionUrlHookError('Mercury URL hook threw during URL selection');
+    }
   });
 }
 
@@ -457,7 +474,7 @@ const Mercury = WebexPlugin.extend({
           const destination = parseHookUrl(wsUrl);
 
           if (!this.webex.internal.services.isValidHost(destination.host)) {
-            throw new ConnectionUrlHookError(
+            throw new ConnectionUrlDestinationError(
               'Mercury URL hook selected a host outside the service catalog'
             );
           }
@@ -514,9 +531,17 @@ const Mercury = WebexPlugin.extend({
     try {
       const selection = this._resolveConnectionAttemptUrl(context);
 
-      return typeof selection?.then === 'function'
-        ? awaitHookUrl(selection, controller)
-        : selection;
+      if (typeof selection?.then === 'function') {
+        return awaitHookSelection(selection, controller, URL_SELECTION_TIMEOUT);
+      }
+      if (
+        typeof selection?.ready?.then === 'function' &&
+        typeof selection.resolveUrl === 'function'
+      ) {
+        return awaitDeferredHookUrl(selection, controller);
+      }
+
+      return selection;
     } catch {
       throw new ConnectionUrlHookError('Mercury URL hook threw during URL selection');
     }
@@ -573,22 +598,27 @@ const Mercury = WebexPlugin.extend({
     let attemptAborted = false;
     let outcomeReported = false;
     const reportOutcome = (status, error) => {
-      if (outcomeReported) return;
+      if (outcomeReported) return false;
       outcomeReported = true;
       const closeDetails =
         phase === 'setup' && error instanceof ConnectionError ? error : undefined;
 
       try {
-        this._onConnectionAttemptOutcome({
-          attemptId,
-          kind,
-          phase,
-          status,
-          code: closeDetails?.code,
-          reason: closeDetails?.reason,
-        });
+        return (
+          this._onConnectionAttemptOutcome({
+            attemptId,
+            kind,
+            phase,
+            status,
+            code: closeDetails?.code,
+            reason: closeDetails?.reason,
+            ...(error instanceof ConnectionUrlDestinationError && {destinationRejected: true}),
+          }) === true
+        );
       } catch {
         this.logger.warn(`${this.namespace}: connection attempt outcome hook failed`);
+
+        return false;
       }
     };
     const isCurrentAttempt = () =>
@@ -713,7 +743,7 @@ const Mercury = WebexPlugin.extend({
         if (!isCurrentAttempt()) {
           return closeSupersededSocket();
         }
-        reportOutcome('failed', reason);
+        const retryWithNewDestination = reportOutcome('failed', reason);
         if (!isCurrentAttempt()) return closeSupersededSocket();
 
         if (reason instanceof ConnectionUrlHookError) {
@@ -721,6 +751,10 @@ const Mercury = WebexPlugin.extend({
           if (this.socket === socket) {
             socket.removeAllListeners();
             this.unset('socket');
+          }
+
+          if (retryWithNewDestination && reason instanceof ConnectionUrlDestinationError) {
+            return callback(new Error(reason.message));
           }
 
           return callback(reason);

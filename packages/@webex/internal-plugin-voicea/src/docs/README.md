@@ -61,7 +61,7 @@ Related context: [documentation index](../../docs/index.md) ·
 | `module.module_specific_conventions` | Applicable | The voicea: and aibridge: event names, the shared sequence number, and the caller-owned LLM channel in `src/voicea.ts` and `src/voicea-plugin.ts` | Module-specific rules |
 | `module.published_package`           | Applicable | `package.json` names the package @webex/internal-plugin-voicea and defines deploy:npm | Export stability |
 | `module.embedded_in_host`            | N/A        | No host theme or embed API | Host integration and theming |
-| `module.has_design_tradeoff`         | Applicable | The caller-owned LLM channel and the reconciler that rebinds it, in `src/voicea-plugin.ts` and `src/voicea.ts` | Key design trade-off |
+| `module.has_design_tradeoff`         | Applicable | The caller owns the LLM channel, and Voicea manages caption recovery on its bound channel | Key design trade-off |
 | `module.has_submodules`              | N/A        | The src directory has no child module | Sub-modules |
 
 ## Evidence register
@@ -70,7 +70,7 @@ Related context: [documentation index](../../docs/index.md) ·
 | -------- | ------------------- |
 | `src/index.ts` | `registerInternalPlugin('voicea', Voicea, {})` at import time; exports: default and named `VoiceaPlugin`, `VoiceaChannel`, `EVENT_TRIGGERS`, `TURN_ON_CAPTION_STATUS`, and the types `MeetingTranscriptPayload` and `SpeakerNameUpdatePayload` |
 | `src/voicea-plugin.ts` | `VoiceaPlugin` extends `WebexPlugin` in namespace `voicea`; `createChannel(llmChannel?)` returns a new `VoiceaChannel` bound to `webex.request`. Its JSDoc states that the channel does not take ownership of the LLM channel |
-| `src/voicea.ts` | `VoiceaChannel`: relay-event dispatch, announcement, caption-language requests, manual captions, Locus controls requests, subchannel subscriptions, the channel reconciler, and teardown. Its JSDoc and inline comments are the only recorded rationale |
+| `src/voicea.ts` | `VoiceaChannel`: relay-event dispatch, announcement, caption-language requests, manual captions, Locus controls requests, subchannel subscriptions, channel switching, recovery, and teardown |
 | `src/constants.ts` | Event names, relay types, transcription types, status values, `VOICEA`, `DEFAULT_SPOKEN_LANGUAGE` (`en`), and the unused `LANGUAGE_ASSIGNMENT` |
 | `src/voicea.types.ts` | Payload and interface declarations, including `IVoiceaChannel`, which `VoiceaChannel` implements |
 | `src/utils.ts` | `millisToMinutesAndSeconds`, the `m:ss` formatter for caption and highlight timestamps |
@@ -96,13 +96,12 @@ Related context: [documentation index](../../docs/index.md) ·
   `voicea:*` and `aibridge:*` events.
 - In scope: `VoiceaPlugin.createChannel`; every public method and event of `VoiceaChannel`; the relay
   and subchannel frames it sends; the Locus `controls` request bodies; switching a channel to another
-  LLM channel while keeping caption state; the `m:ss` timestamp formatter.
+  LLM channel or restoring its captions after reconnect; the `m:ss` timestamp formatter.
 - Out of scope: creating, registering, connecting, and disconnecting the LLM channel and its token
   handling (the `@webex/internal-plugin-llm` package and the caller); WebSocket transport and event
   naming (the `@webex/internal-plugin-mercury` package, through `LLMChannel`); deciding when to turn
-  captions on, reading Locus state, and re-subscribing after an LLM reconnect on the same channel
-  (plugin-meetings, which reads `getKeepTranscriptionSubscribed()` and calls
-  `updateSubchannelSubscriptions`; this module neither re-announces nor re-subscribes on its own); HTTP transport, retries, and authentication (`webex.request` in webex-core).
+  captions on initially and reading Locus state (plugin-meetings); HTTP transport, retries, and
+  authentication (`webex.request` in webex-core).
 - Consumers: plugin-meetings, which owns one channel per meeting; the `webex` package, which requires
   this package so `webex.internal.voicea` exists.
 
@@ -166,7 +165,7 @@ Contract ID `voicea-internal-sdk` is indexed in the
 | -- | ---- | --- | --------------- | ------------------------ | ------------------- | ---------- |
 | `MOD-001` | Importing the package registers `VoiceaPlugin` as internal plugin `voicea` with empty options, so `webex.internal.voicea` is the factory. | plugin-meetings reaches the factory through `webex.internal.voicea`, and the `webex` package requires this package for that side effect. | `src/index.ts` | `test/unit/spec/voicea-plugin.js` "has the correct namespace" constructs the class directly | No case imports the package entry or checks the registration | Weak |
 | `MOD-002` | `createChannel(llmChannel?)` returns a new `VoiceaChannel` built with the given LLM channel (or none) and `webex.request` bound to the webex instance. Each call returns an independent channel. The channel never connects, disconnects, or cleans up the LLM channel. | The JSDoc: the caller retains ownership of the LLM channel and its lifecycle. plugin-meetings creates the channel before any LLM connection exists. | `src/voicea-plugin.ts` | `test/unit/spec/voicea-plugin.js` four #createChannel cases | None | Present |
-| `MOD-003` | A new channel starts with sequence number 1, announce and caption status `idle`, manual-caption status `idle`, spoken language `en`, no caption language, no caption service id, and `keepTranscriptionSubscribed` false. With an LLM channel it subscribes to `event:relay.event`; without one it subscribes to nothing. | The JSDoc: a channel may be created first and attached later with `switchLLMChannel`. | `src/voicea.ts`, `src/constants.ts` | `test/unit/spec/voicea.js` #constructor cases | None | Present |
+| `MOD-003` | A new channel starts with sequence number 1, announce and caption status `idle`, manual-caption status `idle`, spoken language `en`, no caption language, no caption service ID, and `keepTranscriptionSubscribed` false. It attaches `event:relay.event` and `online` listeners when bound to an LLM channel. | A channel may be created first and attached later with `switchLLMChannel`. | `src/voicea.ts`, `src/constants.ts` | `test/unit/spec/voicea.js` #constructor cases | None | Present |
 | `MOD-004` | Every relay event sets the sequence number to the event's `sequenceNumber` plus 1, then dispatches on `data.relayType`: `voicea.annc`, `voicea.transl.rsp`, `voicea.transcription`, `voicea.update_speakername`, `aibridge.manual_transcription`, and `client.manual_transcription`. Other relay types are ignored after the sequence update. | Outbound frames carry the sequence number as `id`, and the data channel's numbering continues from the last inbound frame. | `src/voicea.ts`, `src/constants.ts` | `test/unit/spec/voicea.js` "processes speaker name updates and advances the message sequence" | No case sends an unknown relay type | Present |
 | `MOD-005` | On `voicea.annc` the channel takes `headers.from` as the caption service id (`MOD-010`), sets announce status `joined`, stores `ASR.spoken_languages`, and emits `voicea:announcement` with `captionLanguages`, `maxLanguages`, `spokenLanguages`, and `currentSpokenLanguage`, defaulting to `[]`, `0`, and `[]`. | The announcement is how the service reports which caption and spoken languages the meeting may use. | `src/voicea.ts` | `test/unit/spec/voicea.js` "processes voicea announcement events", "processes voicea announcement with empty payload" | None | Present |
 | `MOD-006` | On `voicea.transcription` the channel emits: `voicea:newCaption` with `isFinal` false for `transcript_interim_results` and `isFinal` true for `transcript_final_result`, where each final transcript gains `timestamp` (`m:ss` of `end_millis`); `voicea:highlightCreated` for `highlight_created`; `voicea:wxa` with `isListening` true for `eva_wake`, false for `eva_cancel`, and false plus `text` for `eva_thanks`; and `voicea:languageDetected` for `language_detected` only when the language is in the last announced spoken languages. Other types emit nothing. | plugin-meetings renders captions and highlights from these events and reacts to the assistant state; a detected language outside the meeting's spoken languages is not actionable. | `src/voicea.ts`, `src/utils.ts` | `test/unit/spec/voicea.js` transcription, highlight, eva, and language-detected cases | None | Present |
@@ -180,8 +179,8 @@ Contract ID `voicea-internal-sdk` is indexed in the
 | `MOD-014` | `toggleTranscribing(activate, lang?)` PUTs `<locusUrl>/controls/` with `{transcribe: {transcribing: activate}, spokenLanguage}`; after success, when `activate` is true and captions are not enabled, it returns `turnOnCaptions(lang)`. Turning transcription off does not turn captions off. | No WHY is stated in code; the code ties enabling transcription to the caption turn-on of `MOD-013`. | `src/voicea.ts` | `test/unit/spec/voicea.js` #toggleTranscribing cases | None | Present |
 | `MOD-015` | `toggleManualCaption(enable)` returns `undefined` while a previous toggle is `sending`; otherwise it sets `sending`, PUTs `<locusUrl>/controls/` with `{manualCaption: {enable}}`, and resets to `idle` on settle. A failure rejects with `toggle manual captions fail` and drops the original error. | One manual-caption toggle at a time. | `src/voicea.ts` | `test/unit/spec/voicea.js` #toggleManualCaption cases | The original error is not kept as `cause` | Present |
 | `MOD-016` | `updateSubchannelSubscriptions({subscribe, unsubscribe})` does nothing while disconnected or when `isDataChannelTokenEnabled()` resolves false; otherwise it sends a `subchannelSubscriptionRequest` with `datachannelUri`, `subscribe`, and `unsubscribe` (both default `[]`) and increments the sequence number. `updateSubchannelSubscriptionsAndSyncCaptionState(options, keep = false)` first sets `keepTranscriptionSubscribed` to `keep`, then delegates. | Subchannel subscriptions exist only in the token-based data-channel flow; the flag lets a reconnect or channel switch restore captions. | `src/voicea.ts` | `test/unit/spec/voicea.js` #updateSubchannelSubscriptions and #updateSubchannelSubscriptionsAndSyncCaptionState cases | None | Present |
-| `MOD-017` | `switchLLMChannel(target)` records the target and reconciles: when the bound channel differs it unsubscribes from the old channel, drops any pending `online` listener, subscribes to the target, resets announce and caption state, and marks a caption restore pending when `keepTranscriptionSubscribed` is true. A pending restore runs `turnOnCaptions(currentSpokenLanguage)` immediately when the target is connected, ignoring its failure; otherwise one `once('online')` listener re-runs the reconcile later. Switching to the already bound channel changes nothing unless a restore is pending. | The JSDoc: preserve caption state across the main-meeting and practice-session LLM channels; the reconcile is idempotent so a late `online` callback self-corrects. | `src/voicea.ts` | `test/unit/spec/voicea.js` eleven #switchLLMChannel cases | The deferred restore's own `turnOnCaptions` result is not observed by the `switchLLMChannel` caller | Present |
-| `MOD-018` | `deregisterEvents()` clears the captions flag, `keepTranscriptionSubscribed`, the caption service id, the target channel, the pending restore and its `online` listener, the relay subscription, both languages, and resets all three statuses to `idle`. It keeps the LLM channel reference and the sequence number. | plugin-meetings calls it when transcription stops and on permanent cleanup. | `src/voicea.ts` | `test/unit/spec/voicea.js` #deregisterEvents cases and "removes pending online listener when deregisterEvents is called" | None | Present |
+| `MOD-017` | `switchLLMChannel(target)` moves the relay and `online` listeners to the target, resets announcement and caption state, and preserves active or pending caption intent. It restores captions when the socket is connected. Restore failures are best effort. On reconnect of the bound channel, a changed binding restores captions through `turnOnCaptions(currentSpokenLanguage)`, which announces to the new binding. An unchanged binding renews the transcription subscription once any pending caption restore has completed. | Preserve caption intent across the main-meeting and practice-session LLM channels and when Data Channel reassigns the bound connection. | `src/voicea.ts` | `test/unit/spec/voicea.js` channel switch and LLM recovery cases | Deferred recovery runs after the original `switchLLMChannel` promise settles | Present |
+| `MOD-018` | `deregisterEvents()` clears caption intent, the caption service ID, the remembered LLM binding, the pending restore, both LLM listeners, and the language and caption states. It keeps the LLM channel reference and the sequence number. | plugin-meetings calls it when transcription stops and on permanent cleanup. | `src/voicea.ts` | `test/unit/spec/voicea.js` teardown and late completion cases | None | Present |
 | `MOD-019` | `isLLMConnected()` returns the channel's `isConnected()` or `false` without a channel. Every method that needs the channel calls `requireLLMChannel()`, which throws `VoiceaChannel: LLM channel not available` without one. | Methods fail loudly instead of sending to an unbound channel. | `src/voicea.ts` | `test/unit/spec/voicea.js` #isLLMConnected and #requireLLMChannel cases | None | Present |
 | `MOD-020` | `millisToMinutesAndSeconds(ms)` returns `<minutes>:<seconds>` with seconds rounded by `toFixed(0)` and zero-padded below 10. | Captions and highlights show a short elapsed time. | `src/utils.ts` | `test/unit/spec/utils.js` | One case only; see Pitfalls for the rounding edge | Present |
 
@@ -196,11 +195,10 @@ LLM data channel, which the caller owns and lends to it, carries the conversatio
 service: the client announcement, caption-language requests, manual captions, subchannel
 subscriptions, and every inbound caption or highlight.
 
-The channel can be created without an LLM channel. plugin-meetings does this when a meeting is built
-and binds the real channel with `switchLLMChannel` after each LLM connection. That method is an
-intent-setter: it records the target and calls a reconciler that compares the bound channel with the
-target, rebinds when they differ, and restores captions when the caller had asked for the
-transcription subscription to be kept.
+The channel can be created without an LLM channel. plugin-meetings binds the appropriate channel
+with `switchLLMChannel`. Voicea listens for `online` on that channel and remembers its binding.
+When the binding changes, Voicea restores active captions through the same path it uses when
+switching channels. When the binding stays the same, Voicea completes any pending caption restore or renews the existing subscription.
 
 ## Data flow and sequence coverage
 
@@ -285,10 +283,9 @@ sequenceDiagram
   participant Old as bound LLMChannel
   participant New as target LLMChannel
   M->>V: switchLLMChannel(New)
-  V->>V: target = New
-  alt bound channel differs
-    V->>Old: off event:relay.event, off pending online
-    V->>New: on event:relay.event
+  alt New differs or listeners were removed
+    V->>Old: off event:relay.event and online
+    V->>New: on event:relay.event and online
     V->>V: reset announce and caption state, restore pending = keepTranscriptionSubscribed
   end
   alt no restore pending
@@ -297,8 +294,9 @@ sequenceDiagram
     V->>V: turnOnCaptions(currentSpokenLanguage), failure ignored
     V-->>M: resolves after it settles
   else New not connected
-    V->>New: once online, reconcile again
     V-->>M: resolves immediately
+    New-->>V: online
+    V->>V: restore pending captions
   end
 ```
 
@@ -359,12 +357,12 @@ the webex instance or the plugin.
 | State or slice | Owner | Initial state | Transition triggers | Reset or persistence boundary |
 | -------------- | ----- | ------------- | ------------------- | ----------------------------- |
 | Bound `llmChannel` and relay subscription | `VoiceaChannel` | Constructor argument | `switchLLMChannel` when the target differs | `deregisterEvents` drops the subscription; see Pitfalls for the kept reference |
-| Target channel and pending restore | `VoiceaChannel` | none, false | `switchLLMChannel` | Cleared by `deregisterEvents`; restore cleared when it runs |
-| Pending `online` listener | `VoiceaChannel` | none | Reconcile against a disconnected target | Detached on rebind and by `deregisterEvents` |
+| LLM binding and pending restore | `VoiceaChannel` | none | Channel switch or reassignment | The pending restore clears on success or `deregisterEvents`. |
+| Bound channel's `online` listener | `VoiceaChannel` | none | Attaching to an LLM channel | Detached on rebind and by `deregisterEvents` |
 | Announce status | `VoiceaChannel` | `idle` | State machine below | Reset on rebind and by `deregisterEvents` |
 | Caption status and captions-enabled flag | `VoiceaChannel` | `idle`, false | `turnOnCaptions` | Reset on rebind and by `deregisterEvents` |
 | Manual-caption toggle status | `VoiceaChannel` | `idle` | `toggleManualCaption` | Reset by `deregisterEvents`, not on rebind |
-| `keepTranscriptionSubscribed` | `VoiceaChannel` | false | `updateSubchannelSubscriptionsAndSyncCaptionState`, set true by a successful turn-on | Cleared by `deregisterEvents`; read by plugin-meetings after an LLM reconnect |
+| `keepTranscriptionSubscribed` | `VoiceaChannel` | false | `updateSubchannelSubscriptionsAndSyncCaptionState`, set true by a successful turn-on | Cleared by `deregisterEvents`. Voicea reads it on reconnect. |
 | Caption service id | `VoiceaChannel` | none | `voicea.annc` `headers.from`, `onCaptionServiceIdUpdate` | Reset on rebind and by `deregisterEvents` |
 | Current spoken and caption language; announced spoken languages | `VoiceaChannel` | `en`, none, `[]` | `onSpokenLanguageUpdate`, `requestLanguage`, `voicea.annc` | Cleared by `deregisterEvents` (see Pitfalls); the announced list is never cleared |
 | Sequence number | `VoiceaChannel` | 1 | Inbound relay events and each outbound frame | Never reset |
@@ -374,7 +372,7 @@ the webex instance or the plugin.
 | ID | Invariant | WHY | Enforcement source | Test evidence |
 | -- | --------- | --- | ------------------ | ------------- |
 | `INV-001` | A channel never connects, disconnects, or tears down the LLM channel it was given. | The JSDoc: the caller owns the LLM channel's lifecycle. | `src/voicea-plugin.ts`, `src/voicea.ts` | `test/unit/spec/voicea-plugin.js` |
-| `INV-002` | At most one caption turn-on request is in flight, and none is sent once captions are enabled. | Avoids duplicate Locus requests, including when channel switches race. | `src/voicea.ts` | `test/unit/spec/voicea.js` |
+| `INV-002` | At most one caption turn-on request is active for the current binding. Repeated requests are skipped while it is in flight or captions are enabled. | A binding change can restore caption intent without allowing an old result to update the active connection. | `src/voicea.ts` | `test/unit/spec/voicea.js` |
 | `INV-003` | Relay events are processed from exactly one LLM channel, the bound one. | Captions from a channel the meeting left must not appear. | `src/voicea.ts` | `test/unit/spec/voicea.js` |
 | `INV-004` | `voicea:languageDetected` is emitted only for a language in the last announced spoken languages. | A language the meeting cannot use is not actionable. | `src/voicea.ts` | `test/unit/spec/voicea.js` |
 | `INV-005` | Every outbound data-channel frame carries the current sequence number as `id`, and sending advances it by one. | Frames continue the data channel's numbering. | `src/voicea.ts` | `test/unit/spec/voicea.js` |
@@ -385,13 +383,12 @@ the webex instance or the plugin.
   arrive as `EventEmitter` callbacks from the LLM channel.
 - Ordering guarantees: in `turnOnCaptions`, `voicea:captionOn` is emitted before the announcement and
   subscription frames are sent. `onSpokenLanguageUpdate` emits before it records the language.
-- Idempotency and retry: the caption status gate makes `turnOnCaptions` idempotent while `sending` or
-  `enabled`, and the toggle status does the same for `toggleManualCaption`. Concurrent
-  `switchLLMChannel` calls to the same channel send one turn-on request because the restore flag is
-  cleared synchronously before the request starts. No method retries.
-- Fire-and-forget work: the subscription update after a turn-on and the reconcile run by the
-  deferred `online` listener are not awaited by anyone. The reconcile swallows a failed restore; a
-  rejected `isDataChannelTokenEnabled()` in the subscription update is an unhandled rejection.
+- The caption status gate skips duplicate `turnOnCaptions` calls while `sending` or `enabled`.
+  The toggle status does the same for `toggleManualCaption`. A failed caption restoration stays
+  pending for the next `online` event.
+- The bound channel's `online` callback runs caption recovery asynchronously. A superseded
+  caption response cannot change state after a binding change, channel switch, or teardown.
+  The subscription send checks that the same socket is still active after feature lookup.
 - Shared-state protection: none beyond the status gates; the sequence number is shared by every
   outbound frame.
 
@@ -461,9 +458,6 @@ no caption-off request.
 
 ## Pitfalls and constraints
 
-- `deregisterEvents` drops the relay subscription but keeps the LLM channel reference. A later
-  `switchLLMChannel` with that same channel finds it already bound and does not subscribe again, so
-  relay events stay unprocessed until a different channel is supplied (inferred from code; no test).
 - `toggleManualCaption` sets its status to `sending` before `requireLLMChannel` runs. Without a
   channel it throws synchronously and the status stays `sending`, so every later call returns
   `undefined` until `deregisterEvents`.
@@ -517,7 +511,7 @@ kept in the repository.
 | Chosen trade-off | Preserved invariant or benefit | Cost or limitation | Decision evidence |
 | ---------------- | ------------------------------ | ------------------ | ----------------- |
 | A factory that returns caller-owned channels, each borrowing a caller-owned LLM channel | Several meetings, and a meeting's main and practice sessions, keep separate caption state | The caller must bind, switch, and deregister correctly; a forgotten `deregisterEvents` leaves a subscription behind | `src/voicea-plugin.ts`, `src/voicea.ts` |
-| An idempotent reconciler behind `switchLLMChannel` | A late `online` callback or a repeated switch converges on the latest target without duplicate requests | A deferred restore's outcome is invisible to the caller | `src/voicea.ts` |
+| Caption recovery on the bound channel's `online` event | The current channel restores its own captions after reassignment | A deferred restore's outcome is unavailable through the switch promise | `src/voicea.ts` |
 
 ## Verification
 
