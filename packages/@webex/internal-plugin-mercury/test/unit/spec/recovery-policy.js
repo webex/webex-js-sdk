@@ -114,6 +114,25 @@ describe('Mercury S8 recovery policy', () => {
     });
   });
 
+  ['offline', 'offline.transient'].forEach((event) => {
+    it(`honors disconnect from an ${event} listener on a remote 1007 close`, async () => {
+      let disconnecting;
+
+      await connect();
+      mercury.once(event, () => {
+        disconnecting = mercury.disconnect();
+      });
+
+      sockets[0].close(1007, 'Invalid data');
+      assert.isDefined(disconnecting);
+      await disconnecting;
+      await clock.tickAsync(delay);
+
+      assert.lengthOf(sockets, 1);
+      assert.isFalse(mercury.connecting);
+    });
+  });
+
   [4403, 4400].forEach((code) => {
     it(`stops unchanged recovery for ${code} and reports the reason`, async () => {
       await connect();
@@ -792,6 +811,70 @@ describe('Mercury S8 recovery policy', () => {
         }
       );
     });
+  });
+
+  it('refreshes rejected credentials before retrying a speculative 4401 switchover', async () => {
+    await connect();
+    const original = mercury.socket;
+    let finishRefresh;
+
+    webex.credentials.refresh.callsFake(
+      () =>
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        })
+    );
+    mercury._handleImminentShutdown();
+    await clock.tickAsync(0);
+    beginAuthorization(sockets[1]);
+    sockets[1].close(4401, 'Rejected current credentials');
+    await clock.tickAsync(delay);
+
+    assert.calledOnceWithExactly(webex.credentials.refresh, {force: true});
+    assert.lengthOf(sockets, 2);
+    assert.strictEqual(mercury.socket, original);
+    assert.isTrue(mercury.connected);
+    assert.notCalled(webex.internal.device.clear);
+    assert.notCalled(webex.internal.device.register);
+
+    token = {isExpired: false, toString: () => 'Bearer fixture-rotated'};
+    finishRefresh();
+    await clock.tickAsync(delay - 1);
+    assert.lengthOf(sockets, 2);
+    await clock.tickAsync(1);
+    assert.lengthOf(sockets, 3);
+    assert.strictEqual(mercury.socket, original);
+    sockets[2].open();
+    await clock.tickAsync(0);
+
+    assert.notStrictEqual(mercury.socket, original);
+    assert.strictEqual(mercury.socket.token, 'Bearer fixture-rotated');
+    assert.isTrue(mercury.connected);
+  });
+
+  it('does not retry a speculative 4401 after disconnect during credential refresh', async () => {
+    await connect();
+    let finishRefresh;
+
+    webex.credentials.refresh.callsFake(
+      () =>
+        new Promise((resolve) => {
+          finishRefresh = resolve;
+        })
+    );
+    mercury._handleImminentShutdown();
+    await clock.tickAsync(0);
+    beginAuthorization(sockets[1]);
+    sockets[1].close(4401, 'Rejected current credentials');
+    await clock.tickAsync(0);
+    assert.calledOnceWithExactly(webex.credentials.refresh, {force: true});
+
+    await mercury.disconnect();
+    finishRefresh();
+    await clock.tickAsync(delay * 2);
+
+    assert.lengthOf(sockets, 2);
+    assert.isFalse(mercury.connected);
   });
 
   [4400, 4403].forEach((code) => {

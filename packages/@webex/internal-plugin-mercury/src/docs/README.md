@@ -79,7 +79,8 @@ older close-code examples below.
 - The established-close hook has first refusal for active, authorized remote closes.
   If unhandled, every remote close reconnects except `4403` and `4400`.
   Those stops warn and emit `JS_SDK_MERCURY_RECOVERY_STOPPED` with the close code/reason.
-  Explicit local disconnect/logout remains stopped regardless of its close code.
+  Explicit local disconnect/logout remains stopped regardless of its close code, including
+  when an `offline` or `offline.transient` listener requests disconnect.
 - Unknown codes, every remote `1000` reason and invalid data (`1007`) recover. The
   sender must correct rejected data before sending it again. Mercury opens a fresh
   socket; recovery does not replay the rejected message.
@@ -108,7 +109,9 @@ older close-code examples below.
   hook for Data Channel reassignment.
 - A speculative shutdown replacement stops on `4400` or `4403`. The healthy active
   socket and its registration stay in place. If the active socket later closes,
-  normal recovery applies to that close.
+  normal recovery applies to that close. A replacement rejected with `4401` uses the
+  same credential recovery before retrying. The active socket and registration remain
+  in place until the replacement authorizes or ordinary recovery takes over.
 - Mercury retries ambiguous WDM and credential preparation failures with backoff and
   jitter, including unrecognized HTTP statuses and errors without a status. A final
   HTTP 401 or 403, an OAuth grant rejection, or the SDK's explicit missing-credentials

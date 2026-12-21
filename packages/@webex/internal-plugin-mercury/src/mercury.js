@@ -121,6 +121,7 @@ const Mercury = WebexPlugin.extend({
     backoffCall: 'object',
     _connectPromise: 'object',
     _disconnectingSocket: 'object',
+    _disconnectSequence: {type: 'number', default: 0},
     _connectionController: 'object',
     _reconnectStrategy: 'object',
     _authorizedAt: 'number',
@@ -414,6 +415,7 @@ const Mercury = WebexPlugin.extend({
 
   // Stop transport work without releasing a subclass's registration or ownership.
   async _disconnect(options) {
+    this.set('_disconnectSequence', this._disconnectSequence + 1, {silent: true});
     this.logger.info(
       `${this.namespace}#disconnect: connecting state: ${this.connecting}, connected state: ${
         this.connected
@@ -824,28 +826,35 @@ const Mercury = WebexPlugin.extend({
           return callback(reason);
         }
 
-        // For shutdown, simpler error handling - just callback for retry
         if (isShutdownSwitchover) {
           this.logger.info(`${this.namespace}: [shutdown] switchover attempt failed`, reason);
+        } else {
+          this.lastError = reason;
 
+          // Avoid sending extra connection failure metrics for network errors.
+          if (reason.code !== 1006 && this.backoffCall?.getNumRetries() > 0) {
+            this._emit('connection_failed', reason, {retries: this.backoffCall?.getNumRetries()});
+          }
+          this.logger.info(
+            `${this.namespace}: connection attempt failed`,
+            reason,
+            this.backoffCall?.getNumRetries() === 0 ? reason.stack : ''
+          );
+        }
+
+        // Recover a rejected token without changing the active socket or registration.
+        if (reason instanceof NotAuthorized) {
+          this.logger.info(`${this.namespace}: received authorization error, reauthorizing`);
+
+          return abortable(this._refreshCredentials(socket.token, signal), signal).then(
+            () => callback(reason),
+            (error) => callback(classifyCredentialFailure(error, signal, reason.code))
+          );
+        }
+        if (isShutdownSwitchover) {
           return callback(reason);
         }
 
-        // Normal connection error handling (existing complex logic)
-        this.lastError = reason; // remember the last error
-
-        // Suppress connection errors that appear to be network related. This
-        // may end up suppressing metrics during outages, but we might not care
-        // (especially since many of our outages happen in a way that client
-        // metrics can't be trusted).
-        if (reason.code !== 1006 && this.backoffCall && this.backoffCall?.getNumRetries() > 0) {
-          this._emit('connection_failed', reason, {retries: this.backoffCall?.getNumRetries()});
-        }
-        this.logger.info(
-          `${this.namespace}: connection attempt failed`,
-          reason,
-          this.backoffCall?.getNumRetries() === 0 ? reason.stack : ''
-        );
         // UnknownResponse is produced by IE for any 4XXX; treated it like a bad
         // web socket url and let WDM handle the token checking
         if (reason instanceof UnknownResponse) {
@@ -854,15 +863,6 @@ const Mercury = WebexPlugin.extend({
           );
 
           return this.webex.internal.device.refresh().then(() => callback(reason));
-        }
-        // Authentication may have failed with the previous token after rotation.
-        if (reason instanceof NotAuthorized) {
-          this.logger.info(`${this.namespace}: received authorization error, reauthorizing`);
-
-          return this._refreshCredentials(socket.token, signal).then(
-            () => callback(reason),
-            (error) => callback(classifyCredentialFailure(error, signal, reason.code))
-          );
         }
         // // NotFound implies expired web socket url
         // else if (reason instanceof NotFound) {
@@ -1207,6 +1207,7 @@ const Mercury = WebexPlugin.extend({
       const attemptId = this._activeSocketAttemptId;
       const pendingSwitchover = this._shutdownSwitchoverBackoffCall;
       const authorizationToken = sourceSocket?.token;
+      const disconnectSequence = this._disconnectSequence;
       const reason = event.reason && event.reason.toLowerCase();
 
       if (isActiveSocket) {
@@ -1238,6 +1239,8 @@ const Mercury = WebexPlugin.extend({
 
         return;
       }
+      // An offline listener can stop the connection after the socket was cleared.
+      if (this._disconnectSequence !== disconnectSequence) return;
 
       if (event.code === 4000) {
         const wasReplaced = reason === 'replaced';
@@ -1293,6 +1296,7 @@ const Mercury = WebexPlugin.extend({
         return;
       }
       this._emit('offline.transient', event);
+      if (this._disconnectSequence !== disconnectSequence) return;
       this.logger.info(`${this.namespace}: socket disconnected; reconnecting`);
       this._reconnect(socketUrl, {code: event.code, authorizationToken});
     } catch (error) {
