@@ -3525,26 +3525,24 @@ export default class Meeting extends StatelessWebexPlugin {
           ];
 
           // Handlers waiting on the previous cleanup notify before the next cleanup starts.
-          // Run the next cleanup even if the previous one failed.
-          const unpublish = () => this.unpublishStreams(streams);
-          localShareCleanup = (localShareCleanup ?? Promise.resolve()).then(unpublish, unpublish);
+          localShareCleanup = (localShareCleanup ?? Promise.resolve())
+            .then(() => this.unpublishStreams(streams))
+            .catch((error) => {
+              LoggerProxy.logger.error(
+                'Meeting:index#setUpLocusMediaSharesListener --> Error unpublishing local share',
+                error
+              );
+            });
         }
       }
 
       // Locus listeners can overlap. A later grant must wait for release cleanup too.
       const pendingCleanup = localShareCleanup;
-      let cleanupFailure: {error: unknown} | undefined;
 
       if (pendingCleanup) {
-        try {
-          await pendingCleanup;
-        } catch (error) {
-          // Preserve sharing notifications before propagating the cleanup failure.
-          cleanupFailure = {error};
-        } finally {
-          if (localShareCleanup === pendingCleanup) {
-            localShareCleanup = undefined;
-          }
+        await pendingCleanup;
+        if (localShareCleanup === pendingCleanup) {
+          localShareCleanup = undefined;
         }
       }
 
@@ -3749,10 +3747,6 @@ export default class Meeting extends StatelessWebexPlugin {
           },
         });
         this.members.locusMediaSharesUpdate(payload);
-      }
-
-      if (cleanupFailure) {
-        throw cleanupFailure.error;
       }
     });
   }

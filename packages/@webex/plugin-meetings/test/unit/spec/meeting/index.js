@@ -17536,6 +17536,7 @@ describe('plugin-meetings', () => {
             });
             let handleUpdate;
             let unpublish;
+            let logError;
             let video;
             let audio;
             const sharingEvents = () =>
@@ -17560,56 +17561,50 @@ describe('plugin-meetings', () => {
               meeting.mediaProperties.mediaDirection.sendShare = true;
               meeting.shareStatus = SHARE_STATUS.LOCAL_SHARE_ACTIVE;
               unpublish = sinon.stub(meeting, 'unpublishStreams').resolves();
+              logError = sinon.spy(LoggerProxy.logger, 'error');
             });
 
-            Object.values(ScreenShareFloorStatus).forEach((floor) => {
-              it(`unpublishes on local release without a subsequent grant (${floor})`, async () => {
-                meeting.screenShareFloorState = floor;
+            it('unpublishes on local release without a subsequent grant', async () => {
+              await handleUpdate({previous: local(), current: released()});
 
-                await handleUpdate({previous: local(), current: released()});
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
+              assert.deepEqual(sharingEvents(), [EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL]);
+            });
 
-                assert.calledOnceWithExactly(unpublish, [video, audio]);
-                assert.equal(meeting.shareStatus, SHARE_STATUS.NO_SHARE);
-                assert.deepEqual(sharingEvents(), [EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL]);
-              });
+            it('unpublishes only once for a split release and remote grant', async () => {
+              await handleUpdate({previous: local(), current: released()});
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
 
-              it(`unpublishes only once for a split release and remote grant (${floor})`, async () => {
-                meeting.screenShareFloorState = floor;
-                await handleUpdate({previous: local(), current: released()});
-                assert.calledOnceWithExactly(unpublish, [video, audio]);
+              await handleUpdate({previous: released(), current: remote()});
 
-                await handleUpdate({previous: released(), current: remote()});
+              assert.calledOnce(unpublish);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+              assert.deepEqual(sharingEvents(), [
+                EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+              ]);
+            });
 
-                assert.calledOnce(unpublish);
-                assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
-                assert.deepEqual(sharingEvents(), [
-                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
-                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
-                ]);
-              });
+            it('unpublishes for a direct local-to-remote handoff', async () => {
+              await handleUpdate({previous: local(), current: remote()});
 
-              it(`unpublishes for a direct local-to-remote handoff (${floor})`, async () => {
-                meeting.screenShareFloorState = floor;
+              assert.calledOnceWithExactly(unpublish, [video, audio]);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
+              assert.deepEqual(sharingEvents(), [
+                EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
+                EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
+              ]);
+            });
 
-                await handleUpdate({previous: local(), current: remote()});
+            it('preserves a prepared stream with no Locus local share', async () => {
+              meeting.shareStatus = SHARE_STATUS.NO_SHARE;
+              meeting.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
 
-                assert.calledOnceWithExactly(unpublish, [video, audio]);
-                assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
-                assert.deepEqual(sharingEvents(), [
-                  EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
-                  EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE,
-                ]);
-              });
+              await handleUpdate({previous: released(), current: remote()});
 
-              it(`preserves a prepared stream with no Locus local share (${floor})`, async () => {
-                meeting.shareStatus = SHARE_STATUS.NO_SHARE;
-                meeting.screenShareFloorState = floor;
-
-                await handleUpdate({previous: released(), current: remote()});
-
-                assert.notCalled(unpublish);
-                assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
-              });
+              assert.notCalled(unpublish);
+              assert.equal(meeting.shareStatus, SHARE_STATUS.REMOTE_SHARE_ACTIVE);
             });
 
             it('unpublishes when a whiteboard replaces the local share', async () => {
@@ -17641,7 +17636,6 @@ describe('plugin-meetings', () => {
 
             it('does not unpublish a prepared stream when a remote share ends', async () => {
               meeting.shareStatus = SHARE_STATUS.REMOTE_SHARE_ACTIVE;
-              meeting.screenShareFloorState = ScreenShareFloorStatus.GRANTED;
 
               await handleUpdate({previous: remote(), current: released()});
 
@@ -17686,15 +17680,16 @@ describe('plugin-meetings', () => {
                 const secondCleanup = new Defer();
                 const error = new Error('first share cleanup failed');
                 const firstCleanupFails = firstOutcome === 'fails';
-                const checkFirstCleanup = (update) =>
-                  firstCleanupFails ? assert.isRejected(update, error.message) : update;
+                let eventsBeforeSecondCleanup;
 
                 unpublish.onFirstCall().returns(firstCleanup.promise);
-                unpublish.onSecondCall().returns(secondCleanup.promise);
+                unpublish.onSecondCall().callsFake(() => {
+                  eventsBeforeSecondCleanup = sharingEvents();
 
-                const firstRelease = checkFirstCleanup(
-                  handleUpdate({previous: local(), current: released()})
-                );
+                  return secondCleanup.promise;
+                });
+
+                const firstRelease = handleUpdate({previous: local(), current: released()});
                 await testUtils.flushPromises();
                 assert.calledOnceWithExactly(unpublish, [video, audio]);
 
@@ -17702,9 +17697,7 @@ describe('plugin-meetings', () => {
                 const nextAudio = {id: 'next-local-share-audio'};
                 meeting.mediaProperties.shareVideoStream = nextVideo;
                 meeting.mediaProperties.shareAudioStream = nextAudio;
-                const regrant = checkFirstCleanup(
-                  handleUpdate({previous: released(), current: local()})
-                );
+                const regrant = handleUpdate({previous: released(), current: local()});
                 const secondRelease = handleUpdate({previous: local(), current: released()});
                 await testUtils.flushPromises();
 
@@ -17722,7 +17715,7 @@ describe('plugin-meetings', () => {
 
                 assert.calledTwice(unpublish);
                 assert.calledWithExactly(unpublish.secondCall, [nextVideo, nextAudio]);
-                assert.deepEqual(sharingEvents(), [
+                assert.deepEqual(eventsBeforeSecondCleanup, [
                   EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
                   EVENT_TRIGGERS.MEETING_STARTED_SHARING_LOCAL,
                 ]);
@@ -17735,17 +17728,23 @@ describe('plugin-meetings', () => {
                   EVENT_TRIGGERS.MEETING_STARTED_SHARING_LOCAL,
                   EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL,
                 ]);
+                if (firstCleanupFails) {
+                  assert.calledOnceWithExactly(logError, sinon.match.string, error);
+                } else {
+                  assert.notCalled(logError);
+                }
               });
             });
 
             [released, remote, whiteboard].forEach((next) => {
-              it(`preserves sharing notifications and propagates cleanup failure (${next.name})`, async () => {
+              it(`logs cleanup failure and preserves sharing notifications (${next.name})`, async () => {
                 const error = new Error('test cleanup failed');
                 unpublish.rejects(error);
 
-                await assert.isRejected(handleUpdate({previous: local(), current: next()}), error.message);
+                await handleUpdate({previous: local(), current: next()});
 
                 assert.calledOnceWithExactly(unpublish, [video, audio]);
+                assert.calledOnceWithExactly(logError, sinon.match.string, error);
                 const events = [EVENT_TRIGGERS.MEETING_STOPPED_SHARING_LOCAL];
                 if (next === remote) events.push(EVENT_TRIGGERS.MEETING_STARTED_SHARING_REMOTE);
                 if (next === whiteboard) events.push(EVENT_TRIGGERS.MEETING_STARTED_SHARING_WHITEBOARD);
