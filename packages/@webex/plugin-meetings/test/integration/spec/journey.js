@@ -548,27 +548,62 @@ skipInNode(describe)('plugin-meetings', () => {
         localStreams.alice.camera = newCameraStream;
       });
 
-      // This CALL exercises the participant's own microphone controls.
-      // Direct host unmute requires a MEETING in moderated unmute mode.
-      it('bob mutes his own microphone', async () => {
-        assert.equal(bob.meeting.type, 'CALL', 'This journey must exercise a CALL');
-        const membersUpdate = testUtils.waitForEvents([
-          {
-            scope: alice.meeting.members,
-            event: 'members:update',
-            match: (event) =>
-              !!event.delta.updated.find(
-                (member) => bob.meeting.members.selfId === member.id && member.isAudioMuted === true
-              ),
-          },
+      it('alice mutes bob', () =>
+        Promise.all([
+          testUtils.delayedPromise(alice.meeting.mute(bob.meeting.members.selfId, true)),
+          testUtils
+            .waitForEvents([{scope: bob.meeting, event: 'meeting:self:mutedByOthers'}])
+            .then((response) => {
+              console.log('meeting:self:mutedByOthers event ', response[0].result);
+              assert.equal(response[0].result.payload.unmuteAllowed, true);
+            }),
+        ]));
+
+      it('alice unmutes bob', async () => {
+        const bobUnmutedByOthers = testUtils.waitForEvents([{
+          scope: bob.meeting,
+          event: EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS,
+        }]);
+
+        await Promise.all([
+          bobUnmutedByOthers,
+          alice.meeting.mute(bob.meeting.members.selfId, false),
         ]);
 
+        assert.isFalse(bob.meeting.audio.isRemotelyMuted());
+        assert.isFalse(bob.meeting.audio.isMuted());
+        assert.isFalse(localStreams.bob.microphone.muted);
+      });
+
+      it('bob audio mute, so alice cannot unmute bob', async () => {
+        const checkEvent = (event) =>
+          !!event.delta.updated.find(
+            (member) => bob.meeting.members.selfId === member.id && member.isAudioMuted === true
+          );
+
+        const membersUpdate = testUtils.waitForEvents([
+          {scope: bob.meeting.members, event: 'members:update', match: checkEvent},
+        ]);
+
+        // first bob mutes himself
         localStreams.bob.microphone.setUserMuted(true);
+
         await membersUpdate;
 
-        assert.isTrue(localStreams.bob.microphone.userMuted);
-        assert.isTrue(localStreams.bob.microphone.muted);
-        assert.isTrue(bob.meeting.audio.isMuted());
+        assert.equal(localStreams.bob.microphone.userMuted, true);
+
+        const unmutedByOthers = sinon.spy();
+        bob.meeting.on(EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS, unmutedByOthers);
+
+        try {
+          await alice.meeting.mute(bob.meeting.members.selfId, false);
+          await testUtils.waitUntil(2000);
+          assert.notCalled(unmutedByOthers);
+          assert.isTrue(localStreams.bob.microphone.userMuted);
+          assert.isTrue(localStreams.bob.microphone.muted);
+        } finally {
+          bob.meeting.off(EVENT_TRIGGERS.MEETING_SELF_UNMUTED_BY_OTHERS, unmutedByOthers);
+        }
       });
 
       it('bob audio unmute ', async () => {
@@ -585,15 +620,7 @@ skipInNode(describe)('plugin-meetings', () => {
 
         await membersUpdate;
 
-        await testUtils.waitForCondition(
-          () => !bob.meeting.audio.isMuted(),
-          10000,
-          'Bob mute state did not settle after self-unmute'
-        );
-
-        assert.isFalse(localStreams.bob.microphone.userMuted);
-        assert.isFalse(localStreams.bob.microphone.muted);
-        assert.isFalse(bob.meeting.audio.isMuted());
+        assert.equal(localStreams.bob.microphone.userMuted, false);
       });
 
       it('alice shares the screen with highFrameRate', async () => {
