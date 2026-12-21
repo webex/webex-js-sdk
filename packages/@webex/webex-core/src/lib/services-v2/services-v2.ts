@@ -700,12 +700,24 @@ const Services = WebexPlugin.extend({
    * @param {string} query.email - A standard format email.
    * @param {string} query.orgId - The user's OrgId.
    * @param {boolean} forceRefresh - Whether to bypass the U2C cache.
-   * @param {PreauthCatalogDiagnostics} [authDiagnostics] - Opt in to diagnostic events for this lookup.
    * @returns {Promise<void>}
    */
-  collectPreauthCatalog(
-    query: QueryOptions,
-    forceRefresh?: boolean,
+  collectPreauthCatalog(query: QueryOptions, forceRefresh = false) {
+    return this.updateServices({
+      from: 'limited',
+      query: query || {mode: 'DEFAULT_BY_PROXIMITY'},
+      forceRefresh,
+    });
+  },
+
+  /**
+   * Collect the preauth catalog for an email that a user submitted during authentication.
+   * @param {string} email - The submitted email address.
+   * @param {PreauthCatalogDiagnostics} [authDiagnostics] - Opt in to diagnostics for this lookup.
+   * @returns {Promise<void>}
+   */
+  collectPreauthCatalogForSubmittedEmail(
+    email: string,
     authDiagnostics?: PreauthCatalogDiagnostics
   ) {
     // Use the same attempt ID and login info for both events while the lookup is pending.
@@ -741,11 +753,7 @@ const Services = WebexPlugin.extend({
       report('client.u2c.limited-catalog.request');
     }
 
-    const catalog = this.updateServices({
-      from: 'limited',
-      query: query || {mode: 'DEFAULT_BY_PROXIMITY'},
-      forceRefresh: forceRefresh ?? false,
-    });
+    const catalog = this.collectPreauthCatalog({email});
 
     if (authDiagnosticsSnapshot) {
       catalog.then(

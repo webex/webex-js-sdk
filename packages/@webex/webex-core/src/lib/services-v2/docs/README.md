@@ -248,9 +248,10 @@ and refresh wait, `initServiceCatalogs`, preauth catalog collection, `collectSig
 region lookup, `getMobiusClusters`/`isValidHost` intent, `isIntegrationEnvironment`, `updateCredentialsConfig`,
 FedRAMP URL values, and the three URL-matching helpers (imported from the v1 catalog file, so a fix there lands in both).
 
-In v2, a caller can pass diagnostics as the third argument to `collectPreauthCatalog`. This opts that
-call into the limited catalog request and response diagnostic events. Both events use the caller's
-correlation ID. Each pair measures one lookup, including one that waits for a catalog already in progress.
+Use `collectPreauthCatalogForSubmittedEmail(email, authDiagnostics)` when a user submits an email
+during authentication. It calls `collectPreauthCatalog` and reports the limited catalog request
+and response when the caller supplies diagnostics. Both events use the caller's correlation ID.
+Each pair measures one lookup, including one that waits for a catalog already in progress.
 A failed lookup reports a structured error and includes the HTTP status when available. Diagnostic submission
 runs independently of the lookup result.
 

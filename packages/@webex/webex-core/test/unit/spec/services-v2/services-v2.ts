@@ -937,7 +937,7 @@ describe('webex-core', () => {
       });
     });
 
-    describe('#collectPreauthCatalog diagnostics', () => {
+    describe('#collectPreauthCatalogForSubmittedEmail', () => {
       const email = 'person@example.com';
       const requestName = 'client.u2c.limited-catalog.request';
       const responseName = 'client.u2c.limited-catalog.response';
@@ -988,11 +988,14 @@ describe('webex-core', () => {
             signInSignUpType: diagnostics.loginInfo.signInSignUpType as 'sign-in' | 'sign-up',
           },
         };
-        const lookup = services.collectPreauthCatalog({email}, false, context);
+        const collectPreauthCatalog = sinon.spy(services, 'collectPreauthCatalog');
+        const lookup = services.collectPreauthCatalogForSubmittedEmail(email, context);
 
+        assert.calledOnceWithExactly(collectPreauthCatalog, {email});
+        assert.strictEqual(lookup, collectPreauthCatalog.firstCall.returnValue);
         assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
         assert.calledOnce(request);
-        assert.callOrder(submitEvent, request);
+        assert.callOrder(submitEvent, collectPreauthCatalog, request);
 
         context.correlationId = '153ddc57-a75b-4973-8e73-4ed799bb29ee';
         context.loginInfo.signInSignUpType = 'sign-up';
@@ -1013,7 +1016,7 @@ describe('webex-core', () => {
           const error = createLookupError(statusCode);
           request.rejects(error);
 
-          const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
+          const lookup = services.collectPreauthCatalogForSubmittedEmail(email, diagnostics);
 
           assert.strictEqual(await assert.isRejected(lookup), error);
           assert.deepEqual(submitEvent.args, [
@@ -1041,7 +1044,7 @@ describe('webex-core', () => {
           loginInfo: {loginType: 'web-client', signInSignUpType: 'sign-up'},
         } as const;
 
-        await services.collectPreauthCatalog({email}, false, context);
+        await services.collectPreauthCatalogForSubmittedEmail(email, context);
 
         assert.deepEqual(submitEvent.args, [
           [{name: requestName, authContext: context}],
@@ -1052,6 +1055,34 @@ describe('webex-core', () => {
       it('collects the catalog without diagnostics when the caller does not opt in', async () => {
         assert.isUndefined(await services.collectPreauthCatalog({email}));
         assert.calledOnce(request);
+        assert.notCalled(submitEvent);
+      });
+
+      it('uses the ordinary catalog lookup for a submitted email without context', async () => {
+        const collectPreauthCatalog = sinon.spy(services, 'collectPreauthCatalog');
+
+        const lookup = services.collectPreauthCatalogForSubmittedEmail(email);
+
+        assert.calledOnceWithExactly(collectPreauthCatalog, {email});
+        assert.strictEqual(lookup, collectPreauthCatalog.firstCall.returnValue);
+        assert.isUndefined(await lookup);
+        assert.calledOnce(request);
+        assert.notCalled(submitEvent);
+      });
+
+      it('forwards force refresh from the ordinary catalog lookup', async () => {
+        const result = Promise.resolve();
+        const updateServices = sinon.stub(services, 'updateServices').returns(result);
+
+        const lookup = services.collectPreauthCatalog({email}, true);
+
+        assert.strictEqual(lookup, result);
+        assert.isUndefined(await lookup);
+        assert.calledOnceWithExactly(updateServices, {
+          from: 'limited',
+          query: {email},
+          forceRefresh: true,
+        });
         assert.notCalled(submitEvent);
       });
 
@@ -1077,7 +1108,9 @@ describe('webex-core', () => {
         });
 
         it('submits the request and successful response', async () => {
-          assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+          assert.isUndefined(
+            await services.collectPreauthCatalogForSubmittedEmail(email, diagnostics)
+          );
           assert.deepEqual(submitClientEvent.args, [
             [{name: requestName, options, payload}],
             [{name: responseName, options, payload}],
@@ -1088,7 +1121,7 @@ describe('webex-core', () => {
           const error = createLookupError(503);
           request.rejects(error);
 
-          const lookup = services.collectPreauthCatalog({email}, false, diagnostics);
+          const lookup = services.collectPreauthCatalogForSubmittedEmail(email, diagnostics);
 
           assert.strictEqual(await assert.isRejected(lookup), error);
           assert.deepEqual(submitClientEvent.args, [
@@ -1123,7 +1156,9 @@ describe('webex-core', () => {
         const submitClientEvent = sinon.stub(metrics, 'submitClientEvent').resolves();
         const warn = services.logger.warn;
 
-        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.isUndefined(
+          await services.collectPreauthCatalogForSubmittedEmail(email, diagnostics)
+        );
         assert.calledOnce(request);
         assert.notCalled(submitClientEvent);
         assert.notCalled(warn);
@@ -1140,7 +1175,7 @@ describe('webex-core', () => {
         );
 
         const existingLookup = services.collectPreauthCatalog({email});
-        const trackedLookup = services.collectPreauthCatalog({email}, false, diagnostics);
+        const trackedLookup = services.collectPreauthCatalogForSubmittedEmail(email, diagnostics);
 
         assert.calledOnce(request);
         assert.calledOnceWithExactly(submitEvent, {name: requestName, authContext: diagnostics});
@@ -1175,7 +1210,9 @@ describe('webex-core', () => {
       ])('collects the catalog when diagnostics submission $outcome', async ({stubSubmission}) => {
         stubSubmission(submitEvent);
 
-        assert.isUndefined(await services.collectPreauthCatalog({email}, false, diagnostics));
+        assert.isUndefined(
+          await services.collectPreauthCatalogForSubmittedEmail(email, diagnostics)
+        );
         assert.calledTwice(submitEvent);
         assert.calledOnce(request);
         assert.isTrue(catalog.status.preauth.ready);
