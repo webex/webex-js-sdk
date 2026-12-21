@@ -66,3 +66,10 @@ export {default as ServerErrorInterceptor} from './lib/interceptors/server-error
 export {default as Batcher} from './lib/batcher';
 export {default as Page} from './lib/page';
 export {default as config} from './config';
+
+// Internal timing primitives shared by SE-502 catalog recovery owners.
+export {
+  CATALOG_REFRESH_SCHEDULED_EVENT,
+  catalogRefreshBackoff,
+  createCatalogRefreshScheduler,
+} from './lib/services-v2/resilience';

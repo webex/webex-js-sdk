@@ -13,6 +13,17 @@ import refreshCallback from '@webex/test-helper-refresh-callback';
 describe('webex-core', () => {
   describe('Credentials', () => {
     let user;
+    const testClients = [];
+    const createWebex = (options) => {
+      const client = new WebexCore(options);
+      testClients.push(client);
+
+      return client;
+    };
+
+    afterEach('log out fixture clients', () =>
+      Promise.all(testClients.splice(0).map((client) => client.logout({noRedirect: true})))
+    );
 
     before(() =>
       testUsers.create({count: 1}).then(([u]) => {
@@ -26,7 +37,7 @@ describe('webex-core', () => {
       it('should accept an authorizationString to set authorizeUrl', () => {
         const authorizeUrl = 'https://api.example.com/v1/auth';
 
-        webex = new WebexCore({
+        webex = createWebex({
           config: {
             credentials: {
               authorizationString: `${authorizeUrl}?example=value`,
@@ -43,7 +54,7 @@ describe('webex-core', () => {
       let webex;
 
       beforeEach('generate the webex instance', () => {
-        webex = new WebexCore({
+        webex = createWebex({
           credentials: user.token,
         });
 
@@ -62,7 +73,7 @@ describe('webex-core', () => {
       let webex;
 
       beforeEach('generate a JWT and Webex Instance', () => {
-        webex = new WebexCore({
+        webex = createWebex({
           credentials: user.token,
         });
 
@@ -82,7 +93,7 @@ describe('webex-core', () => {
       let webex;
 
       beforeEach('define webex', () => {
-        webex = new WebexCore({
+        webex = createWebex({
           credentials: user.token,
         });
 
@@ -99,7 +110,7 @@ describe('webex-core', () => {
 
     describe('#refresh()', () => {
       nodeOnly(it)('refreshes an access token', () => {
-        const webex = new WebexCore({
+        const webex = createWebex({
           credentials: user.token,
         });
 
@@ -113,7 +124,7 @@ describe('webex-core', () => {
       // FIXME: this test can never pass (both branches assert(false)) and, in browsers,
       // refresh() now resolves without a refreshCallback, so the expectation needs revisiting.
       browserOnly(it.skip)('throws without a refresh callback', async () => {
-        const webex = new WebexCore({
+        const webex = createWebex({
           credentials: user.token,
         });
         await webex.credentials.refresh().then(() => {
@@ -124,7 +135,7 @@ describe('webex-core', () => {
       });
 
       browserOnly(it)('refreshes with a refresh callback', () => {
-        const webex = new WebexCore({
+        const webex = createWebex({
           credentials: user.token,
           config: {
             credentials: {

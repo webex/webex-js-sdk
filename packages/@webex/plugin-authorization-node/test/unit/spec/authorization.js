@@ -11,7 +11,7 @@ import sinon from 'sinon';
 import {browserOnly, nodeOnly} from '@webex/test-helper-mocha';
 import MockWebex from '@webex/test-helper-mock-webex';
 import Authorization from '@webex/plugin-authorization-node';
-import {Credentials} from '@webex/webex-core';
+import {AuthInterceptor, Credentials} from '@webex/webex-core';
 
 browserOnly(describe)('hack', () => {
   it('prevents the suite from crashing', () => assert(true));
@@ -69,6 +69,80 @@ nodeOnly(describe)('plugin-authorization-node', () => {
       });
     });
 
+    describe('JWT credential renewal', () => {
+      let clock;
+      let jwtWebex;
+      let interceptor;
+      let services;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+        jwtWebex = new MockWebex({children: {credentials: Credentials}});
+        jwtWebex.authorization = new Authorization({parse: false}, {parent: jwtWebex});
+        jwtWebex.config.credentials.jwtRefreshCallback = sinon.stub().resolves('synthetic-jwt');
+        interceptor = Reflect.apply(AuthInterceptor.create, jwtWebex, []);
+        services = {
+          get: sinon.stub().returns('https://example.com/hydra/v1/'),
+          getServiceFromUrl: sinon.stub().returns(undefined),
+          initServiceCatalogs: sinon
+            .stub()
+            .callsFake(() => interceptor.onRequest({service: 'u2c', resource: '/catalog'})),
+        };
+        jwtWebex.internal.services = services;
+      });
+
+      afterEach(() => clock.restore());
+
+      [false, true].forEach((withSignIn) => {
+        it(`completes renewal ${
+          withSignIn ? 'alongside sign-in' : 'without catalog initialization'
+        }`, async () => {
+          let finishExchange;
+          jwtWebex.request.callsFake(
+            () =>
+              new Promise((resolve) => {
+                finishExchange = resolve;
+              })
+          );
+
+          const renewing = jwtWebex.credentials.refresh();
+          await clock.tickAsync(0);
+          assert.calledOnce(jwtWebex.request);
+          const signingIn = withSignIn
+            ? jwtWebex.authorization.requestAccessTokenFromJwt({jwt: 'synthetic-jwt'})
+            : undefined;
+          finishExchange({body: {token: 'synthetic-replacement', expiresIn: 3600}});
+          await clock.tickAsync(0);
+
+          assert.isFalse(jwtWebex.credentials.isRefreshing);
+          await Promise.all([renewing, signingIn]);
+          assert.calledOnce(jwtWebex.request);
+          assert.callCount(services.initServiceCatalogs, withSignIn ? 1 : 0);
+          assert.equal(jwtWebex.credentials.supertoken.access_token, 'synthetic-replacement');
+        });
+      });
+
+      it('surfaces a rejected JWT exchange without recursively renewing', async () => {
+        const failure = new Error('JWT exchange rejected');
+        failure.statusCode = 401;
+        jwtWebex.request.callsFake((options) => {
+          failure.options = options;
+
+          return interceptor.onResponseError(options, failure);
+        });
+        const rejected = sinon.spy();
+
+        const renewing = jwtWebex.credentials.refresh().catch(rejected);
+        await clock.tickAsync(0);
+
+        assert.calledOnceWithExactly(rejected, failure);
+        await renewing;
+        assert.isFalse(jwtWebex.credentials.isRefreshing);
+        assert.calledOnce(jwtWebex.request);
+        assert.notCalled(services.initServiceCatalogs);
+      });
+    });
+
     describe('#requestAccessTokenFromJwt bootstrap fallback', () => {
       let originalHydraUrl;
 
@@ -99,7 +173,10 @@ nodeOnly(describe)('plugin-authorization-node', () => {
         const credentials = {set: sinon.spy()};
 
         await Authorization.prototype.requestAccessTokenFromJwt.call(
-          {webex: {request, internal: {services}, credentials}},
+          {
+            webex: {request, internal: {services}, credentials},
+            _exchangeJwtForAccessToken: Authorization.prototype._exchangeJwtForAccessToken,
+          },
           {jwt: 'synthetic-jwt'}
         );
 
@@ -107,6 +184,7 @@ nodeOnly(describe)('plugin-authorization-node', () => {
           method: 'POST',
           uri: 'https://int-first-general.svc.webex.com/hydra/api/v1/jwt/login',
           headers: {authorization: 'synthetic-jwt'},
+          shouldRefreshAccessToken: false,
         });
         assert.calledOnceWithExactly(services.get, 'hydra', true);
         assert.calledOnce(services.initServiceCatalogs);

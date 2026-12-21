@@ -2,7 +2,7 @@ import AmpState from 'ampersand-state';
 
 import {union} from 'lodash';
 import ServiceDetail from './service-detail';
-import {IServiceDetail, ServiceGroup} from './types';
+import {IServiceCatalog, IServiceDetail, ServiceGroup} from './types';
 import {matchAllowedDomain, normalizeAllowedDomains} from '../domains';
 import {matchesParsedCatalogUrl, parseCatalogUrl} from '../services/service-catalog';
 
@@ -361,6 +361,25 @@ const ServiceCatalog = AmpState.extend({
     this.timestamp = timestamp;
     this.status[serviceGroup].ready = true;
     this.trigger(serviceGroup);
+  },
+
+  /**
+   * Install an already validated snapshot without publishing intermediate groups.
+   * The refresh owner emits readiness events after its derived maps are committed.
+   * @param {IServiceCatalog} snapshot Validated replacement catalog.
+   * @returns {void}
+   */
+  replaceSnapshot(snapshot: IServiceCatalog): void {
+    this.set(
+      {
+        serviceGroups: snapshot.serviceGroups,
+        status: snapshot.status,
+        timestamp: snapshot.timestamp,
+        allowedDomains: snapshot.allowedDomains,
+        isReady: snapshot.isReady,
+      },
+      {silent: true}
+    );
   },
 
   /**
