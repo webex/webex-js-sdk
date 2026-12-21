@@ -63,14 +63,14 @@ function hasCatalogSnapshot(response: {statusCode?: number; body?: ServiceHostma
  * Check a token replacement without falling back to potentially stale scoped tokens.
  * @param {object} credentials Current credentials plugin.
  * @param {object} previous Supertoken used before the last catalog request.
- * @param {string} orgId Organization used for catalog selection.
+ * @param {string} [orgId] Original organization, if available.
  * @returns {boolean} Whether both tokens belong to the same catalog session.
  */
-function hasSameCatalogAuthorization(credentials, previous, orgId: string): boolean {
+function hasSameCatalogAuthorization(credentials, previous, orgId?: string): boolean {
   const current = credentials.supertoken;
 
   if (current === previous) return true;
-  if (!current?.access_token || !previous?.access_token) return false;
+  if (!orgId || !current?.access_token || !previous?.access_token) return false;
 
   try {
     if (credentials.getOrgId() !== orgId) return false;
@@ -350,11 +350,24 @@ const Services = WebexPlugin.extend({
   updateServices(options = {}): Promise<object> {
     if (this._catalogRefreshPromise) {
       const generation = this._catalogRefreshGeneration;
+      const {credentials} = this.webex;
+      const authorization = credentials.supertoken;
+      let orgId: string | undefined;
+
+      try {
+        if (authorization?.access_token) orgId = credentials.getOrgId();
+      } catch {
+        // Calls with unreadable credentials can continue with the same token.
+      }
 
       return this._catalogRefreshPromise
         .catch(() => undefined)
         .then(() => {
-          if (generation !== this._catalogRefreshGeneration) {
+          if (
+            generation !== this._catalogRefreshGeneration ||
+            this.webex.credentials !== credentials ||
+            !hasSameCatalogAuthorization(credentials, authorization, orgId)
+          ) {
             throw new Error('Catalog update superseded by a credential or cache change');
           }
 

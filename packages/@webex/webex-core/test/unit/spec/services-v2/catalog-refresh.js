@@ -335,24 +335,50 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     {name: 'another JWT user in the same organization', user: 'user-two', org: 'org-one'},
     {name: 'the same JWT user in another organization', user: 'user-one', org: 'org-two'},
   ].forEach(({name, user, org, same}) => {
-    it(`validates a replacement token for ${name}`, async () => {
+    it(`validates refresh and queued catalog work after token replacement for ${name}`, async () => {
       webex.credentials.extractUserIdFromToken = sinon.stub();
       webex.credentials.extractUserIdFromToken.withArgs('synthetic-user-token').returns('user-one');
       webex.credentials.extractUserIdFromToken.withArgs('rotated-jwt-token').returns(user);
-      request.onSecondCall().callsFake(async () => {
-        webex.credentials.supertoken = {access_token: 'rotated-jwt-token'};
-        webex.credentials.getOrgId.returns(org);
-
-        return {statusCode: 200, body: postauth()};
+      let finishPostauth;
+      request.onSecondCall().returns(
+        new Promise((resolve) => {
+          finishPostauth = resolve;
+        })
+      );
+      request.onThirdCall().resolves({
+        statusCode: 200,
+        body: {...preauth('identity-queued.example.com'), timestamp: '202'},
       });
 
       const refresh = services.refreshCatalog();
+      await new Promise((resolve) => setImmediate(resolve));
+      const queued = services.collectPreauthCatalog({orgId: 'org-one'});
+      const pending = Promise.all(
+        [refresh, queued].map((operation) =>
+          operation.then(
+            () => 'completed',
+            (error) => error.message
+          )
+        )
+      );
 
+      assert.calledTwice(request);
+      webex.credentials.supertoken = {access_token: 'rotated-jwt-token'};
+      webex.credentials.getOrgId.returns(org);
+      finishPostauth({statusCode: 200, body: postauth()});
+
+      const [refreshResult, queuedResult] = await pending;
       if (same) {
-        await refresh;
+        assert.equal(refreshResult, 'completed');
+        assert.equal(queuedResult, 'completed');
+        assert.calledThrice(request);
+        assert.equal(services.get('identity'), 'https://identity-queued.example.com/api/v1');
         assert.equal(services.get('wdm'), 'https://wdm-new.example.com/api/v1');
       } else {
-        await assert.isRejected(refresh, 'superseded');
+        assert.calledTwice(request);
+        assert.include(refreshResult, 'superseded');
+        assert.include(queuedResult, 'superseded');
+        assert.equal(services.get('identity'), 'https://identity-old.example.com/api/v1');
         assert.equal(services.get('wdm'), 'https://wdm-old.example.com/api/v1');
         assert.notCalled(storage.setItem);
       }
