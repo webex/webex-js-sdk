@@ -40,7 +40,8 @@ caller's reason identifies that cycle. This is the primitive for later S3 invali
 and S5 outage recovery. It does not itself install those triggers or retry failed cycles.
 
 - Existing single-group collections settle before a full refresh starts. A new
-  `updateServices()` call waits behind a pending full refresh. Initialization and
+  `updateServices()` call waits behind a pending full refresh. Logout or cache clearing
+  rejects a queued update before it can send a request. Initialization and
   postauth readiness callers can use a successful in-flight full refresh, including one
   that starts between the two initialization requests. If it fails in the same cache
   lifecycle, normal collection can continue.

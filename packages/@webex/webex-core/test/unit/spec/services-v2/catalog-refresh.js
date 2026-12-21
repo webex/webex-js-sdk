@@ -359,7 +359,7 @@ describe('ServicesV2 coordinated catalog refresh', () => {
     });
   });
 
-  it('cancels the services scheduler and invalidates the refresh on Webex logout', async () => {
+  it('cancels scheduled refreshes and rejects queued catalog updates on Webex logout', async () => {
     const clock = sinon.useFakeTimers();
     const scheduled = sinon.spy();
     let finishPostauth;
@@ -369,6 +369,7 @@ describe('ServicesV2 coordinated catalog refresh', () => {
         finishPostauth = resolve;
       })
     );
+    request.onThirdCall().resolves({statusCode: 200, body: preauth('identity-stale.example.com')});
     // Exercise the hook registered by Services v2 through the real logout implementation.
     webex.config.onBeforeLogout = coreConfig.onBeforeLogout.filter(({plugin}) => plugin === 'services');
     webex.credentials.invalidate = sinon.stub().resolves();
@@ -380,13 +381,22 @@ describe('ServicesV2 coordinated catalog refresh', () => {
 
     try {
       await clock.tickAsync(0);
+      const queuedUpdate = services.collectPreauthCatalog({orgId: 'org-one'}).then(
+        () => 'collected',
+        (error) => error.message
+      );
+      assert.calledTwice(request);
       await Reflect.apply(WebexCore.prototype.logout, webex, []);
       finishPostauth({statusCode: 200, body: postauth()});
       const result = await pending;
+      const queuedResult = await queuedUpdate;
 
       await clock.tickAsync(61000);
       assert.notCalled(scheduled);
       assert.include(result, 'superseded');
+      assert.calledTwice(request);
+      assert.include(queuedResult, 'superseded');
+      assert.equal(services.get('identity'), 'https://identity-old.example.com/api/v1');
       assert.isFalse(cache.has(CACHE_KEY));
     } finally {
       services._catalogRefreshScheduler.cancel();

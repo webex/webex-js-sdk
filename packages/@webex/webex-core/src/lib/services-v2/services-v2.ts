@@ -349,9 +349,17 @@ const Services = WebexPlugin.extend({
    */
   updateServices(options = {}): Promise<object> {
     if (this._catalogRefreshPromise) {
+      const generation = this._catalogRefreshGeneration;
+
       return this._catalogRefreshPromise
         .catch(() => undefined)
-        .then(() => this.updateServices(options));
+        .then(() => {
+          if (generation !== this._catalogRefreshGeneration) {
+            throw new Error('Catalog update superseded by a credential or cache change');
+          }
+
+          return this.updateServices(options);
+        });
     }
     const operation = this._updateServicesForGroup(options);
 
