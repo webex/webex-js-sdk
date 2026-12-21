@@ -222,7 +222,7 @@ and request definitions stay in their native source and owning module specificat
 
 ### Package exports
 
-`src/index.ts` is the package export authority. It registers the default `Meetings` plugin and exports `Meeting`, selected meeting-info/error helpers, constants, reactions, annotation/interpretation types, `RemoteMedia`, `TriggerProxy`, AI approver selection, and media-helper stream factories/types. A symbol existing below `src/` is not public unless it is reachable through this entry point or a documented public object such as `webex.meetings`/`Meeting`.
+`src/index.ts` is the package export authority. It registers the default `Meetings` plugin and exports `Meeting`, selected meeting-info/error helpers, constants, reactions, annotation/interpretation types, E2EE identity enums and types, the `Member` type, `RemoteMedia`, `TriggerProxy`, AI approver selection, and media-helper stream factories/types. A symbol existing below `src/` is not public unless it is reachable through this entry point or a documented public object such as `webex.meetings`/`Meeting`.
 
 | Contract ID | Surface | Purpose | Compatibility |
 | --- | --- | --- | --- |
@@ -230,6 +230,8 @@ and request definitions stay in their native source and owning module specificat
 | `meeting-api` | `Meeting` | per-meeting lifecycle/control object | semver-sensitive methods/events |
 | `media-helpers-streams` | media-helper stream classes/factories/types re-exported from `@webex/media-helpers` | acquire and represent local/remote media | follows package re-export contract |
 | `plugin-meetings-sdk`, `reactions-catalog` | `CONSTANTS`, `REACTIONS`, `sdkAnnotationTypes`, selected enums/types | stable consumer values and payload typing | never silently change wire values |
+| `plugin-meetings-sdk` | `E2eeValidationResult`, `E2eeIdentityType`, and the `E2eeDeviceVerification`, `E2eeIdentityResult`, `E2eeCertificateInfo` types | read the per-device E2EE verification results on a `Member` | values mirror libe2ee ordinals; never silently change them |
+| `member-model` | `Member` type (type only, no constructor) | type the participants read from `meeting.members` | semver-sensitive fields |
 | `plugin-meetings-sdk`, `meeting-info-api` | join, intent-to-join, join-webinar, captcha, password, permission, reclaim-host, SDP timeout errors | actionable consumer failure branches | preserve class identity and relevant fields |
 | `plugin-meetings-sdk`, `meeting-info-api`, `remote-media-api`, `ai-enable-request-api` | `MeetingInfoUtil`, `MeetingInfoV2`, `RemoteMedia`, `TriggerProxy`, `getAIEnablementApprover` | selected advanced integration helpers | semver-sensitive |
 | `meetings-collection-api` | `Meetings.fetchSitePreferencesMeViaSite(options?)` | fetch the selected preference sections from a site's `/wbxappapi/v1/users/me/preference` resource, using an explicit site or the preferred site established during registration | semver-sensitive method, option, and response shape |

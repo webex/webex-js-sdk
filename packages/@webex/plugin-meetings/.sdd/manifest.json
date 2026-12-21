@@ -1761,7 +1761,7 @@
         "publication": "published",
         "source_kind": "repository-path",
         "source": "package.json",
-        "summary": "Published npm package @webex/plugin-meetings. main is dist/index.js and types dist/types/index.d.ts, both built from src/index.ts, whose named exports (Meeting, CONSTANTS, REACTIONS, MeetingInfoV2, error classes, RemoteMedia, TriggerProxy, getAIEnablementApprover, media-helper stream factories and types) are the package API."
+        "summary": "Published npm package @webex/plugin-meetings. main is dist/index.js and types dist/types/index.d.ts, both built from src/index.ts, whose named exports (Meeting, CONSTANTS, REACTIONS, MeetingInfoV2, error classes, E2EE identity enums and types, the Member type, RemoteMedia, TriggerProxy, getAIEnablementApprover, media-helper stream factories and types) are the package API."
       },
       "meetings-plugin": {
         "kind": "sdk",
@@ -1810,7 +1810,7 @@
         "publication": "published",
         "source_kind": "repository-path",
         "source": "package.json",
-        "summary": "Not a named export of src/index.ts; consumers reach it through Meeting (meeting.members) in the published package (package.json); owned by src/member/index.ts. Member model for one participant: identity, status, media, role and device properties derived from a Locus participant."
+        "summary": "Exported from src/index.ts as the Member type only, not its constructor; consumers reach instances through Meeting (meeting.members) in the published package (package.json); owned by src/member/index.ts. Member model for one participant: identity, status, media, role and device properties derived from a Locus participant."
       },
       "remote-media-api": {
         "kind": "sdk",
