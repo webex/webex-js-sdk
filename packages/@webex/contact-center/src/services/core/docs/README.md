@@ -67,7 +67,7 @@ Related context: [documentation index](../../../../docs/index.md) ·
 
 | Evidence | What it establishes |
 | -------- | ------------------- |
-| `src/services/core/WebexRequest.ts` | Singleton `WebexRequest`: `getInstance`, `request` (service, resource, method, body, optional headers), and `uploadLogs` with metrics |
+| `src/services/core/WebexRequest.ts` | Singleton `WebexRequest`: `getInstance`, `getOrgId`, `request` (service, resource, method, body, optional headers), and `uploadLogs` with metrics |
 | `src/services/core/aqm-reqs.ts` | `AqmReqs`: `req`, `reqEmpty`, bind keys, pending maps, duplicate rejection, HTTP failure masking, timeout, and redaction |
 | `src/services/core/types.ts` | `Req`, `Conf`, `ConfEmpty`, `Res`, `ResEmpty`, `CbRes`, `Pending`, `Timeout`, and the RTD request types |
 | `src/services/core/websocket/WebSocketManager.ts` | Subscribe registration, the `wss` allow-list check, socket handlers, keepalive worker wiring, welcome resolution, multi-login close, and `message`/`socketClose` events |
@@ -123,9 +123,9 @@ services/core/
 
 | Component | File | Description |
 |---|---|---|
-| `WebSocketManager` | [`WebSocketManager.ts`](../websocket/WebSocketManager.ts) | Subscribes, validates and connects the returned URL, waits for Welcome, dispatches messages, and manages the socket's keepalive worker. Reports explicit or admitted socket closure through `socketClose({shouldReconnect})`. |
-| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Owns subscribe/connect, recognized 409 effective-region routing, ordinary reconnect, and regional recovery coordination on top of WebSocketManager. It requests station restoration from ContactCenter and waits for acknowledgement before publishing the outcome. |
-| `WebexRequest` | [`WebexRequest.ts`](../WebexRequest.ts) | Singleton HTTP client that forwards service/resource/method/body options to the authenticated host request API and provides `uploadLogs` diagnostics. |
+| `WebSocketManager` | [`WebSocketManager.ts`](../websocket/WebSocketManager.ts) | Manages the WebSocket connection lifecycle including initialization, message dispatch, keepalive worker integration, and graceful shutdown. Validates the subscribe/register `webSocketUrl` against the RoutingNotifs allow-list before opening a socket. Emits `message` events for incoming data and `socketClose` when the connection drops while reconnect is allowed. |
+| `ConnectionService` | [`connection-service.ts`](../websocket/connection-service.ts) | Orchestrates reconnection logic and keepalive heartbeats on top of `WebSocketManager`. Detects connection loss/recovery and emits `connectionLost` details; ContactCenter owns any `silentRelogin()` policy. |
+| `WebexRequest` | [`WebexRequest.ts`](../WebexRequest.ts) | Singleton HTTP client that forwards service/resource/method/body options to the authenticated host request API, exposes the authenticated organization id via `getOrgId`, and provides `uploadLogs` diagnostics. |
 | `AqmReqs` | [`aqm-reqs.ts`](../aqm-reqs.ts) | Factory for creating request methods that send HTTP requests and wait for correlated WebSocket notifications (success or failure): the AQM request/response pattern and WebSocket notification binding, with the pending maps and timeout. Used by routing and task services to implement their API methods. |
 | `Utils` | [`Utils.ts`](../Utils.ts) | Shared utility functions including `getErrorDetails()` for standardized error handling, `generateTaskErrorObject()` for task-specific errors, and `createErrDetailsObject()` for constructing error detail objects; also `getStationLoginErrorData`, `getStationRecoveryFailureCategory`, `isAllowedUrlHost`, `isValidDialNumber`, `stripDialPlanChars`, and the consult utilities (`getConsultedAgentId`, `getDestAgentIdForCBT`, `calculateDestAgentId`, `calculateDestType`, `buildConsultConferenceParamData`, `deriveConsultTransferDestinationType`). |
 | `Err` | [`Err.ts`](../Err.ts) | Error class definitions: `Err.Message` and `Err.Details` error classes and the typed error-id unions. `Err.Details` carries structured error metadata (status, type, trackingId) for consistent error propagation. |
@@ -153,9 +153,9 @@ contract `contact-center-core-transport` (internal SDK contract, canonical sourc
 | Surface | Consumer | Compatibility commitment | Source |
 | ------- | -------- | ------------------------ | ------ |
 | `contact-center-core-transport`: `AqmReqs` (`req`, `reqEmpty`) and the `Req` configuration | Agent, contact, and dialer factories | Internal; additive config fields only, every in-package caller updated in the same change | `src/services/core/aqm-reqs.ts`, `src/services/core/types.ts` |
-| `contact-center-core-transport`: `WebexRequest.getInstance`, `request`, `uploadLogs` | `src/cc.ts`, config and other services, the error helpers | Internal; `request` returns or rejects with the host result unchanged | `src/services/core/WebexRequest.ts` |
-| `contact-center-core-transport`: `WebSocketManager` (`initWebSocket`, `close`, `handleConnectionLost`, `shouldReconnect`, `isSocketClosed`, `hasUsableSocket`, events `message` and `socketClose`) | `Services`, `src/cc.ts`, `TaskManager`, `AqmReqs`, `ConnectionService` | Internal; event names are string literals that listeners depend on | `src/services/core/websocket/WebSocketManager.ts` |
-| `contact-center-core-transport`: `ConnectionService` (`connect`, `reset`, `stop`, `setConnectionProp`, `handleRegionSwitch`, `sessionRestored`, `sessionRestoreFailed`; events `connectionLost`, `recoveryStarted`, `sessionRestoreRequired`, `recoveryStateChanged`) | `src/cc.ts` | Internal; ContactCenter awaits registration transport and acknowledges regional station requests | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts` |
+| `contact-center-core-transport`: `WebexRequest.getInstance`, `getOrgId`, `request`, `uploadLogs` | `src/cc.ts`, config and other services, the error helpers | Internal; `request` returns or rejects with the host result unchanged; `getOrgId` returns the authenticated org id as the trusted identity for request validation | `src/services/core/WebexRequest.ts` |
+| `contact-center-core-transport`: `WebSocketManager` (`initWebSocket`, `close`, `handleConnectionLost`, `shouldReconnect`, `isSocketClosed`, events `message` and `socketClose`) | `Services`, `src/cc.ts`, `TaskManager`, `AqmReqs`, `ConnectionService` | Internal; event names are string literals that listeners depend on | `src/services/core/websocket/WebSocketManager.ts` |
+| `contact-center-core-transport`: `ConnectionService` (`setConnectionProp`, event `connectionLost` with `ConnectionLostDetails`) | `src/cc.ts` | Internal; ContactCenter reads `isConnectionLost` and `isSocketReconnected` | `src/services/core/websocket/connection-service.ts`, `src/services/core/websocket/types.ts` |
 | `contact-center-core-transport`: error and utility helpers, `Err` classes, `Msg`, `Failure`, `AugmentedError` | Agent, config, task, and plugin code | Internal; error `message` and `data` shapes are observed by callers | `src/services/core/Utils.ts`, `src/services/core/Err.ts`, `src/services/core/GlobalTypes.ts` |
 
 | Event | Data | Description |
@@ -208,6 +208,7 @@ Do not remove or reinterpret exported symbols/events without a documented consum
 | CORE-R-016 | Socket initialization owns the subscription, socket, 30-second Welcome deadline after subscription, and keepalive resources. Supersession, timeout, or explicit close disposes that attempt; a late subscription response cannot open its socket. | An obsolete socket or unresolved Welcome cannot claim the current transport. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/constants.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | ConnectionService owns recovery policy. | PRESENT |
 | CORE-R-017 | Ordinary reconnect uses five-second slots under a 50-second watchdog and one pending attempt. Each retry uses the existing subscribe-and-connect method. Recognized primary subscribe mismatches leave the ordinary watchdog. Org-related mismatches refresh U2C; REGION_MISMATCH_REGION_FAILOVER follows the effective-region header directly without a discovery request. A valid `x-wxcc-effective-region` is a fallback when discovery still selects another region; the SDK prefers a matching advertised host before constructing one from the trusted regional base URL. Initial registration has four retries at 1/2/4/8-second bases plus up to 50 percent jitter. Established sessions use the current five-second ordinary slots or regional schedule. Cleanup follows an actual gateway change from either discovery or the fallback; an unchanged or explicitly overridden gateway retries without cleanup. ConnectionService owns terminal handling. An admitted quiet socket can still receive a late keepalive. | Socket reconnection needs bounded, serialized transport work and one owner for mismatch recovery. | `src/services/core/websocket/connection-service.ts` | `test/unit/spec/services/core/websocket/connection-service.ts`, `test/unit/spec/cc.ts` | ConnectionService owns regional delays; ContactCenter owns station retry budgets. | PRESENT |
 | CORE-R-018 | ContactCenter's regional station retries use the same AQM notification bindings, duplicate-request handling, and timeout as ordinary station requests, after ConnectionService requests station restoration on an admitted socket. | The region switch changes the notification connection. | `src/services/core/aqm-reqs.ts`, `src/services/core/websocket/connection-service.ts`, `src/cc.ts` | `test/unit/spec/services/core/aqm-reqs.ts`, `test/unit/spec/cc.ts` | Live station recovery remains release verification. | PRESENT |
+| CORE-R-019 | `WebSocketManager.onmessage` parses each frame inside a guard: a frame that is not valid JSON is logged as a `malformedFrame` error and dropped, and only a frame that is an object with a string `type` drives the `Welcome` and `AGENT_MULTI_LOGIN` handling. Untyped frames such as keepalives still reach listeners through the `message` event, and well-formed `Welcome` and `AGENT_MULTI_LOGIN` frames are handled exactly as before. | A server- or network-corrupted frame must not throw an uncaught exception in the socket callback or let unvalidated fields drive control flow. | `src/services/core/websocket/WebSocketManager.ts`, `src/services/core/Utils.ts` | `test/unit/spec/services/core/websocket/WebSocketManager.ts` | None. | PRESENT |
 
 ## Design overview
 
@@ -275,6 +276,9 @@ key used by `webex.request` to resolve the target host, the API path within the 
 `v1/notification/subscribe`), the `HTTP_METHODS` value, the optional `RequestBody`, and `headers`
 (only when given), and returns the host's `Promise<IHttpResponse>`.
 `uploadLogs(metaData: LogsMetaData = {})` resolves an `UploadLogsResponse` (CORE-R-014).
+`getOrgId(): string` returns the authenticated organization id from `webex.credentials.getOrgId()`,
+giving callers a trusted identity to validate request parameters against rather than trusting a
+caller-supplied org id.
 
 ```typescript
 // Get singleton
@@ -308,9 +312,15 @@ const welcomeEvent = await webSocketManager.initWebSocket({
   resource: SUBSCRIBE_API,
 });
 
-// Listen for messages
+// Listen for messages. Listeners own their own parse guard: WebSocketManager drops frames that are
+// not valid JSON, but an EventEmitter listener that throws propagates out of the socket callback.
 webSocketManager.on('message', (event) => {
-  const data = JSON.parse(event);
+  let data;
+  try {
+    data = JSON.parse(event);
+  } catch {
+    return;
+  }
   // Handle event
 });
 
@@ -384,6 +394,7 @@ sequenceDiagram
   WSM-->>CC: WelcomeResponse
   loop Current socket messages
     WS-->>WSM: Message
+    WSM->>WSM: Parse frame (drop if malformed; typed frames only drive Welcome / AGENT_MULTI_LOGIN)
     WSM-->>CC: message event
   end
 ```
@@ -521,6 +532,11 @@ classDiagram
 
 `hasUsableSocket()` requires an open socket with an accepted Welcome. Explicit close rejects a pending subscription or
 Welcome wait; a late subscription reply cannot open that closed attempt. See CORE-R-002 and CORE-R-016.
+
+`websocket.onmessage` parses the frame before acting on it: a frame that is not valid JSON is logged as a
+`malformedFrame` error and dropped, and only a frame that is an object with a string `type` resolves the pending
+Welcome or closes the socket on `AGENT_MULTI_LOGIN`. Every other parsed frame, including an untyped keepalive, reaches
+listeners through the `message` event once Welcome has been accepted. See CORE-R-019.
 
 ### AqmReqs members
 
@@ -702,6 +718,9 @@ Source: [`keepalive.worker.js`](../websocket/keepalive.worker.js) — a Web Work
 | Subscribe response URL missing, malformed, non-`wss`, or not allow-listed | `Error('Rejected webSocketUrl from RoutingNotifs registration: scheme or host not allow-listed')` | Socket admission fails | Caller handles the error | `src/services/core/websocket/WebSocketManager.ts` |
 | Socket `onerror` before welcome | `initWebSocket` rejects with `Error('WebSocket connection failed')` | Registration fails | Caller retries | `src/services/core/websocket/WebSocketManager.ts` |
 | Socket closes before accepted Welcome | `Error('WebSocket closed')` | Registration fails; unadmitted native close does not emit admitted `socketClose` | Current caller/driver handles the rejection | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |
+| Malformed WebSocket frame (invalid JSON) | Logged as a `malformedFrame` error and dropped; no exception, no `message` event, and the Welcome wait stays pending until its deadline | No caller action | None | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |
+| WebSocket frame that is not an object with a string `type` | Skips the `Welcome` and `AGENT_MULTI_LOGIN` handling and is emitted as a `message` only after Welcome has been accepted | Listeners that parse the frame themselves still observe it | None | `src/services/core/websocket/WebSocketManager.ts`, `test/unit/spec/services/core/websocket/WebSocketManager.ts` |
+| Malformed frame delivered to `AqmReqs.onMessage` | The frame is dropped before any bind is matched; no exception propagates back through the `message` emit | Pending AQM requests stay pending | They settle on a later matching frame or on their own timeout | `src/services/core/aqm-reqs.ts`, `test/unit/spec/services/core/aqm-reqs.ts` |
 | Duplicate pending AQM bind | `Err.Details('Service.aqm.reqs.Pending', {key, msg})` | Wait for the first request | Retry after it settles | `src/services/core/aqm-reqs.ts` |
 | AQM HTTP rejection | `c.err(error)`, `Err.Message(c.err)`, or `Err.Message('Service.aqm.reqs.GenericRequestError')`. | Inspect structured details, preserve tracking id, and retry only when the operation is safe. | Caller decides | `src/services/core/aqm-reqs.ts` |
 | AQM failure bind matched | `Err.Details(errId, msg)` or `notifFail.err(msg)` | Read `details.data.reason` | Caller decides | `src/services/core/aqm-reqs.ts` |
@@ -890,7 +909,7 @@ Unit tests mirror module paths under `test/unit/spec/services/core`. Preserve po
 | Requirement or invariant | Test level | Positive evidence | Negative or boundary evidence | Gap |
 | ------------------------ | ---------- | ----------------- | ----------------------------- | --- |
 | `CORE-R-001`, `CORE-R-014` | Unit | `test/unit/spec/services/core/WebexRequest.ts` request and upload cases | `test/unit/spec/services/core/WebexRequest.ts` failure cases | None |
-| `CORE-R-002`, `CORE-R-008`, `CORE-R-012`, `CORE-R-013`, `INV-002` | Unit | `test/unit/spec/services/core/websocket/WebSocketManager.ts` covers subscription HTTP, URL validation, Welcome, worker startup, and multi-login. CC integration covers regional policy. | Socket tests cover invalid URLs, pre-Welcome closure, deadlines, explicit close, and replacement. `test/unit/spec/services/core/Utils.ts` covers allowed-host matching. | Live backend routing remains release verification. |
+| `CORE-R-002`, `CORE-R-008`, `CORE-R-012`, `CORE-R-013`, `CORE-R-019`, `INV-002` | Unit | `test/unit/spec/services/core/websocket/WebSocketManager.ts` covers subscription HTTP, URL validation, Welcome, worker startup, and multi-login. CC integration covers regional policy. | Socket tests cover invalid URLs, pre-Welcome closure, deadlines, explicit close, replacement, and malformed or untyped frames. `test/unit/spec/services/core/Utils.ts` covers allowed-host matching. | Live backend routing remains release verification. |
 | `CORE-R-003`, `CORE-R-010`, `CORE-R-011`, `INV-001` | Unit | `test/unit/spec/services/core/aqm-reqs.ts` notif success, notifCancel, participant-left cases | `test/unit/spec/services/core/aqm-reqs.ts` notif fail, err-function, HTTP failure masking, default timeout cases | None |
 | `CORE-R-004` | Unit | `test/unit/spec/services/core/websocket/connection-service.ts` reconnect and ping cases | `test/unit/spec/services/core/websocket/connection-service.ts` connection lost and restore failed cases | Policy-specific authentication and mismatch cases are covered by CC integration. |
 | `CORE-R-005` | Unit | `test/unit/spec/services/core/aqm-reqs.ts` default-timeout case; WebSocketManager worker-start case | Socket deadline and reconnect timer cases | Keep timer-value assertions synchronized with constants. |

@@ -60,7 +60,7 @@ describe('plugin-dss (browser)', function () {
 
     await webex.internal.dss.unregister();
 
-    sinon.assert.calledOnce(mercury.disconnect);
+    sinon.assert.notCalled(mercury.disconnect);
     sinon.assert.calledWith(mercury.off.firstCall, 'event:directory.lookup');
     sinon.assert.calledWith(mercury.off.secondCall, 'event:directory.search');
     assert.isFalse(webex.internal.dss.registered);

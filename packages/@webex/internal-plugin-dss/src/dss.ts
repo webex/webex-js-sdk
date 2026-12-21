@@ -166,6 +166,7 @@ const DSS = WebexPlugin.extend({
    * @returns {Array} result.resultArray an array of entities found
    * @returns {Array} result.foundArray an array of the lookups of the found entities (if foundPath provided)
    * @returns {Array} result.notFoundArray an array of the lookups of the not found entities (if notFoundPath provided)
+   * @throws {Error} when the HTTP request fails
    * @throws {DssTimeoutError} when server does not respond in the specified timeframe
    */
   _request(options: RequestOptions): Promise<RequestResult> {
@@ -179,10 +180,19 @@ const DSS = WebexPlugin.extend({
     let notFoundArray: unknown[];
 
     return new Promise((resolve, reject) => {
+      let settled = false;
       const timer = new Timer(() => {
+        settled = true;
         this.stopListening(this, eventName);
         reject(new DssTimeoutError({requestId, timeout, resource, params}));
       }, timeout);
+      const failRequest = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        timer.cancel();
+        this.stopListening(this, eventName);
+        reject(error);
+      };
 
       this.listenTo(this, eventName, (data) => {
         timer.reset();
@@ -204,6 +214,7 @@ const DSS = WebexPlugin.extend({
         const done = isEqual(expectedSeqNums, Object.keys(result));
 
         if (done) {
+          settled = true;
           timer.cancel();
 
           const resultArray: any[] = [];
@@ -233,14 +244,20 @@ const DSS = WebexPlugin.extend({
           this.stopListening(this, eventName);
         }
       });
-      this.webex.request({
-        service: DSS_SERVICE_NAME,
-        resource,
-        method: 'POST',
-        contentType: 'application/json',
-        body: {requestId, ...params},
-      });
       timer.start();
+      try {
+        Promise.resolve(
+          this.webex.request({
+            service: DSS_SERVICE_NAME,
+            resource,
+            method: 'POST',
+            contentType: 'application/json',
+            body: {requestId, ...params},
+          })
+        ).catch(failRequest);
+      } catch (error: unknown) {
+        failRequest(error);
+      }
     });
   },
 

@@ -130,7 +130,9 @@ export default class AuthInterceptor extends Interceptor {
         }
 
         if (this.webex.credentials.canRefresh) {
-          return this.webex.credentials.refresh().then(() => this.replay(options));
+          return this.webex.credentials
+            .refresh()
+            .then(() => this.replay(options, reason.statusCode));
         }
       }
 
@@ -141,9 +143,10 @@ export default class AuthInterceptor extends Interceptor {
   /**
    * Replays the request
    * @param {Object} options
+   * @param {number} [statusCode] Status that triggered reauthentication
    * @returns {Object}
    */
-  replay(options) {
+  replay(options, statusCode) {
     if (options.replayCount) {
       options.replayCount += 1;
     } else {
@@ -155,9 +158,13 @@ export default class AuthInterceptor extends Interceptor {
         `auth: failed after ${this.webex.config.maxAuthenticationReplays} replay attempts`
       );
 
-      return Promise.reject(
-        new Error(`Failed after ${this.webex.config.maxAuthenticationReplays} replay attempts`)
+      const error = new Error(
+        `Failed after ${this.webex.config.maxAuthenticationReplays} replay attempts`
       );
+
+      if (statusCode !== undefined) error.statusCode = statusCode;
+
+      return Promise.reject(error);
     }
 
     this.webex.logger.info(`auth: replaying request ${options.replayCount} time`);
@@ -177,7 +184,8 @@ export default class AuthInterceptor extends Interceptor {
       return Promise.resolve(false);
     }
 
-    if (reason.statusCode === 401) {
+    // Terminal replay errors have no response options and must pass through unchanged.
+    if (reason.statusCode === 401 && reason.options) {
       return Promise.resolve(true);
     }
 

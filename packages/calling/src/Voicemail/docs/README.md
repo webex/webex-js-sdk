@@ -612,6 +612,11 @@ is delivered through Mercury. Remote mailbox state remains backend-owned.
 
 ## Protocol and wire format
 
+For BroadWorks, `getVoicemailContent`, `voicemailMarkAsRead`, `voicemailMarkAsUnread`, and
+`deleteVoicemail` validate the relative XSI message path before calling `fetch`. They accept the
+fixed path shape returned by `getVoicemailList` and reject invalid segments, query or fragment
+suffixes, and absolute URLs. Validation failures return the existing normalized 422 error response.
+
 | Message or frame | Version | Producer or serializer | Consumer or parser | Compatibility and ordering rule |
 | ---------------- | ------- | ---------------------- | ------------------ | ------------------------------- |
 | XSI voicemail list, JSON | XSI `v2.0`, `?format=json` | XSI Actions | `src/Voicemail/WxCallBackendConnector.ts`, `src/Voicemail/BroadworksBackendConnector.ts` | An empty `messageInfoList` object means no messages; a single `messageInfo` object is wrapped in an array |
