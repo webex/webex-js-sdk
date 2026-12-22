@@ -32,7 +32,7 @@ import {TaskState, TaskEvent, TaskActionArgs, type TaskContext} from '../state-m
 import {shouldWrapUpForThisAgent} from '../state-machine/guards';
 import type {WrapupData} from '../../config/types';
 import type ApiAIAssistant from '../../ApiAiAssistant';
-import {getConsultMediaResourceId, getIsConferenceInProgress} from '../TaskUtils';
+import {getConsultMediaResourceId, getIsConferenceInProgress, getDestinationMetricField} from '../TaskUtils';
 import AnswerCallOnWebexService from '../../AnswerCallOnWebexService';
 import {isWxAppCallNotFoundError} from '../../wxAppTelephonyUtils';
 import {
@@ -992,9 +992,7 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-            ? {hasDestination: Boolean(consultPayload.to)}
-            : {destination: consultPayload.to}),
+          ...getDestinationMetricField(consultPayload.destinationType, consultPayload.to),
           destinationType: consultPayload.destinationType,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
         },
@@ -1020,9 +1018,7 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-            ? {hasDestination: Boolean(consultPayload.to)}
-            : {destination: consultPayload.to}),
+          ...getDestinationMetricField(consultPayload.destinationType, consultPayload.to),
           destinationType: consultPayload.destinationType,
           error: error.toString(),
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(error.details || {}),
@@ -1155,9 +1151,7 @@ export default class Voice extends Task implements IVoice {
           METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
           {
             taskId: this.data.interactionId,
-            ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-              ? {hasDestination: Boolean(consultPayload.to)}
-              : {destination: consultPayload.to}),
+            ...getDestinationMetricField(consultPayload.destinationType, consultPayload.to),
             destinationType: consultPayload.destinationType,
             isConsultTransfer: true,
             ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
@@ -1185,9 +1179,7 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
         {
           taskId: this.data.interactionId,
-          ...(payload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-            ? {hasDestination: Boolean(payload.to)}
-            : {destination: payload.to}),
+          ...getDestinationMetricField(payload.destinationType, payload.to),
           destinationType: payload.destinationType,
           isConsultTransfer: this.data.interaction.state === 'consulting',
           error: err.toString(),
@@ -1269,10 +1261,10 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_SUCCESS,
         {
           taskId: this.data.interactionId,
-          ...(paramsDataForConferenceV2.data.destinationType ===
-          CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-            ? {hasDestination: Boolean(paramsDataForConferenceV2.data.to)}
-            : {destination: paramsDataForConferenceV2.data.to}),
+          ...getDestinationMetricField(
+            paramsDataForConferenceV2.data.destinationType,
+            paramsDataForConferenceV2.data.to
+          ),
           destinationType: paramsDataForConferenceV2.data.destinationType,
           agentId: paramsDataForConferenceV2.data.agentId,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(response),
@@ -1307,9 +1299,10 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_FAILED,
         {
           taskId: this.data.interactionId,
-          ...(failedParamsData.data.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
-            ? {hasDestination: Boolean(failedParamsData.data.to)}
-            : {destination: failedParamsData.data.to}),
+          ...getDestinationMetricField(
+            failedParamsData.data.destinationType,
+            failedParamsData.data.to
+          ),
           destinationType: failedParamsData.data.destinationType,
           agentId: failedParamsData.data.agentId,
           error: error.toString(),

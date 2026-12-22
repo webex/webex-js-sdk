@@ -745,7 +745,7 @@ describe('AqmReqs', () => {
         (global.window as any).setTimeout = global.setTimeout;
       });
 
-      it('logs only redacted timeout metadata even when redactSensitiveLogs is not set', async () => {
+      it('logs only redacted timeout metadata', async () => {
         await triggerTimeout();
 
         expect(LoggerProxy.error).toHaveBeenCalledTimes(1);

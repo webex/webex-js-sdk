@@ -229,14 +229,19 @@ jest.mock('../../../../../src/services/task/AutoWrapup', () => ({
   })),
 }));
 
-jest.mock('../../../../../src/services/task/TaskUtils', () => ({
-  createSummaryError: jest.fn((errorCode) => {
-    const error = new Error(errorCode) as Error & {data?: Record<string, unknown>};
-    error.data = {errorCode};
+jest.mock('../../../../../src/services/task/TaskUtils', () => {
+  const actual = jest.requireActual('../../../../../src/services/task/TaskUtils');
 
-    return error;
-  }),
-}));
+  return {
+    ...actual,
+    createSummaryError: jest.fn((errorCode) => {
+      const error = new Error(errorCode) as Error & {data?: Record<string, unknown>};
+      error.data = {errorCode};
+
+      return error;
+    }),
+  };
+});
 
 jest.mock('../../../../../src/services/core/Utils', () => ({
   getErrorDetails: jest.fn((_error, method) => ({

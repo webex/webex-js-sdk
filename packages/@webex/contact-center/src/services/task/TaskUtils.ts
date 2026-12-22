@@ -1,5 +1,5 @@
 /* eslint-disable import/prefer-default-export */
-import {Interaction, ITask, TaskData, MEDIA_CHANNEL} from './types';
+import {Interaction, ITask, TaskData, MEDIA_CHANNEL, CONSULT_TRANSFER_DESTINATION_TYPE} from './types';
 import {LoginOption} from '../../types';
 import {
   PARTICIPANT_TYPE,
@@ -13,6 +13,28 @@ import {CC_EVENTS} from '../config/types';
 import {OUTBOUND_TYPE, OUTDIAL_DIRECTION, OUTDIAL_MEDIA_TYPE} from '../../constants';
 
 type AISummaryError = Error & {data?: Record<string, unknown>};
+
+const NON_PII_DESTINATION_TYPES: ReadonlySet<string> = new Set([
+  CONSULT_TRANSFER_DESTINATION_TYPE.AGENT,
+  CONSULT_TRANSFER_DESTINATION_TYPE.ENTRYPOINT,
+  CONSULT_TRANSFER_DESTINATION_TYPE.QUEUE,
+]);
+
+/**
+ * Returns metric field for a destination: `{destination}` for known non-PII types
+ * (agent, entryPoint, queue) and `{hasDestination}` for everything else (dial numbers,
+ * non-canonical spellings such as 'DN', 'DialNumber', or unknown values).
+ */
+export const getDestinationMetricField = (
+  destinationType: string,
+  to: string
+): {destination: string} | {hasDestination: boolean} => {
+  if (NON_PII_DESTINATION_TYPES.has(destinationType)) {
+    return {destination: to};
+  }
+
+  return {hasDestination: Boolean(to)};
+};
 
 export const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
