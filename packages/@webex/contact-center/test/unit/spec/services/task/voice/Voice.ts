@@ -292,23 +292,41 @@ describe('Voice Task', () => {
     });
   });
 
-  it('consult() TASK_CONSULT_START_SUCCESS metric omits raw destination and includes hasDestination', async () => {
-    const taskData = createBaseData();
-    const voice = new Voice(dummyContact, taskData, {});
-    primeConnectedState(voice, taskData);
-    const metricsManager = MetricsManager.getInstance();
-    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
+  it.each([
+    {
+      label: 'agent (non-PII) exposes destination ID',
+      to: 'agent-uuid-abc',
+      destinationType: DESTINATION_TYPE.AGENT,
+      expectedMetric: {destination: 'agent-uuid-abc'},
+      forbiddenProp: 'hasDestination',
+    },
+    {
+      label: 'dialNumber (PII) uses hasDestination boolean',
+      to: '+15551234567',
+      destinationType: DESTINATION_TYPE.DIALNUMBER,
+      expectedMetric: {hasDestination: true},
+      forbiddenProp: 'destination',
+    },
+  ])(
+    'consult() TASK_CONSULT_START_SUCCESS metric: $label',
+    async ({to, destinationType, expectedMetric, forbiddenProp}) => {
+      const taskData = createBaseData();
+      const voice = new Voice(dummyContact, taskData, {});
+      primeConnectedState(voice, taskData);
+      const metricsManager = MetricsManager.getInstance();
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
 
-    await voice.consult({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any);
+      await voice.consult({to, destinationType} as any);
 
-    const successCall = trackEventSpy.mock.calls.find(
-      ([name]) => name === METRIC_EVENT_NAMES.TASK_CONSULT_START_SUCCESS
-    );
-    expect(successCall).toBeDefined();
-    expect(successCall![1]).not.toHaveProperty('destination');
-    expect(successCall![1]).toMatchObject({hasDestination: true});
-    trackEventSpy.mockRestore();
-  });
+      const successCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_CONSULT_START_SUCCESS
+      );
+      expect(successCall).toBeDefined();
+      expect(successCall![1]).toMatchObject(expectedMetric);
+      expect(successCall![1]).not.toHaveProperty(forbiddenProp);
+      trackEventSpy.mockRestore();
+    }
+  );
 
   describe('transfer()', () => {
     it('calls contact.consultTransfer for consult transfer to agent', async () => {
@@ -412,7 +430,56 @@ describe('Voice Task', () => {
       });
     });
 
-    it('consult transfer TASK_TRANSFER_SUCCESS metric omits raw destination and includes hasDestination', async () => {
+    it.each([
+      {
+        label: 'agent (non-PII ID) exposes destination',
+        destinationType: DESTINATION_TYPE.AGENT,
+        to: 'agent-id-123',
+        expectedMetric: {destination: 'agent-id-123'},
+        forbiddenProp: 'hasDestination',
+      },
+      {
+        label: 'queue (non-PII ID) exposes resolved agent destination',
+        destinationType: CONSULT_TRANSFER_DESTINATION_TYPE.QUEUE,
+        to: 'queue-id-456',
+        expectedMetric: {destination: 'agent-2'},
+        forbiddenProp: 'hasDestination',
+      },
+      {
+        label: 'dialNumber (PII) uses hasDestination boolean',
+        destinationType: CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER,
+        to: '+15551234567',
+        expectedMetric: {hasDestination: true},
+        forbiddenProp: 'destination',
+      },
+    ])(
+      'consult transfer TASK_TRANSFER_SUCCESS metric: $label',
+      async ({destinationType, to, expectedMetric, forbiddenProp}) => {
+        const consultTransferMock = jest.fn().mockResolvedValue('consultedA');
+        const dataWithState = createBaseData({interaction: {state: 'consulting'} as any});
+        const voice = new Voice(
+          {...dummyContact, consultTransfer: consultTransferMock},
+          dataWithState as any,
+          {}
+        );
+        const metricsManager = MetricsManager.getInstance();
+        const trackEventSpy = jest
+          .spyOn(metricsManager, 'trackEvent')
+          .mockImplementation(jest.fn());
+
+        await voice.transfer({to, destinationType: destinationType as any});
+
+        const successCall = trackEventSpy.mock.calls.find(
+          ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS
+        );
+        expect(successCall).toBeDefined();
+        expect(successCall![1]).toMatchObject(expectedMetric);
+        expect(successCall![1]).not.toHaveProperty(forbiddenProp);
+        trackEventSpy.mockRestore();
+      }
+    );
+
+    it('transfer() does not log the dial number at the entry of the transfer flow', async () => {
       const consultTransferMock = jest.fn().mockResolvedValue('consultedA');
       const dataWithState = createBaseData({interaction: {state: 'consulting'} as any});
       const voice = new Voice(
@@ -420,18 +487,13 @@ describe('Voice Task', () => {
         dataWithState as any,
         {}
       );
-      const metricsManager = MetricsManager.getInstance();
-      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent').mockImplementation(jest.fn());
 
-      await voice.transfer({to: '+15551234567', destinationType: 'agent'});
+      const dialNumber = '+19995551234';
+      const infoSpy = jest.spyOn(LoggerProxy, 'info').mockImplementation(jest.fn());
+      await voice.transfer({to: dialNumber, destinationType: CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER});
 
-      const successCall = trackEventSpy.mock.calls.find(
-        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS
-      );
-      expect(successCall).toBeDefined();
-      expect(successCall![1]).not.toHaveProperty('destination');
-      expect(successCall![1]).toMatchObject({hasDestination: true});
-      trackEventSpy.mockRestore();
+      expect(JSON.stringify(infoSpy.mock.calls)).not.toContain(dialNumber);
+      infoSpy.mockRestore();
     });
   });
 
@@ -1217,7 +1279,7 @@ describe('Voice Task', () => {
       });
     });
 
-    it('consultConference() TASK_CONFERENCE_START_SUCCESS metric omits raw destination', async () => {
+    it('consultConference() TASK_CONFERENCE_START_SUCCESS metric exposes non-PII agent destination', async () => {
       jest.spyOn(Utils, 'calculateDestAgentId').mockReturnValueOnce('agent-dest');
       jest.spyOn(Utils, 'calculateDestType').mockReturnValueOnce('agent');
       const taskData = createBaseData({agentId: 'agent1'});
@@ -1233,7 +1295,7 @@ describe('Voice Task', () => {
         ([name]) => name === METRIC_EVENT_NAMES.TASK_CONFERENCE_START_SUCCESS
       );
       expect(successCall).toBeDefined();
-      expect(successCall![1]).not.toHaveProperty('destination');
+      expect(successCall![1]).not.toHaveProperty('hasDestination');
       trackEventSpy.mockRestore();
     });
   });

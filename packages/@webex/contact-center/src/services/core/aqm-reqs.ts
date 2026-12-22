@@ -120,7 +120,7 @@ export default class AqmReqs {
               const error = new Err.Details(notifFail.errId, msg as any);
 
               // The raw routing-failure payload/error is never logged verbatim; only a
-              // redacted, non-sensitive diagnostic is emitted regardless of redactSensitiveLogs.
+              // redacted, non-sensitive diagnostic is emitted unconditionally.
               LoggerProxy.log('Routing request failed (sensitive details redacted)', {
                 module: AQM_REQS_FILE,
                 method: METHODS.CREATE_PROMISE,

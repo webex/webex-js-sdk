@@ -339,7 +339,6 @@ describe('AqmReqs', () => {
       url: `/v1/tasks/interaction/conference/participants/${participantId}/drop`,
       data: {},
       timeout,
-      redactSensitiveLogs: true,
       err: (error: any) => error,
       notifSuccess: {
         bind: {
@@ -610,12 +609,11 @@ describe('AqmReqs', () => {
       expect(aqm['pendingRequests']).toEqual({});
     });
 
-    it('never logs the raw routing-failure payload even when redactSensitiveLogs is not set', async () => {
+    it('never logs the raw routing-failure payload', async () => {
       const participantId = '+1/plain-failure-secret';
       webexRequestInstance.request.mockResolvedValueOnce(mockWebexRequestResolvedValue);
       const conf = {
         ...participantDropConfig(participantId, 'disabled'),
-        redactSensitiveLogs: false,
       };
       const promise = aqm['createPromise'](conf);
 
@@ -721,7 +719,6 @@ describe('AqmReqs', () => {
         webexRequestInstance.request.mockResolvedValueOnce(timeoutResponse());
         const promise = aqm['createPromise']({
           ...participantDropConfig(participantId),
-          redactSensitiveLogs: false,
         });
         const rejection = promise.then(
           () => {

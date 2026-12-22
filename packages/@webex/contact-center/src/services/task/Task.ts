@@ -1062,7 +1062,9 @@ export default abstract class Task extends EventEmitter implements ITask {
         METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
         {
           taskId: this.data.interactionId,
-          hasDestination: Boolean(transferPayload.to),
+          ...(transferPayload.destinationType === DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(transferPayload.to)}
+            : {destination: transferPayload.to}),
           destinationType: transferPayload.destinationType,
           isConsultTransfer: false,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
@@ -1077,7 +1079,9 @@ export default abstract class Task extends EventEmitter implements ITask {
         METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
         {
           taskId: this.data.interactionId,
-          hasDestination: Boolean(transferPayload.to),
+          ...(transferPayload.destinationType === DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(transferPayload.to)}
+            : {destination: transferPayload.to}),
           destinationType: transferPayload.destinationType,
           isConsultTransfer: false,
           error: error.toString(),

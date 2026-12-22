@@ -992,7 +992,9 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          hasDestination: Boolean(consultPayload.to),
+          ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(consultPayload.to)}
+            : {destination: consultPayload.to}),
           destinationType: consultPayload.destinationType,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
         },
@@ -1018,7 +1020,9 @@ export default class Voice extends Task implements IVoice {
         {
           taskId: this.data.interactionId,
           requestInteractionId,
-          hasDestination: Boolean(consultPayload.to),
+          ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(consultPayload.to)}
+            : {destination: consultPayload.to}),
           destinationType: consultPayload.destinationType,
           error: error.toString(),
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(error.details || {}),
@@ -1110,7 +1114,7 @@ export default class Voice extends Task implements IVoice {
    */
   public async transfer(payload: TransferPayLoad): Promise<TaskResponse> {
     try {
-      LoggerProxy.info(`Transferring task to ${payload.to}`, {
+      LoggerProxy.info(`Transferring task`, {
         module: CC_FILE,
         method: METHODS.TRANSFER_CALL,
         interactionId: this.data.interactionId,
@@ -1151,7 +1155,9 @@ export default class Voice extends Task implements IVoice {
           METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
           {
             taskId: this.data.interactionId,
-            hasDestination: Boolean(consultPayload.to),
+            ...(consultPayload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+              ? {hasDestination: Boolean(consultPayload.to)}
+              : {destination: consultPayload.to}),
             destinationType: consultPayload.destinationType,
             isConsultTransfer: true,
             ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
@@ -1179,7 +1185,9 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
         {
           taskId: this.data.interactionId,
-          hasDestination: Boolean(payload.to),
+          ...(payload.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(payload.to)}
+            : {destination: payload.to}),
           destinationType: payload.destinationType,
           isConsultTransfer: this.data.interaction.state === 'consulting',
           error: err.toString(),
@@ -1261,7 +1269,10 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_SUCCESS,
         {
           taskId: this.data.interactionId,
-          hasDestination: Boolean(paramsDataForConferenceV2.data.to),
+          ...(paramsDataForConferenceV2.data.destinationType ===
+          CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(paramsDataForConferenceV2.data.to)}
+            : {destination: paramsDataForConferenceV2.data.to}),
           destinationType: paramsDataForConferenceV2.data.destinationType,
           agentId: paramsDataForConferenceV2.data.agentId,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(response),
@@ -1296,7 +1307,9 @@ export default class Voice extends Task implements IVoice {
         METRIC_EVENT_NAMES.TASK_CONFERENCE_START_FAILED,
         {
           taskId: this.data.interactionId,
-          hasDestination: Boolean(failedParamsData.data.to),
+          ...(failedParamsData.data.destinationType === CONSULT_TRANSFER_DESTINATION_TYPE.DIALNUMBER
+            ? {hasDestination: Boolean(failedParamsData.data.to)}
+            : {destination: failedParamsData.data.to}),
           destinationType: failedParamsData.data.destinationType,
           agentId: failedParamsData.data.agentId,
           error: error.toString(),

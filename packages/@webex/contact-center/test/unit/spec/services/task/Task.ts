@@ -891,34 +891,76 @@ describe('Task common methods', () => {
     expect(result).toEqual({result: 'vt'});
   });
 
-  it('transfer TASK_TRANSFER_SUCCESS metric contains hasDestination not raw destination number', async () => {
-    const metricsManager = (task as any).metricsManager;
-    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+  it.each([
+    {
+      label: 'agent (non-PII) exposes destination ID in metric',
+      to: 'agent-uuid-abc',
+      destinationType: DESTINATION_TYPE.AGENT,
+      expectedContains: {destination: 'agent-uuid-abc'},
+      forbiddenProp: 'hasDestination',
+    },
+    {
+      label: 'dialNumber (PII) uses hasDestination boolean',
+      to: '+15551234567',
+      destinationType: DESTINATION_TYPE.DIALNUMBER,
+      expectedContains: {hasDestination: true},
+      forbiddenProp: 'destination',
+    },
+  ])(
+    'transfer TASK_TRANSFER_SUCCESS metric: $label',
+    async ({to, destinationType, expectedContains, forbiddenProp}) => {
+      const metricsManager = (task as any).metricsManager;
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
 
-    await task.transfer({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any);
+      await task.transfer({to, destinationType} as any);
 
-    expect(JSON.stringify(trackEventSpy.mock.calls)).not.toContain('+15551234567');
-    expect(trackEventSpy).toHaveBeenCalledWith(
-      METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
-      expect.objectContaining({hasDestination: true}),
-      expect.any(Array)
-    );
-  });
+      expect(trackEventSpy).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
+        expect.objectContaining(expectedContains),
+        expect.any(Array)
+      );
+      const successCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS
+      );
+      expect(successCall![1]).not.toHaveProperty(forbiddenProp);
+    }
+  );
 
-  it('transfer TASK_TRANSFER_FAILED metric contains hasDestination not raw destination number', async () => {
-    contact.blindTransfer.mockRejectedValueOnce(new Error('transfer error'));
-    const metricsManager = (task as any).metricsManager;
-    const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+  it.each([
+    {
+      label: 'agent (non-PII) exposes destination ID in metric',
+      to: 'agent-uuid-abc',
+      destinationType: DESTINATION_TYPE.AGENT,
+      expectedContains: {destination: 'agent-uuid-abc'},
+      forbiddenProp: 'hasDestination',
+    },
+    {
+      label: 'dialNumber (PII) uses hasDestination boolean',
+      to: '+15551234567',
+      destinationType: DESTINATION_TYPE.DIALNUMBER,
+      expectedContains: {hasDestination: true},
+      forbiddenProp: 'destination',
+    },
+  ])(
+    'transfer TASK_TRANSFER_FAILED metric: $label',
+    async ({to, destinationType, expectedContains, forbiddenProp}) => {
+      contact.blindTransfer.mockRejectedValueOnce(new Error('transfer error'));
+      const metricsManager = (task as any).metricsManager;
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
 
-    await task.transfer({to: '+15551234567', destinationType: DESTINATION_TYPE.AGENT} as any).catch(() => {});
+      await task.transfer({to, destinationType} as any).catch(() => {});
 
-    expect(JSON.stringify(trackEventSpy.mock.calls)).not.toContain('+15551234567');
-    expect(trackEventSpy).toHaveBeenCalledWith(
-      METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
-      expect.objectContaining({hasDestination: true}),
-      expect.any(Array)
-    );
-  });
+      expect(trackEventSpy).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
+        expect.objectContaining(expectedContains),
+        expect.any(Array)
+      );
+      const failCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED
+      );
+      expect(failCall![1]).not.toHaveProperty(forbiddenProp);
+    }
+  );
 
   it('end invokes contact.end and returns its response', async () => {
     const result = await task.end();
