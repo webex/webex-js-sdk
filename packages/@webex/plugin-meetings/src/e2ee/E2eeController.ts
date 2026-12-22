@@ -13,7 +13,7 @@ import MLS, {type MLSEvent, type MLSEventMap} from './mls';
 import MediaEncryptionService from './MediaEncryptionService';
 import E2eeSignaling from './E2eeSignaling';
 import MemberMLSReconciler from './MemberMLSReconciler';
-import {MEDIA_SERVICE_DEVICE_TYPE} from './constants';
+import {MEDIA_SERVICE_DEVICE_TYPE, DEFAULT_SFRAME_CIPHER_SUITE} from './constants';
 import MeetingsUtil from '../meetings/util';
 import type WasmLoader from '../common/wasm-loader';
 import {E2eeState} from './types';
@@ -58,6 +58,8 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   private currentState: E2eeState = E2eeState.Disabled;
 
   private securityCode?: string;
+
+  private sframeCipher?: string;
 
   private readonly mediaServiceUrls = new Set<string>(); // todo: remove this as part of SPARK-876976 work
 
@@ -131,6 +133,14 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    */
   getSecurityCode(): string | undefined {
     return this.securityCode;
+  }
+
+  /**
+   * @returns {string|undefined} the SFrame cipher suite protecting media (e.g. 'AES_256_GCM_SHA512_128'),
+   * available once the MLS session has joined and cleared when it ends.
+   */
+  getSframeCipher(): string | undefined {
+    return this.sframeCipher;
   }
 
   /**
@@ -315,6 +325,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
       this.mediaKeyManager.handleJoinSuccess(sframe, key);
       this.securityCode = securityCode;
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode});
+      this.setSframeCipher(DEFAULT_SFRAME_CIPHER_SUITE);
     });
 
     subscribe('newKey', (key) => this.mediaKeyManager.handleNewKey(key));
@@ -515,6 +526,20 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * Updates the SFrame cipher and emits an event when it changes.
+   * @param {string|undefined} sframeCipher
+   * @returns {void}
+   */
+  private setSframeCipher(sframeCipher: string | undefined): void {
+    if (this.sframeCipher === sframeCipher) {
+      return;
+    }
+
+    this.sframeCipher = sframeCipher;
+    this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED, {sframeCipher});
+  }
+
+  /**
    * @returns {string} the self participant's display name, or '' if unavailable.
    */
   private getSelfDisplayName(): string {
@@ -532,6 +557,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
 
     if (state === E2eeState.Failed || state === E2eeState.Evicted || state === E2eeState.Left) {
       this.clearSecurityCode();
+      this.setSframeCipher(undefined);
     }
 
     LoggerProxy.logger.info(

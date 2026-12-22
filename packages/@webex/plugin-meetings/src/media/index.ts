@@ -23,9 +23,9 @@ import Config from '../config';
 import StaticConfig from '../common/config';
 import BrowserDetection from '../common/browser-detection';
 import {TurnServerInfo} from '../roap/types';
+import {DEFAULT_SFRAME_CIPHER_SUITE} from '../e2ee/constants';
 
 const {isBrowser} = BrowserDetection();
-const SFRAME_CIPHER_SUITE_AES_GCM_256_SHA512 = 'AES_256_GCM_SHA512_128';
 
 export type BundlePolicy = MultistreamConnectionConfig['bundlePolicy'];
 
@@ -191,7 +191,7 @@ Media.createMediaConnection = (
     if (enableSFrame) {
       (
         config as MultistreamConnectionConfig & {sframeOptions?: {cipherSuite: string}}
-      ).sframeOptions = {cipherSuite: SFRAME_CIPHER_SUITE_AES_GCM_256_SHA512};
+      ).sframeOptions = {cipherSuite: DEFAULT_SFRAME_CIPHER_SUITE};
     }
 
     if (bundlePolicy) {

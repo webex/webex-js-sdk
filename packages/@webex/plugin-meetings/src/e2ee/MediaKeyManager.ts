@@ -142,7 +142,7 @@ export default class MediaKeyManager {
    */
   handleJoinSuccess(sframe: SframeParams, key: E2eeKey): void {
     LoggerProxy.logger.info(
-      `e2ee: MediaKeyManager --> join success with key for epoch ${key.epoch}, epochBits ${sframe.epochBits}`
+      `e2ee: MediaKeyManager --> join success with key for epoch ${key.epoch}, epochBits ${sframe.epochBits}, cipherSuite=${sframe.cipherSuite}`
     );
     this.epochBits = sframe.epochBits;
     SFRAME_MEDIA_TYPES.forEach((mediaType) => {

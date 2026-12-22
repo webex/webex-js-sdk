@@ -243,7 +243,7 @@ not supported.
 Constructed with an `E2eeMeetingContext` (`correlationId`, `getLocusInfo()`, `getLlmChannel()`,
 `members`), so it never references `Meeting` directly.
 
-Public API: `state`, `getSecurityCode()`, `hasUntrustedMediaServices`, `start()`, `stop()`,
+Public API: `state`, `getSecurityCode()`, `getSframeCipher()`, `hasUntrustedMediaServices`, `start()`, `stop()`,
 `llmChannelChanged()`, plus events (`EventsScope`).
 
 `start()` never rejects, and is a no-op unless `required()` or while a session is already
@@ -258,7 +258,8 @@ app can retry after a failure by calling it again; each run creates a fresh MLS 
 Session events:
 
 - `joinSuccess` / `securityCodeChanged` → update the security code and emit
-  `SECURITY_CODE_UPDATED`.
+  `SECURITY_CODE_UPDATED`. `joinSuccess` also sets the SFrame cipher (see `getSframeCipher()`) and emits
+  `SFRAME_CIPHER_UPDATED`.
 - `rosterAdded` / `rosterRemoved` → update the reconciler, recompute media-service presence, and
   check join completion.
 - `joinFailure` / `mediaEncryptionServiceFailure` / `evicted` → `handleFatal()`.
@@ -321,6 +322,7 @@ It also cancels a `start()` still awaiting the WASM module, credentials or MLS i
 | Event | Payload |
 |-------|---------|
 | `meeting:e2ee:securityCodeUpdated` | `{securityCode: string | undefined}` |
+| `meeting:e2ee:sframeCipherUpdated` | `{sframeCipher: string | undefined}` |
 | `meeting:e2ee:stateChanged` | `{state: E2eeState}` |
 | `meeting:e2ee:mediaServicesChanged` | `{hasMediaServices}` |
 | `meeting:e2ee:failure` | `{reason: string, errorCode?: number, errorMessage?: string}` |
@@ -344,9 +346,11 @@ host must allow cross-origin requests and serve the `.js` file with a JavaScript
 ## Media-key integration
 
 When `Media.createMediaConnection()` creates a multistream connection for a meeting that requires
-E2EE, it enables SFrame in `sframeOptions` with cipher suite `AES_GCM_256_SHA512` (currently
-hardcoded). `Meeting.mediaProperties.webrtcMediaConnection` is the `MultistreamRoapMediaConnection`
-used for key operations and passes through the `MultistreamConnection` SFrame methods.
+E2EE, it enables SFrame in `sframeOptions` with cipher suite `AES_256_GCM_SHA512_128`
+(`DEFAULT_SFRAME_CIPHER_SUITE` in `e2ee/constants.ts`, currently hardcoded).
+`E2eeController.getSframeCipher()` reports this string once the MLS session has joined.
+`Meeting.mediaProperties.webrtcMediaConnection` is the `MultistreamRoapMediaConnection` used for key
+operations and passes through the `MultistreamConnection` SFrame methods.
 
 A per-meeting `MediaKeyManager` consumes MLS `joinSuccess`, `newKey`, `useKey` and `purgeKeys`
 events. It imports each `baseKey` as the `CryptoKey` expected by the SFrame API, retains keys until a

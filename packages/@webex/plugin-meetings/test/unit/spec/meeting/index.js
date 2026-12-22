@@ -639,6 +639,10 @@ describe('plugin-meetings', () => {
 
           const events = [
             [EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode: 'SEC'}],
+            [
+              EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED,
+              {sframeCipher: 'AES_256_GCM_SHA512_128'},
+            ],
             [EVENT_TRIGGERS.MEETING_E2EE_STATE_CHANGED, {state: E2eeState.Joined}],
             [EVENT_TRIGGERS.MEETING_E2EE_MEDIA_SERVICES_CHANGED, {hasMediaServices: true}],
             [EVENT_TRIGGERS.MEETING_E2EE_FAILURE, {reason: 'joinFailure'}],

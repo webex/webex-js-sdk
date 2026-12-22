@@ -169,11 +169,13 @@ describe('plugin-meetings', () => {
 
       events = {
         securityCode: sinon.spy(),
+        sframeCipher: sinon.spy(),
         state: sinon.spy(),
         mediaServices: sinon.spy(),
         failure: sinon.spy(),
       };
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, events.securityCode);
+      e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED, events.sframeCipher);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_STATE_CHANGED, events.state);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_MEDIA_SERVICES_CHANGED, events.mediaServices);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_FAILURE, events.failure);
@@ -524,6 +526,16 @@ describe('plugin-meetings', () => {
         assert.notCalled(rosterStub);
       });
 
+      it('exposes the SFrame cipher string on joinSuccess and emits it once', () => {
+        assert.isUndefined(e2ee.getSframeCipher());
+
+        emitSession('joinSuccess', {securityCode: 'SEC-1'});
+        emitSession('joinSuccess', {securityCode: 'SEC-2'});
+
+        assert.equal(e2ee.getSframeCipher(), 'AES_256_GCM_SHA512_128');
+        assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: 'AES_256_GCM_SHA512_128'});
+      });
+
       it('updates the security code on securityCodeChanged', () => {
         emitSession('securityCodeChanged', {code: 'SEC-2'});
 
@@ -611,6 +623,8 @@ describe('plugin-meetings', () => {
           assert.equal(e2ee.state, state);
           assert.isUndefined(e2ee.getSecurityCode());
           assert.calledOnceWithExactly(events.securityCode, {securityCode: undefined});
+          assert.isUndefined(e2ee.getSframeCipher());
+          assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: undefined});
           assert.calledOnceWithExactly(events.state, {state});
           assert.calledOnceWithExactly(events.failure, {reason, ...details});
           assert.calledOnceWithExactly(sendBehavioralMetricStub, 'js_sdk_e2ee_failure', {
@@ -847,6 +861,8 @@ describe('plugin-meetings', () => {
         assert.equal(e2ee.state, E2eeState.Left);
         assert.isUndefined(e2ee.getSecurityCode());
         assert.calledOnceWithExactly(events.securityCode, {securityCode: undefined});
+        assert.isUndefined(e2ee.getSframeCipher());
+        assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: undefined});
         assert.calledOnceWithExactly(events.state, {state: E2eeState.Left});
         assert.notCalled(events.failure);
         assert.notCalled(sendBehavioralMetricStub);
