@@ -32,6 +32,24 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 [documentation index](../../../../docs/index.md) · [agent instructions](../../../../AGENTS.md) ·
 [specification registry](../../../../docs/specs/README.md)
 
+## SE-502 S3: invalidation and assignment signals
+
+`invalidateCache(timestamp)` acknowledges notifications immediately. Positive, safe-integer
+strings containing decimal epoch seconds and newer than the catalog start one cycle.
+Malformed, equal and older timestamps are ignored. A cycle waits 0–60 seconds of jitter,
+calls `refreshCatalog({reason: 'invalidation'})`, and retries failures with progressive
+backoff plus jitter (at most 300 seconds per wait). Notifications during that cycle are
+coalesced. After success, later notifications compare against the committed timestamp.
+No work starts without user authorization. Cache clearing/logout cancels the cycle and
+late failures cannot schedule retries into a new lifecycle.
+
+Both full refresh and `switchActiveClusterIds()` emit `services:active-services-changed`
+when the active map changes, with `{reason, previousActiveServices, activeServices}`.
+Consumers compare WDM IDs to detect reassignment; alias changes alone do not change IDs.
+Unknown cluster destinations trigger a coordinated refresh instead of adopting unverified
+IDs. The Mercury event's wire name/payload still needs service-owner confirmation.
+Scheduling uses the S2 timing evidence event. Offline pause and metrics remain S10/S11.
+
 ## SE-502 S2: coordinated refresh (7 December 2026)
 
 `services.refreshCatalog({reason})` explicitly refreshes an authenticated user's preauth
