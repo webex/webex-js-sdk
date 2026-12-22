@@ -458,6 +458,7 @@ Remote-share caveat: register `media:ready` before join, request `receiveShare` 
 | mute/unmute, share/unshare, lock/unlock, transfer host, recording, and available-action checks | Meeting/controller mutations gated by Locus capabilities | [`src/meeting/docs/README.md`](../src/meeting/docs/README.md), [`src/members/docs/README.md`](../src/members/docs/README.md), [`src/recording-controller/docs/README.md`](../src/recording-controller/docs/README.md), [`src/controls-options-manager/docs/README.md`](../src/controls-options-manager/docs/README.md) |
 | use a paired Webex device, move a meeting, wireless share, or reconnect media | Meeting device/media lifecycle | [`src/meeting/docs/README.md`](../src/meeting/docs/README.md) |
 | inspect/mutate members and subscribe to roster events | Members collection/request/event surface | [`src/members/docs/README.md`](../src/members/docs/README.md) |
+| invite an external email address to a live meeting | `Meeting.invite({email, roles, inviteByEmail: true})` | [`src/members/docs/README.md`](../src/members/docs/README.md) |
 
 ### Native sources
 
