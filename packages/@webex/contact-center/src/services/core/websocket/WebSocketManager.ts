@@ -46,7 +46,7 @@ export class WebSocketManager extends EventEmitter {
     const {webex} = options;
     this.webex = webex;
     this.shouldReconnect = true;
-    this.isSocketClosed = false;
+    this.isSocketClosed = true;
     this.isWelcomeReceived = false;
     this.isConnectionLost = false;
 
@@ -90,8 +90,9 @@ export class WebSocketManager extends EventEmitter {
   close(shouldReconnect: boolean, reason = 'Unknown') {
     this.shouldReconnect = shouldReconnect;
     const hadSocket = Boolean(this.websocket);
-    if (!hadSocket && !this.welcomePromiseReject) return;
+    const hadPendingWelcome = Boolean(this.welcomePromiseReject);
     this.cleanupWebSocket(interrupted());
+    if (!hadSocket && !hadPendingWelcome) return;
     if (hadSocket) this.emit('socketClose', {shouldReconnect});
     LoggerProxy.log(
       '[WebSocketStatus] | event=webSocketClose | WebSocket connection closed manually',
@@ -161,6 +162,7 @@ export class WebSocketManager extends EventEmitter {
       method: METHODS.CONNECT,
     });
     this.websocket = new WebSocket(this.url);
+    this.isSocketClosed = false;
     this.setupWebSocketHandlers();
   }
 
