@@ -37,6 +37,7 @@ describe('AgentConfigService', () => {
 
     mockWebexRequest = WebexRequest.getInstance({webex});
     mockWebexRequest.request = jest.fn();
+    mockWebexRequest.getOrgId = jest.fn().mockReturnValue(mockOrgId);
 
     agentConfigService = new AgentConfigService();
   });
@@ -842,6 +843,105 @@ describe('AgentConfigService', () => {
     });
   });
 
+  describe('authenticated org validation', () => {
+    const authOrgId = 'auth-org-id';
+    const wrongOrgId = 'other-org-id';
+
+    const mockSiteInfoAV = {
+      id: 'site-id',
+      name: 'Site-AV',
+      multimediaProfileId: 'mm-av',
+    };
+    const mockOrgConfigAV = {
+      organization: {tenantId: 'tenant-av', timezone: 'GMT'},
+      organizationSetting: {webRtcEnabled: true, maskSensitiveData: false},
+      tenantConfiguration: {forceDefaultDn: false},
+      urlMappings: {},
+      aiFeature: {realtimeTranscripts: {enable: false}},
+    };
+    const mockUserAV = {
+      ciUserId: 'agent-av',
+      firstName: 'Jane',
+      lastName: 'Doe',
+      email: 'jane@example.com',
+      agentProfileId: 'profile-av',
+      skillProfileId: 'skill-av',
+      siteId: 'site-av',
+      dbId: 'db-av',
+      id: 'user-av',
+    };
+    const mockAgentProfileAV = {
+      accessWrapUpCode: 'ALL',
+      accessIdleCode: 'ALL',
+      autoWrapUp: false,
+      dialPlanEnabled: false,
+    };
+
+    beforeEach(() => {
+      mockWebexRequest.getOrgId = jest.fn().mockReturnValue(authOrgId);
+    });
+
+    it('getAgentConfig rejects mismatched orgId', async () => {
+      // Stub sub-methods so there are no unhandled rejections; validation must still throw first
+      agentConfigService.getOrgDesktopLoginConfig = jest.fn().mockResolvedValue(mockOrgConfigAV);
+      agentConfigService.getUserDesktopLoginConfig = jest
+        .fn()
+        .mockResolvedValue({user: mockUserAV, agentProfile: mockAgentProfileAV});
+      agentConfigService.getAllAuxCodes = jest.fn().mockResolvedValue([]);
+      agentConfigService.getSiteInfo = jest.fn().mockResolvedValue(mockSiteInfoAV);
+      agentConfigService.getAllTeams = jest.fn().mockResolvedValue([]);
+      agentConfigService.getDialPlanData = jest.fn().mockResolvedValue([]);
+
+      await expect(agentConfigService.getAgentConfig(wrongOrgId, mockAgentId)).rejects.toThrow(
+        'ORG_ID_MISMATCH'
+      );
+      expect(mockWebexRequest.request).not.toHaveBeenCalled();
+    });
+
+    it('getAgentConfig succeeds for authenticated org', async () => {
+      agentConfigService.getOrgDesktopLoginConfig = jest.fn().mockResolvedValue(mockOrgConfigAV);
+      agentConfigService.getUserDesktopLoginConfig = jest
+        .fn()
+        .mockResolvedValue({user: mockUserAV, agentProfile: mockAgentProfileAV});
+      agentConfigService.getAllAuxCodes = jest.fn().mockResolvedValue([]);
+      agentConfigService.getSiteInfo = jest.fn().mockResolvedValue(mockSiteInfoAV);
+      agentConfigService.getAllTeams = jest.fn().mockResolvedValue([]);
+      agentConfigService.getDialPlanData = jest.fn().mockResolvedValue([]);
+
+      await expect(
+        agentConfigService.getAgentConfig(authOrgId, mockAgentId)
+      ).resolves.toBeDefined();
+    });
+
+    it('getUserDesktopLoginConfig rejects mismatched orgId', async () => {
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue({
+        statusCode: 200,
+        body: {user: mockUserAV, agentProfile: mockAgentProfileAV},
+      });
+
+      await expect(
+        agentConfigService.getUserDesktopLoginConfig(wrongOrgId, mockAgentId)
+      ).rejects.toThrow('ORG_ID_MISMATCH');
+      expect(mockWebexRequest.request).not.toHaveBeenCalled();
+    });
+
+    it('getUserDesktopLoginConfig succeeds for authenticated org', async () => {
+      const mockResponse = {
+        statusCode: 200,
+        body: {
+          user: {ciUserId: mockAgentId, dbId: 'db123', siteId: 'site123'},
+          agentProfile: {accessIdleCode: 'ALL', dialPlanEnabled: false},
+        },
+      };
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      const result = await agentConfigService.getUserDesktopLoginConfig(authOrgId, mockAgentId);
+
+      expect(result).toEqual(mockResponse.body);
+      expect(mockWebexRequest.request).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('getOutdialAniEntries', () => {
     const mockOutdialANI = 'ani-123-456';
     const mockError = new Error('API call failed');
@@ -925,7 +1025,7 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}&search=${search}&filter=${filter}&attributes=${attributes}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}&search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}&attributes=${encodeURIComponent(attributes)}`,
         method: 'GET',
       });
       expect(result).toEqual(mockResponse.body.data);
@@ -968,7 +1068,7 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}&attributes=${attributes}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}&attributes=${encodeURIComponent(attributes)}`,
         method: 'GET',
       });
       expect(result).toEqual(mockResponse.body.data);
@@ -1120,7 +1220,64 @@ describe('AgentConfigService', () => {
 
       expect(mockWebexRequest.request).toHaveBeenCalledWith({
         service: mockWccAPIURL,
-        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=0&pageSize=10&search=${search}&filter=${filter}`,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=0&pageSize=10&search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}`,
+        method: 'GET',
+      });
+    });
+
+    it('encodes crafted query parameter values', async () => {
+      const craftedSearch = 'a&b=c';
+      const craftedFilter = 'x=1&inject=true';
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: mockOutdialANI,
+        search: craftedSearch,
+        filter: craftedFilter,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?search=${encodeURIComponent(craftedSearch)}&filter=${encodeURIComponent(craftedFilter)}`,
+        method: 'GET',
+      });
+    });
+
+    it('encodes outdialANI value', async () => {
+      const craftedANI = 'ani/special?x=1';
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: craftedANI,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${encodeURIComponent(craftedANI)}/entry`,
+        method: 'GET',
+      });
+    });
+
+    it('normal parameters produce unchanged request', async () => {
+      const page = 1;
+      const pageSize = 25;
+
+      const mockResponse = {statusCode: 200, body: {data: []}};
+      (mockWebexRequest.request as jest.Mock).mockResolvedValue(mockResponse);
+
+      await agentConfigService.getOutdialAniEntries(mockOrgId, {
+        outdialANI: mockOutdialANI,
+        page,
+        pageSize,
+      });
+
+      expect(mockWebexRequest.request).toHaveBeenCalledWith({
+        service: mockWccAPIURL,
+        resource: `organization/${mockOrgId}/v2/outdial-ani/${mockOutdialANI}/entry?page=${page}&pageSize=${pageSize}`,
         method: 'GET',
       });
     });

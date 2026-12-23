@@ -14,7 +14,7 @@ import {
   ALLOWED_ROUTING_NOTIFS_DOMAINS,
 } from '../constants';
 import {WEB_SOCKET_MANAGER_FILE} from '../../../constants';
-import {isAllowedUrlHost} from '../Utils';
+import {isAllowedUrlHost, isTypedFrame} from '../Utils';
 
 const interrupted = (): Error =>
   Object.assign(new Error('WebSocket connection interrupted'), {name: 'AbortError'});
@@ -214,9 +214,22 @@ export class WebSocketManager extends EventEmitter {
 
     this.websocket.onmessage = (e: MessageEvent) => {
       if (this.websocket !== websocket) return;
-      const eventData = JSON.parse(e.data);
 
-      if (eventData.type === CC_EVENTS.WELCOME) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(e.data);
+      } catch {
+        LoggerProxy.error(
+          '[WebSocketStatus] | event=malformedFrame | Failed to parse WebSocket frame',
+          {module: WEB_SOCKET_MANAGER_FILE, method: METHODS.CONNECT}
+        );
+
+        return;
+      }
+      // Untyped frames (keepalives) stay on the emit path; only typed frames drive control flow.
+      const eventData = isTypedFrame(parsed) ? parsed : undefined;
+
+      if (eventData?.type === CC_EVENTS.WELCOME) {
         this.isWelcomeReceived = true;
         clearTimeout(this.welcomeTimer);
         if (this.welcomePromiseResolve) {
@@ -226,7 +239,7 @@ export class WebSocketManager extends EventEmitter {
         this.welcomePromiseReject = null;
       }
 
-      if (eventData.type === 'AGENT_MULTI_LOGIN') {
+      if (eventData?.type === 'AGENT_MULTI_LOGIN') {
         this.close(false, 'multiLogin');
         LoggerProxy.error(
           '[WebSocketStatus] | event=agentMultiLogin | WebSocket connection closed by agent multiLogin',

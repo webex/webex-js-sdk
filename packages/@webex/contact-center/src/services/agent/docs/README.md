@@ -178,7 +178,7 @@ await cc.stationLogout({
 - `auxCodeId` (string): Auxiliary code ID
 - `lastStateChangeReason` (string, optional): Reason for change
 - `agentId` (string, optional): Agent ID (defaults to current agent)
-- `channelTypes` (`ChannelType[]`, optional): V2 channels to change; omitted targets all channels with capacity. An empty array is rejected.
+- `channelType` (`ChannelType[]`, optional): V2 channels to change; when omitted, targets every known channel. A V2 session with no known channels rejects with an `SDK_VALIDATION_ERROR` instead of sending a V1 request.
 
 **Returns**: `Promise<SetStateResponse>`
 
@@ -253,7 +253,7 @@ Events (`AGENT_EVENTS`) that ContactCenter emits:
 | `agent:stateChangeSuccess` | `StateChangeSuccess` | State change succeeded |
 | `agent:stateChangeFailed` | Failure notification data | State change failed |
 | `agent:multiLogin` | Object | Multi-login detected |
-| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId` in place of `channelsMap` | Silent relogin succeeded |
+| `agent:reloginSuccess` | `ReloginSuccess` with `mmProfile` and `notifsTrackingId`; V1 drops `channelsMap`, V2 keeps it and adds `channelStates` | Silent relogin succeeded |
 | `agent:dnRegistered` | Object | DN registration complete |
 
 ```typescript
@@ -310,7 +310,7 @@ Preconditions for the wrappers:
 | AGENT-R-007 | An AGENT_DN station login whose dial number fails `isValidDialNumber` against the profile dial plan rejects with `INVALID_DIAL_NUMBER` before any request is sent. | The backend would otherwise register an unreachable DN; the reason maps to a field message for the login form. | `src/cc.ts` | `test/unit/spec/services/core/Utils.ts` | No `test/unit/spec/cc.ts` case drives the AGENT_DN rejection. | PRESENT |
 | AGENT-R-008 | `setAgentState` rejects a change to Available with `VOICE_CONNECTION_ERROR.NOT_READY` (type `SDK_VALIDATION_ERROR`) when browser voice is required and not ready; Idle and non-browser changes proceed. | An Available agent without a registered browser line would be offered calls it cannot answer. | `src/cc.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
 | AGENT-R-009 | `getBuddyAgents` sends `agentProfileId` from the profile, defaults `mediaType` to `telephony`, and, when `state` is omitted, filters on Available for `action: 'Transfer'` and sends no state for Consult. | A transfer needs an agent who can take the call now; a consult may target an Idle agent. | `src/cc.ts`, `src/types.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
-| AGENT-R-010 | Station login success and relogin success replace `channelsMap` with `mmProfile` counts per channel and add `notifsTrackingId`. | Applications receive capacity numbers instead of raw channel id lists. | `src/cc.ts`, `src/services/agent/types.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
+| AGENT-R-010 | Station login success and V1 relogin success replace `channelsMap` with `mmProfile` counts per channel and add `notifsTrackingId`; a V2 (`AgentChannelReloginSuccess`) relogin also keeps `channelsMap`, which Jira WXCC-15791 requires. | Applications receive capacity numbers instead of raw channel id lists. | `src/cc.ts`, `src/services/agent/types.ts` | `test/unit/spec/cc.ts` | None. | PRESENT |
 | AGENT-R-011 | Station recovery calls the existing AQM reload, station login, and state-change methods. Requests use the standard notification bindings and timeout. Session restoration applies the accepted backend data. Failure mapping retains status, reason, and tracking information. | ContactCenter owns station retry order and accepted session, device and state changes; ConnectionService owns transport retry order. | `src/services/agent/index.ts`, `src/cc.ts`, `src/services/core/websocket/connection-service.ts` | `test/unit/spec/cc.ts`, `test/unit/spec/services/agent/index.ts` | The CC wiring suite covers reload, station login fallback, and an ordinary state change on the replacement socket. | PRESENT |
 
 ## Design overview
