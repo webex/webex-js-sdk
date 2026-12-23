@@ -1,4 +1,4 @@
-import {MEDIA_CHANNEL, TaskData} from '../../../../../src/services/task/types';
+import {MEDIA_CHANNEL, TaskData, InteractionParticipant} from '../../../../../src/services/task/types';
 
 type TaskDataOverrides = Partial<TaskData> & {
   interaction?: Partial<TaskData['interaction']> & {
@@ -26,7 +26,16 @@ export function createTaskData(overrides: TaskDataOverrides = {}): TaskData {
       previousVTeams: [],
       state: 'new',
       currentVTeam: 'team-1',
-      participants: [],
+      participants: {
+        'agent-1': {
+          id: 'agent-1',
+          pType: 'Agent',
+          type: 'Agent',
+          hasJoined: true,
+          hasLeft: false,
+          isInPredial: false,
+        } as InteractionParticipant,
+      },
       interactionId: 'interaction-1',
       orgId: 'org-1',
       callProcessingDetails: {

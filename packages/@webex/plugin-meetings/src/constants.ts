@@ -173,7 +173,7 @@ export const WWW_DOT = 'www.';
 
 export const WEBEX_DOT_COM = 'webex.com';
 
-export const CONVERSATION_SERVICE = 'identityLookup';
+export const CONVERSATION_SERVICE = 'conversation';
 
 export const WBXAPPAPI_SERVICE = 'webex-appapi-service';
 

@@ -37,7 +37,12 @@ import {
   GroupType,
 } from './types';
 
-import {scimQuery, serviceErrorCodeHandler, uploadLogs} from '../common/Utils';
+import {
+  escapeScimFilterValue,
+  scimQuery,
+  serviceErrorCodeHandler,
+  uploadLogs,
+} from '../common/Utils';
 
 /**
  * `ContactsClient` module is designed to offer a set of APIs for retrieving and updating contacts and groups from the contacts-service.
@@ -53,6 +58,8 @@ export class ContactsClient implements IContacts {
   private sdkConnector: ISDKConnector;
 
   private encryptionKeyUrl: string;
+
+  private encryptionKeyUrlPromise?: Promise<string>;
 
   private webex: WebexSDK;
 
@@ -77,6 +84,7 @@ export class ContactsClient implements IContacts {
     this.webex = this.sdkConnector.getWebex();
 
     this.encryptionKeyUrl = '';
+    this.encryptionKeyUrlPromise = undefined;
     this.groups = undefined;
     this.contacts = undefined;
     this.defaultGroupId = '';
@@ -389,7 +397,9 @@ export class ContactsClient implements IContacts {
         for (let i = 0; i < totalContacts; i += MAX_CONTACTS_PER_QUERY) {
           try {
             const contactIdListChunk = contactIdList.slice(i, i + MAX_CONTACTS_PER_QUERY);
-            const query = contactIdListChunk.map((item) => `${SCIM_ID_FILTER} "${item}"`).join(OR);
+            const query = contactIdListChunk
+              .map((item) => `${SCIM_ID_FILTER} "${escapeScimFilterValue(item)}"`)
+              .join(OR);
             const result = await scimQuery(query);
 
             const slicedCloudContactsMap = Object.fromEntries(
@@ -482,9 +492,37 @@ export class ContactsClient implements IContacts {
 
     log.info(METHOD_START_MESSAGE, loggerContext);
 
+    /* Join an active resolution first: the key is cached before the default group is created */
+    if (this.encryptionKeyUrlPromise) {
+      return this.encryptionKeyUrlPromise;
+    }
+
     if (this.encryptionKeyUrl) {
       return this.encryptionKeyUrl;
     }
+
+    const resolution = this.resolveEncryptionKeyUrl();
+
+    this.encryptionKeyUrlPromise = resolution;
+
+    try {
+      return await resolution;
+    } catch (error) {
+      /* A failed resolution must not be cached: clear the key that was assigned before the
+         default group was created so a later call retries the full resolution. */
+      this.encryptionKeyUrl = '';
+      throw error;
+    } finally {
+      this.encryptionKeyUrlPromise = undefined;
+    }
+  }
+
+  /**
+   * Resolves the encryptionKeyUrl, creating a new key and default group when there is no data.
+   *
+   * @returns EncryptionKeyUrl as a Promise.
+   */
+  private async resolveEncryptionKeyUrl(): Promise<string> {
     // istanbul ignore else
     if (this.groups === undefined) {
       await this.getContacts();
@@ -797,7 +835,7 @@ export class ContactsClient implements IContacts {
       };
 
       if (contact.contactType === ContactType.CLOUD && newContact.contactId) {
-        const query = `${SCIM_ID_FILTER} "${newContact.contactId}"`;
+        const query = `${SCIM_ID_FILTER} "${escapeScimFilterValue(newContact.contactId)}"`;
         const res = await scimQuery(query);
         const resolvedContact = this.resolveCloudContacts(
           Object.fromEntries([[newContact.contactId, newContact]]) as ContactIdContactInfo,

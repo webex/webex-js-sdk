@@ -291,7 +291,17 @@ export default class AqmReqs {
    * @returns
    */
   private readonly onMessage = (msg: any) => {
-    const event = JSON.parse(msg);
+    let event;
+    try {
+      event = JSON.parse(msg);
+    } catch {
+      LoggerProxy.warn('Failed to parse WebSocket message', {
+        module: AQM_REQS_FILE,
+        method: METHODS.ON_MESSAGE,
+      });
+
+      return;
+    }
     if (event.type === 'Welcome') {
       LoggerProxy.info(`Welcome message from Notifs Websocket`, {
         module: AQM_REQS_FILE,

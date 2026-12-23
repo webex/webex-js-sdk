@@ -14,6 +14,7 @@ import {
   XML_TYPE,
   BW_XSI_ENDPOINT_VERSION,
   METHOD_START_MESSAGE,
+  UNPROCESSABLE_CONTENT_CODE,
 } from '../common/constants';
 import {
   serviceErrorCodeHandler,
@@ -49,12 +50,14 @@ import {
   MARK_AS_UNREAD,
   MESSAGE_MEDIA_CONTENT,
   VOICE_MESSAGING_MESSAGES,
+  XSI_VOICE_MESSAGE_PATH_REGEX,
   NO_VOICEMAIL_MSG,
   NO_VOICEMAIL_STATUS_CODE,
   RADIX_RAND,
   PREFIX,
   METHODS,
 } from './constants';
+
 /**
  *
  */
@@ -321,6 +324,26 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
   }
 
   /**
+   * Validates that a `messageId` is a well-formed relative XSI voice-message
+   * path, matching the raw value exactly as received (no decoding or
+   * normalization is ever performed), before it is concatenated onto
+   * `xsiEndpoint` and fetched.
+   *
+   * @param messageId - The raw messageId to validate.
+   * @throws {Error} With the unprocessable-content status for an invalid message path.
+   */
+  private validateXsiMessagePath(messageId: string): void {
+    const match =
+      typeof messageId === 'string' ? messageId.match(XSI_VOICE_MESSAGE_PATH_REGEX) : null;
+    const [, userSegment, messageSegment] = match ?? [];
+    const isTraversalSegment = (segment?: string) => segment === '.' || segment === '..';
+
+    if (!match || isTraversalSegment(userSegment) || isTraversalSegment(messageSegment)) {
+      throw new Error(String(UNPROCESSABLE_CONTENT_CODE));
+    }
+  }
+
+  /**
    * Fetch the voicemail contents for the messageId.
    *
    * @param messageId - String result from the voicemail list.
@@ -335,6 +358,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
     try {
+      this.validateXsiMessagePath(messageId);
       const voicemailContentUrl = `${this.xsiEndpoint}${messageId}`;
       const response = await fetch(`${voicemailContentUrl}`, {
         method: 'GET',
@@ -412,6 +436,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
     try {
+      this.validateXsiMessagePath(messageId);
       const voicemailContentUrl = `${this.xsiEndpoint}${messageId}/${MARK_AS_READ}`;
       const response = await fetch(voicemailContentUrl, {
         method: HTTP_METHODS.PUT,
@@ -466,6 +491,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
     try {
+      this.validateXsiMessagePath(messageId);
       const voicemailContentUrl = `${this.xsiEndpoint}${messageId}/${MARK_AS_UNREAD}`;
       const response = await fetch(voicemailContentUrl, {
         method: HTTP_METHODS.PUT,
@@ -519,6 +545,7 @@ export class BroadworksBackendConnector implements IBroadworksCallBackendConnect
     log.info(`${METHOD_START_MESSAGE} with messageId: ${messageId}`, loggerContext);
 
     try {
+      this.validateXsiMessagePath(messageId);
       const voicemailContentUrl = `${this.xsiEndpoint}${messageId}`;
       const response = await fetch(voicemailContentUrl, {
         method: HTTP_METHODS.DELETE,

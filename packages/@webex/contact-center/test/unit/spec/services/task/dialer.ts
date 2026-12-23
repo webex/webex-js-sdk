@@ -171,6 +171,26 @@ describe('AQM routing dialer', () => {
         expect(config.url).toContain('My%20Campaign%2FTest%20%231');
       });
 
+      it('should URL-encode interactionId when it contains reserved characters', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const reservedInteractionId = 'interact/ion?x=1#frag';
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.acceptPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
+      });
+
+      it('should not encode a plain UUID interactionId', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const uuidInteractionId = '0ae913a4-c857-4705-8d49-76dd3dde75e4';
+        const payload = {interactionId: uuidInteractionId, campaignId: 'campaign-abc'};
+        const config = dialer.acceptPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(uuidInteractionId);
+        expect(config.url).toContain(encodeURIComponent(uuidInteractionId));
+      });
+
       it('should call the acceptPreviewContact api', () => {
         const fakeAqm = {
           req: () =>
@@ -264,6 +284,16 @@ describe('AQM routing dialer', () => {
           )}/preview-task/${payloadWithSpecialChars.interactionId}/skip`
         );
         expect(config.url).toContain('My%20Campaign%2FTest%20%231');
+      });
+
+      it('should URL-encode interactionId when it contains reserved characters', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const reservedInteractionId = 'interact/ion?x=1#frag';
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.skipPreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
       });
 
       it('should call the skipPreviewContact api', () => {
@@ -361,6 +391,16 @@ describe('AQM routing dialer', () => {
         expect(config.url).toContain('My%20Campaign%2FTest%20%231');
       });
 
+      it('should URL-encode interactionId when it contains reserved characters', () => {
+        const dialer = aqmDialer(fakeAqm as any);
+        const reservedInteractionId = 'interact/ion?x=1#frag';
+        const payload = {interactionId: reservedInteractionId, campaignId: 'campaign-123'};
+        const config = dialer.removePreviewContact({data: payload}) as any;
+
+        expect(config.url).toContain(encodeURIComponent(reservedInteractionId));
+        expect(config.url).not.toContain(reservedInteractionId);
+      });
+
       it('should call the removePreviewContact api', () => {
         const fakeAqm = {
           req: () =>
@@ -429,5 +469,6 @@ describe('AQM routing dialer', () => {
         ).rejects.toThrow('Request Timeout');
       });
     });
+
   });
 });

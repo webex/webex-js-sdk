@@ -186,7 +186,7 @@ and request definitions stay in their native source and owning module specificat
 | `meetings-collection-api` | SDK, published | `src/meetings` | Applications through the package | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `meeting-api` | SDK, published | `src/meeting` | Applications through the package, `src/meetings`, `src/reconnection-manager` | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `meetings-events` | Event, published | `src/meeting` | Applications through the package | Semver-sensitive; prefer additive changes (Release and versioning) | `src/constants.ts` |
-| `meeting-info-api` | SDK, published | `src/meeting-info` | Applications through the package, `src/meetings` | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
+| `meeting-info-api` | SDK, published | `src/meeting-info` | Applications through the package, `src/meetings` | Semver-sensitive; preserve explicit destination types; automatic conversation URL detection uses catalog service identity ([INV-003](../src/meeting-info/docs/README.md#business-rules-and-invariants)) | `package.json` |
 | `members-api` | SDK, published | `src/members` | Applications through the package, `src/meeting` | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `member-model` | SDK, published | `src/member` | Applications through the package, `src/members` | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `remote-media-api` | SDK, published | `src/multistream` | Applications through the package, `src/meeting` | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
@@ -423,7 +423,7 @@ Registration lifecycle events, emitted on `webex.meetings`:
 | `meeting:media:local:start` / `meeting:media:remote:start` | local bytes began sending or remote bytes began arriving |
 | `meeting:ringing` / `meeting:ringingStop` | ringing starts/stops; payload identifies meeting `id` and `type`, and on stop the remote answer/decline state |
 | `meeting:startedSharingLocal` / `meeting:stoppedSharingLocal` | local share lifecycle; no payload |
-| `meeting:startedSharingRemote` / `meeting:stoppedSharingRemote` | remote share lifecycle |
+| `meeting:startedSharingRemote` / `meeting:stoppedSharingRemote` | remote share lifecycle; a former local share is unpublished when Locus ends local sharing, before subsequent sharing notifications, including a split release/grant handoff ([floor cleanup](../src/meeting/docs/README.md#relinquishing-a-screen-share-floor)) |
 | `meeting:self:lobbyWaiting` / `meeting:self:guestAdmitted` | self lobby/admission transition; payload carries the self projection |
 | `meeting:self:mutedByOthers` | self was remotely muted; payload carries the self projection |
 | `meeting:reconnectionStarting` | reconnection began; no payload |

@@ -19,6 +19,45 @@ let videoReceiveSlot;
 let currentActiveSpeakersMemberIds = [];
 let isMultistream = false;
 let isBrb = false;
+const sampleDeviceCapabilities = [
+  'SERVER_AUDIO_ANNOUNCEMENT_SUPPORTED',
+  'CONFLUENCE_IN_LOBBY_SUPPORTED',
+  'EXPLICIT_CONSENT_FOR_POST_MEETING_DATA',
+  'HOST_CONTROL_SI_SUPPORTED',
+  'INTERPRETER_CONTROL_SI_SUPPORTED',
+  'SI_HANDOVER_SUPPORTED',
+  'MOVE_TO_LOBBY_SUPPORTED',
+  'VISUAL_WATERMARKING_SUPPORTED',
+  'CONVERGED_WEBINAR_SUPPORTED',
+  'WEBINAR_LARGE_SCALE',
+  'CAPTIONER_ROLE_SUPPORTED',
+  'SINGLE_USER_AUTO_END_MEETING_SUPPORTED',
+  'ATTENDEE_REQUEST_AI_ASSISTANT_SUPPORTED',
+  'ANONYMOUS_DISPLAY_NAMES_SUPPORTED',
+  'BREAKOUTS_SUPPORTED',
+  'DEVICE_CLOSED_CAPTION_STATE_SUPPORTED'
+];
+const simultaneousInterpretationCapabilities = [
+  'HOST_CONTROL_SI_SUPPORTED',
+  'INTERPRETER_CONTROL_SI_SUPPORTED',
+  'SI_HANDOVER_SUPPORTED'
+];
+
+function getSampleDeviceCapabilities(joinOptions) {
+  const sdkAddedCapabilities = [];
+
+  if (joinOptions.breakoutsSupported) {
+    sdkAddedCapabilities.push('BREAKOUTS_SUPPORTED');
+  }
+
+  if (joinOptions.enableSimultaneousInterpretation) {
+    sdkAddedCapabilities.push(...simultaneousInterpretationCapabilities);
+  }
+
+  // The SDK adds these capabilities from the corresponding join options.
+  // Filter them here to avoid duplicates while keeping the full sample list.
+  return sampleDeviceCapabilities.filter((capability) => !sdkAddedCapabilities.includes(capability));
+}
 // cached state for local microphone and camera muted state
 let localMediaMicMuted = undefined;
 let localMediaCameraMuted = undefined;
@@ -666,12 +705,10 @@ async function joinMeeting({withMedia, withDevice} = {withMedia: false, withDevi
     moveToResource: false,
     resourceId,
     locale: 'en_UK', // audio disclaimer language
-    deviceCapabilities: ['SERVER_AUDIO_ANNOUNCEMENT_SUPPORTED'], // audio disclaimer toggle
+    deviceCapabilities: [],
   };
 
-  if (meetingsMediaInLobbySupportElm.checked) {
-    joinOptions.deviceCapabilities.push('CONFLUENCE_IN_LOBBY_SUPPORTED');
-  }
+  joinOptions.deviceCapabilities = getSampleDeviceCapabilities(joinOptions);
 
   if (!meeting.requiredCaptcha) {
     joinOptions.captcha = '';
@@ -5359,6 +5396,7 @@ function answerMeeting() {
 
           const joinOptions = {
             isMultistream: false,
+            deviceCapabilities: [...sampleDeviceCapabilities],
           };
 
           meeting.joinWithMedia({joinOptions, mediaOptions})

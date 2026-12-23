@@ -1,3 +1,17 @@
+/** Plain lifecycle-error reasons shared by recovery consumers. */
+export const REGION_RECOVERY_ERROR_CODES = {
+  RECOVERY_INTERRUPTED: 'RECOVERY_INTERRUPTED',
+  STALE_TASK: 'STALE_TASK',
+} as const;
+
+/** Retryable subscribe conflicts; REGION_FAILOVER does not require a catalog refresh. */
+export const SUBSCRIPTION_MISMATCH_REASONS = [
+  'REGION_MISMATCH_REGION_FAILOVER',
+  'REGION_MISMATCH_ORG_OVERRIDE',
+  'REGION_MISMATCH_ORG_OVERRIDE_SUPERSEDED',
+  'REGION_MISMATCH_NO_OVERRIDE',
+] as const;
+
 /**
  * Interval in milliseconds for sending keepalive pings to the worker.
  * @ignore
@@ -33,6 +47,32 @@ export const WELCOME_TIMEOUT = 30000;
  * @ignore
  */
 export const RTD_PING_EVENT = 'rtd-online-status';
+
+/**
+ * Internal V2 (granular agent state) notification names. Kept out of `CC_EVENTS` so they
+ * are not re-emitted as public events; ContactCenter maps them onto the existing agent events.
+ * @ignore
+ */
+export const AGENT_CHANNEL_EVENTS = {
+  /** WebSocket envelope type of V2 channel state notifications */
+  AGENT_CHANNEL_STATE_CHANGE: 'AgentChannelStateChange',
+  /** One channel changed state (one notification per channel, sharing the request trackingId) */
+  AGENT_CHANNEL_STATE_CHANGED: 'AgentChannelStateChanged',
+  /** A channel state change failed */
+  AGENT_CHANNEL_STATE_CHANGE_FAILED: 'AgentChannelStateChangeFailed',
+  /** V2 session restored by reload */
+  AGENT_CHANNEL_RELOGIN_SUCCESS: 'AgentChannelReloginSuccess',
+} as const;
+
+/**
+ * Envelope types that can carry V2 channel state notifications.
+ * @ignore
+ */
+export const AGENT_CHANNEL_STATE_ENVELOPES = [
+  AGENT_CHANNEL_EVENTS.AGENT_CHANNEL_STATE_CHANGE,
+  'AgentRequestEvent',
+  'RoutingMessage',
+];
 
 /**
  * Timeout in milliseconds for individual HTTP requests.
@@ -88,6 +128,13 @@ export const STATE_CONSULT = 'consult';
  */
 export const ALLOWED_ROUTING_NOTIFS_DOMAINS = ['cisco.com', 'ciscoccservice.com'];
 
+/** Internal recovery coordination events; public SDK events remain in src/constants.ts. */
+export const RECOVERY_EVENTS = {
+  STARTED: 'recoveryStarted',
+  SESSION_RESTORE_REQUIRED: 'sessionRestoreRequired',
+  STATE_CHANGED: 'recoveryStateChanged',
+} as const;
+
 // Method names for core services
 export const METHODS = {
   // WebexRequest methods
@@ -117,6 +164,7 @@ export const METHODS = {
   WEB_SOCKET_ON_CLOSE_HANDLER: 'webSocketOnCloseHandler',
 
   // ConnectionService methods
+  RECORD_RECOVERY_DIAGNOSTIC: 'recordRecoveryDiagnostic',
   SETUP_EVENT_LISTENERS: 'setupEventListeners',
   DISPATCH_CONNECTION_EVENT: 'dispatchConnectionEvent',
   CS_HANDLE_CONNECTION_LOST: 'handleConnectionLost',
