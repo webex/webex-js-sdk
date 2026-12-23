@@ -102,6 +102,11 @@ Sent JSON omits an unknown user ID. The `preLoginId` option still selects the un
 endpoint and request header. It is not an auth user ID. Caller payloads can add fields and override
 builder values. The SDK removes `meetingJoinPhase` from auth events after it merges the payload.
 
+Meeting key-information reporting defaults to disabled. The host passes the current user's resolved
+consent to `newMetrics.setClientKeyInfoEnabled`. With consent, media-quality reporting can send
+available IP literals in `client.meeting.key-information` through the protected Unified Telemetry
+route. The ordinary Call Analyzer origin continues to contain masked network prefixes.
+
 - Responsibility: building, enriching and submitting Call Analyzer events — client events, feature
   events and media quality events — and maintaining the latency ledger from which join-time metrics
   are derived.

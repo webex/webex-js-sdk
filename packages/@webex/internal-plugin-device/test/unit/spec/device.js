@@ -2,8 +2,7 @@ import {assert} from '@webex/test-helper-chai';
 import {cloneDeep} from 'lodash';
 import MockWebex from '@webex/test-helper-mock-webex';
 import sinon from 'sinon';
-import Device from '@webex/internal-plugin-device';
-import {CatalogDetails} from '@webex/internal-plugin-device';
+import Device, {CatalogDetails} from '../../../src';
 
 import dto from './wdm-dto';
 
@@ -1410,6 +1409,21 @@ describe('plugin-device', () => {
       const checkFeature = (type, key, expectedValue) => {
         assert.deepEqual(device.features[type].get(key).get('value'), expectedValue);
       };
+
+      it('provides the response settings to registration listeners, including when absent', () => {
+        const registration = sinon.spy();
+        const settings = {example: {value: true}};
+        const body = getClonedDTO();
+        delete body.settings;
+
+        device.on('registration:success', registration);
+        device.processRegistrationSuccess({body: {...body, settings}});
+        device.processRegistrationSuccess({body});
+
+        assert.calledTwice(registration);
+        assert.deepEqual(registration.firstCall.args, [device, {settings}]);
+        assert.deepEqual(registration.secondCall.args, [device, {settings: undefined}]);
+      });
 
       it('features are set correctly if etag not in headers, no debug features', () => {
         const clonedDTO = getClonedDTO();

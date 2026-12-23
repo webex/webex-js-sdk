@@ -1,15 +1,10 @@
 import {assert} from '@webex/test-helper-chai';
-import {
-  NewMetrics,
-  CallDiagnosticLatencies,
-  AutomatedUserUtils,
-  Utils,
-} from '@webex/internal-plugin-metrics';
 import MockWebex from '@webex/test-helper-mock-webex';
 import sinon from 'sinon';
 
-import SourceNewMetrics from '@webex/internal-plugin-metrics/src/new-metrics';
-import * as Telemetry from '@webex/internal-plugin-metrics/src/unhandled-exception-telemetry';
+import {NewMetrics, CallDiagnosticLatencies, AutomatedUserUtils, Utils} from '../../../src';
+import SourceNewMetrics from '../../../src/new-metrics';
+import * as Telemetry from '../../../src/unhandled-exception-telemetry';
 
 describe('internal-plugin-metrics', () => {
   const mockWebex = (NewMetricsPlugin = NewMetrics) =>
@@ -149,6 +144,16 @@ describe('internal-plugin-metrics', () => {
 
     afterEach(() => {
       sinon.restore();
+    });
+
+    it('forwards both values of the current key-information permission', () => {
+      const {newMetrics} = webex.internal;
+      const setter = sinon.stub(newMetrics.callDiagnosticMetrics, 'setClientKeyInfoEnabled');
+
+      newMetrics.setClientKeyInfoEnabled(true);
+      newMetrics.setClientKeyInfoEnabled(false);
+
+      assert.deepEqual(setter.args, [[true], [false]]);
     });
 
     it('lazy metrics backend initialization when checking if backend ready', () => {

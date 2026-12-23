@@ -49,6 +49,7 @@ import {
 } from '../metrics.types';
 import CallDiagnosticEventsBatcher from './call-diagnostic-metrics-batcher';
 import PreLoginMetricsBatcher from '../prelogin-metrics-batcher';
+import RTC_METRICS from '../rtcMetrics/constants';
 
 import {
   CLIENT_ERROR_CODE_TO_ERROR_PAYLOAD,
@@ -98,6 +99,26 @@ type GetIdentifiersOptions = {
   locusCluster?: string;
 };
 
+/** Returns a valid IP literal without changing its address bits. */
+function getIpLiteral(address: unknown): string | undefined {
+  if (typeof address !== 'string' || !/^[\da-f:.]+$/i.test(address)) {
+    return undefined;
+  }
+
+  const isIpv6 = address.includes(':');
+  if (!isIpv6 && !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(address)) {
+    return undefined;
+  }
+
+  try {
+    const {hostname} = new URL(`https://${isIpv6 ? `[${address}]` : address}`);
+
+    return isIpv6 || hostname === address ? address : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * @description Util class to handle Call Analyzer Metrics
  * @export
@@ -125,6 +146,11 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
   private eventLimitWarningsLogged: Set<string> = new Set();
   private isTelemetryOptOutManual = false;
   private isTelemetryOptOutAutomatic = false;
+  private clientKeyInfoEnabled = false;
+  private readonly reportedClientKeyInfo = new WeakMap<
+    object,
+    {localIP: boolean; gatewayIP: boolean}
+  >();
 
   // the default validator before piping an event to the batcher
   // this function can be overridden by the user
@@ -202,6 +228,11 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
    */
   public setIsTelemetryOptOutManual(value: boolean) {
     this.isTelemetryOptOutManual = value;
+  }
+
+  /** Stores the host's authorization for protected meeting IP reporting. */
+  public setClientKeyInfoEnabled(enabled: boolean): void {
+    this.clientKeyInfoEnabled = enabled === true;
   }
 
   /**
@@ -724,11 +755,93 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
       const diagnosticEvent = this.prepareDiagnosticEvent(clientEventObject, options);
       this.validator({type: 'mqe', event: diagnosticEvent});
       this.submitToCallDiagnostics(diagnosticEvent);
+      this.submitMeetingClientKeyInfo(meetingId, diagnosticEvent);
     } else {
       throw new Error(
         'Media quality events cant be sent outside the context of a meeting. Meeting id is required.'
       );
     }
+  }
+
+  /** Sends available addresses through the protected meeting key-information route. */
+  private submitMeetingClientKeyInfo(meetingId: string, diagnosticEvent: Event): void {
+    const {identifiers} = diagnosticEvent.event;
+    if (
+      !this.clientKeyInfoEnabled ||
+      this.getCurLoginType() !== 'login-ci' ||
+      !identifiers.webexConferenceIdStr ||
+      !identifiers.correlationId ||
+      identifiers.correlationId === 'unknown'
+    ) {
+      return;
+    }
+
+    // @ts-ignore Meetings is an optional SDK plugin.
+    const {meetings} = this.webex;
+    const meeting = meetings?.meetingCollection?.get(meetingId);
+    if (!meeting) {
+      return;
+    }
+
+    const previous = this.reportedClientKeyInfo.get(meeting);
+    if (previous?.localIP && previous.gatewayIP) {
+      return;
+    }
+
+    const localIP = getIpLiteral(meeting.statsAnalyzer?.getLocalIpAddress());
+    const gatewayIP = getIpLiteral(meetings.geoHintInfo?.clientAddress);
+    if (!(localIP && !previous?.localIP) && !(gatewayIP && !previous?.gatewayIP)) {
+      return;
+    }
+
+    const report = {
+      localIP: Boolean(localIP || previous?.localIP),
+      gatewayIP: Boolean(gatewayIP || previous?.gatewayIP),
+    };
+    const ts = new Date().toISOString();
+    const eventId = uuid.v4();
+    const event: Event = {
+      ...diagnosticEvent,
+      eventId,
+      origin: {
+        ...diagnosticEvent.origin,
+        clientInfo: {
+          ...omit(diagnosticEvent.origin.clientInfo, ['localNetworkPrefix', 'publicNetworkPrefix']),
+          ...(localIP && {localIP}),
+          ...(gatewayIP && {gatewayIP}),
+        },
+      },
+      originTime: {triggered: ts, sent: ts},
+      event: {name: 'client.meeting.key-information', identifiers, canProceed: true},
+    };
+
+    this.reportedClientKeyInfo.set(meeting, report);
+    // @ts-ignore
+    this.webex
+      .request({
+        method: 'POST',
+        service: 'unifiedTelemetry',
+        resource: 'metric/v1',
+        headers: {appId: RTC_METRICS.APP_ID, Ver: '2.0'},
+        body: {
+          telemetrics: [
+            {t: 'meetingclientKeyData', ts, tid: eventId, cid: identifiers.correlationId, v: event},
+          ],
+        },
+      })
+      .catch(() => {
+        if (this.reportedClientKeyInfo.get(meeting) === report) {
+          if (previous) {
+            this.reportedClientKeyInfo.set(meeting, previous);
+          } else {
+            this.reportedClientKeyInfo.delete(meeting);
+          }
+        }
+        this.logger.warn(
+          CALL_DIAGNOSTIC_LOG_IDENTIFIER,
+          'Meeting key-information submission failed'
+        );
+      });
   }
 
   /**
