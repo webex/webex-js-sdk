@@ -273,12 +273,12 @@ describe('plugin-meetings', () => {
       });
 
       describe('#cleanUp', () => {
-        it('delegates to cleanupPSDataChannel', () => {
+        it('delegates to cleanupPSDataChannel without restoring the main bindings', () => {
           const cleanupPSDataChannelStub = sinon.stub(webinar, 'cleanupPSDataChannel').resolves();
 
           webinar.cleanUp();
 
-          assert.calledOnceWithExactly(cleanupPSDataChannelStub);
+          assert.calledOnceWithExactly(cleanupPSDataChannelStub, {preserveBindings: true});
         });
       });
 
@@ -466,6 +466,25 @@ describe('plugin-meetings', () => {
           await webinar.cleanupPSDataChannel();
 
           assert.calledOnceWithExactly(meeting.annotation.registerChannel, meeting.llmChannel);
+        });
+
+        it('clears practice ownership without rebinding consumers on meeting cleanup', async () => {
+          webinar._practiceSessionLLMChannelSelected = true;
+          const cleanup = sinon.spy(webinar, 'cleanupPSDataChannel');
+
+          webinar.cleanUp();
+          await cleanup.firstCall.returnValue;
+
+          assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
+          assert.isUndefined(webinar._practiceSessionLLMChannel);
+          assert.calledOnceWithExactly(mockPSChannel.disconnect, {
+            code: 3050,
+            reason: 'done (permanent)',
+          });
+          assert.notCalled(meeting.annotation.registerChannel);
+          assert.notCalled(mockVoiceaChannel.switchLLMChannel);
+          assert.notCalled(meeting.startTranscriptionIfNeeded);
+          assert.notCalled(meeting.llmChannel.disconnect);
         });
 
         it('removes listeners even when disconnect throws', async () => {
@@ -673,6 +692,43 @@ describe('plugin-meetings', () => {
           assert.isUndefined(result);
           assert.isUndefined(webinar._pendingPracticeSessionDatachannelToken);
           assert.notCalled(mockPSChannel.registerAndConnect);
+        });
+
+        it('ignores practice updates and a late token after meeting departure starts', async () => {
+          webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
+          webinar._pendingPracticeSessionDatachannelToken = undefined;
+
+          let finishRefresh;
+          const started = new Promise((resolveStarted) => {
+            meeting.refreshDataChannelToken.onFirstCall().callsFake(
+              () =>
+                new Promise((resolve) => {
+                  finishRefresh = resolve;
+                  resolveStarted();
+                })
+            );
+          });
+          const pendingUpdate = webinar.updatePSDataChannel();
+
+          await started;
+          meeting.isLLMRecoveryStopped = true;
+          webinar.cleanUp();
+
+          meeting.locusInfo.info.practiceSessionDatachannelUrl = 'new-dc-url';
+          const updateDuringDeparture = await webinar.updatePSDataChannel();
+          finishRefresh({body: {datachannelToken: 'late-practice-token'}});
+
+          assert.isUndefined(await pendingUpdate);
+          assert.isUndefined(updateDuringDeparture);
+          assert.isUndefined(webinar._pendingPracticeSessionDatachannelToken);
+          assert.calledOnceWithExactly(
+            meeting.refreshDataChannelToken,
+            DataChannelTokenType.PracticeSession
+          );
+          assert.notCalled(webex.internal.llm.createChannel);
+          assert.notCalled(meeting.annotation.registerChannel);
+          assert.notCalled(mockVoiceaChannel.switchLLMChannel);
+          assert.notCalled(meeting.llmChannel.disconnect);
         });
 
         it('no-ops when practice session join eligibility is false', async () => {

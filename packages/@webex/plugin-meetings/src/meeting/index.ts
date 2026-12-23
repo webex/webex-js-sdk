@@ -857,6 +857,8 @@ export default class Meeting extends StatelessWebexPlugin {
   private llmChannelDisconnecting?: LLMChannel;
   private llmRegistrationRecoveries = new Map<string, LLMRegistrationRecovery>();
 
+  private llmDeparture?: {pending: number; cleanup?: Promise<void>};
+
   /**
    * The Voicea channel for transcription/captions, bound to this meeting's LLM channel.
    */
@@ -6590,6 +6592,8 @@ export default class Meeting extends StatelessWebexPlugin {
       return this.deferJoin;
     }
 
+    const previousLLMDeparture = this.llmDeparture?.pending === 0 ? this.llmDeparture : undefined;
+
     // Scope-up the resolve/reject methods for handling within join().
     let joinFailed;
     let joinSuccess;
@@ -6694,6 +6698,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
     try {
       // refresh the permission token if its about to expire in 10sec
+      if (previousLLMDeparture) await previousLLMDeparture.cleanup;
       await this.checkAndRefreshPermissionToken(
         MEETING_PERMISSION_TOKEN_REFRESH_THRESHOLD_IN_SEC,
         MEETING_PERMISSION_TOKEN_REFRESH_REASON
@@ -6778,6 +6783,12 @@ export default class Meeting extends StatelessWebexPlugin {
         return Promise.reject(error);
       })
       .then((join) => {
+        const resumedAfterDeparture =
+          previousLLMDeparture && this.llmDeparture === previousLLMDeparture;
+
+        if (resumedAfterDeparture) this.llmDeparture = undefined;
+        if (this.isLLMRecoveryStopped) return join;
+
         this.saveDataChannelToken(join);
         // @ts-ignore - config coming from registerPlugin
         if (this.config.enableAutomaticLLM) {
@@ -6799,6 +6810,16 @@ export default class Meeting extends StatelessWebexPlugin {
                 'Meeting:index#join --> Transcription Socket Connection Success'
               );
             });
+
+          // The departure guard may have skipped practice updates from this join response.
+          if (resumedAfterDeparture && this.webinar.isJoinPracticeSessionDataChannel()) {
+            this.webinar.updatePSDataChannel().catch((error) => {
+              LoggerProxy.logger.warn(
+                'Meeting:index#join --> Practice-session LLM connection failed',
+                error
+              );
+            });
+          }
         }
 
         return join;
@@ -6889,6 +6910,43 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
+   * Locus updates can still arrive while a leave or end request is pending.
+   * @internal
+   * @returns {boolean} Whether this meeting has started LLM teardown.
+   */
+  public get isLLMRecoveryStopped(): boolean {
+    return Boolean(this.llmDeparture);
+  }
+
+  /**
+   * Stop both LLM channels before sending Locus the departure request.
+   * @returns {object} The departure shared by concurrent leave or end requests.
+   */
+  private stopLLMForDeparture() {
+    const previous = this.llmDeparture;
+
+    if (previous?.pending) {
+      previous.pending += 1;
+
+      return previous;
+    }
+
+    const departure = {pending: 1, cleanup: previous?.cleanup};
+
+    this.llmDeparture = departure;
+    if (!departure.cleanup) {
+      const mainCleanup = this.cleanupLLMConneciton({throwOnError: false}).catch((error) => {
+        LoggerProxy.logger.warn('Meeting:index#stopLLMForDeparture --> LLM cleanup failed', error);
+      });
+      const practiceCleanup = this.webinar.cleanUp();
+
+      departure.cleanup = Promise.all([mainCleanup, practiceCleanup]).then(() => undefined);
+    }
+
+    return departure;
+  }
+
+  /**
    * Disconnects and cleans up the LLM channel owned by this meeting.
    *
    * @param {Object} options
@@ -6903,6 +6961,12 @@ export default class Meeting extends StatelessWebexPlugin {
     throwOnError?: boolean;
     preserveVoiceaChannel?: boolean;
   } = {}): Promise<void> => {
+    if (this.llmDeparture?.cleanup) {
+      await this.llmDeparture.cleanup;
+
+      return;
+    }
+
     // Always clear the timer, even if there's no channel
     this.clearLLMHealthCheckTimer();
 
@@ -7038,6 +7102,8 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {Promise}
    */
   async updateLLMConnection({isInitialJoinPhase = false}: {isInitialJoinPhase?: boolean} = {}) {
+    if (this.isLLMRecoveryStopped) return undefined;
+
     // @ts-ignore - Fix type
     const {url = undefined, info: {datachannelUrl = undefined} = {}} = this.locusInfo || {};
 
@@ -7068,6 +7134,7 @@ export default class Meeting extends StatelessWebexPlugin {
       }
       await this.cleanupLLMConneciton({preserveVoiceaChannel: true});
       if (
+        this.isLLMRecoveryStopped ||
         this.llmChannel ||
         !this.isJoined() ||
         url !== this.locusInfo?.url ||
@@ -7103,7 +7170,9 @@ export default class Meeting extends StatelessWebexPlugin {
       registrationRecovery,
     });
     const ownsChannel = () =>
-      this.llmChannel === channel && this.llmChannelDisconnecting !== channel;
+      !this.isLLMRecoveryStopped &&
+      this.llmChannel === channel &&
+      this.llmChannelDisconnecting !== channel;
 
     this.llmChannel = channel;
     this.e2ee?.llmChannelChanged();
@@ -9785,6 +9854,8 @@ export default class Meeting extends StatelessWebexPlugin {
     LoggerProxy.logger.log('Meeting:index#leave --> Leaving a meeting');
     this.stopListeningForMeetingEvents();
 
+    const departure = this.stopLLMForDeparture();
+
     return MeetingUtil.leaveMeeting(this, options)
       .then(async (leave) => {
         // CA team recommends submitting this *after* locus /leave
@@ -9860,6 +9931,9 @@ export default class Meeting extends StatelessWebexPlugin {
         });
 
         return Promise.reject(error);
+      })
+      .finally(() => {
+        departure.pending -= 1;
       });
   }
 
@@ -10651,6 +10725,8 @@ export default class Meeting extends StatelessWebexPlugin {
 
     this.stopListeningForMeetingEvents();
 
+    const departure = this.stopLLMForDeparture();
+
     return MeetingUtil.endMeetingForAll(this)
       .then(async (end) => {
         this.meetingFiniteStateMachine.end();
@@ -10694,6 +10770,9 @@ export default class Meeting extends StatelessWebexPlugin {
         });
 
         return Promise.reject(error);
+      })
+      .finally(() => {
+        departure.pending -= 1;
       });
   }
 

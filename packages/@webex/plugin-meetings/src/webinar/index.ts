@@ -66,14 +66,17 @@ const Webinar = WebexPlugin.extend({
   _pendingPracticeSessionDatachannelToken: undefined as string | undefined,
 
   /**
-   * Calls this to clean up listeners
-   * @returns {void}
+   * Retire the practice channel on meeting teardown.
+   * @returns {Promise<void>} The practice channel cleanup.
    */
   cleanUp() {
     this._updatePSDataChannelSequence += 1;
     this._practiceSessionRegistrationRecoveries?.clear();
     this._pendingPracticeSessionDatachannelToken = undefined;
-    this.cleanupPSDataChannel();
+    this._practiceSessionLLMChannelSelected = false;
+
+    // Disconnect errors are logged by cleanupPSDataChannel. Meeting teardown continues.
+    return this.cleanupPSDataChannel({preserveBindings: true}).catch(() => undefined);
   },
 
   /**
@@ -289,7 +292,7 @@ const Webinar = WebexPlugin.extend({
         // Read the main channel after disconnect, since it can be replaced while we wait.
         const mainChannel = meeting?.llmChannel;
 
-        if (mainChannel) {
+        if (mainChannel && !meeting.isLLMRecoveryStopped) {
           if (restoreAnnotation) meeting.annotation.registerChannel(mainChannel);
           if (meeting.voiceaChannel) {
             await meeting.voiceaChannel.switchLLMChannel(mainChannel);
@@ -344,6 +347,9 @@ const Webinar = WebexPlugin.extend({
     const invocationSequence = this._updatePSDataChannelSequence;
 
     const meeting = this.getValidatedWebinarMeeting();
+
+    if (meeting?.isLLMRecoveryStopped) return undefined;
+
     const isPracticeSession = meeting?.isJoined() && this.isJoinPracticeSessionDataChannel();
 
     if (!isPracticeSession) {
@@ -377,6 +383,7 @@ const Webinar = WebexPlugin.extend({
       practiceSessionDatachannelUrl === existingChannel.getDatachannelUrl();
     const isCurrentUpdate = () =>
       invocationSequence === this._updatePSDataChannelSequence &&
+      !meeting.isLLMRecoveryStopped &&
       meeting.isJoined() &&
       this.isJoinPracticeSessionDataChannel() &&
       meeting.locusInfo?.url === url &&
@@ -456,7 +463,9 @@ const Webinar = WebexPlugin.extend({
       registrationRecovery,
     });
     const ownsChannel = () =>
-      this._practiceSessionLLMChannel === psChannel && !this._practiceSessionChannelCleanup;
+      !meeting.isLLMRecoveryStopped &&
+      this._practiceSessionLLMChannel === psChannel &&
+      !this._practiceSessionChannelCleanup;
 
     this._practiceSessionLLMChannel = psChannel;
     psChannel.setRefreshHandler(() =>
