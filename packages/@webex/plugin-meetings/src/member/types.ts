@@ -50,6 +50,7 @@ export interface ParticipantDevice {
   csis: Csi[];
   deviceType: string; // WDM device type, could be "WEB", "TP_ENDPOINT", "MAC" or other things, don't know the full list, so keeping it as string
   intent?: Intent;
+  multiMicPairingType?: string;
   intents: Array<Intent | null>;
   isVideoCallback: boolean;
   mediaSessions: Array<MediaSession>;
