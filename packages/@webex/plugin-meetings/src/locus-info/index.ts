@@ -1704,11 +1704,14 @@ export default class LocusInfo extends EventsScope {
       }
     });
     const isReplaceMembers = ControlsUtils.isNeedReplaceMembers(this.controls, locus.controls);
+    const isSessionSwitched =
+      isReplaceMembers || !!(this.url && locus.url && this.url !== locus.url);
     this.updateLocusInfo(locus);
     this.updateParticipants(
       locus.participants,
       locus.jsSdkMeta?.removedParticipantIds,
-      isReplaceMembers
+      isReplaceMembers,
+      isSessionSwitched
     );
     this.isMeetingActive();
     this.handleOneOnOneEvent(eventType);
@@ -1795,10 +1798,13 @@ export default class LocusInfo extends EventsScope {
    * @memberof LocusInfo
    */
   onDeltaLocus(locus: any) {
+    const hasSessionChanged = ControlsUtils.isNeedReplaceMembers(this.controls, locus.controls);
+    const isSessionSwitched =
+      hasSessionChanged || !!(this.url && locus.url && this.url !== locus.url);
     const isReplaceMembers =
       locus.jsSdkMeta?.forceReplaceMembers !== undefined
         ? locus.jsSdkMeta.forceReplaceMembers
-        : ControlsUtils.isNeedReplaceMembers(this.controls, locus.controls);
+        : hasSessionChanged;
 
     if (isReplaceMembers) {
       // when we're moving between breakouts, Locus sometimes doesn't send us
@@ -1814,7 +1820,8 @@ export default class LocusInfo extends EventsScope {
       this.updateParticipants(
         locus.participants,
         locus.jsSdkMeta?.removedParticipantIds,
-        isReplaceMembers
+        isReplaceMembers,
+        isSessionSwitched
       );
     }
     this.isMeetingActive();
@@ -2146,10 +2153,16 @@ export default class LocusInfo extends EventsScope {
    * @param {Object} participants new participants object
    * @param {Array} removedParticipantIds list of removed participants
    * @param {Boolean} isReplace is replace the whole members
+   * @param {Boolean} isSessionSwitched whether the Locus/session identity changed
    * @returns {Array} updatedParticipants
    * @memberof LocusInfo
    */
-  updateParticipants(participants: object, removedParticipantIds?: string[], isReplace?: boolean) {
+  updateParticipants(
+    participants: object,
+    removedParticipantIds?: string[],
+    isReplace?: boolean,
+    isSessionSwitched = false
+  ) {
     this.emitScoped(
       {
         file: 'locus-info',
@@ -2164,6 +2177,7 @@ export default class LocusInfo extends EventsScope {
         selfId: this.parsedLocus.self && this.parsedLocus.self.selfId,
         hostId: this.parsedLocus.host && this.parsedLocus.host.hostId,
         isReplace,
+        ...(isSessionSwitched ? {isSessionSwitched: true} : {}),
       }
     );
 

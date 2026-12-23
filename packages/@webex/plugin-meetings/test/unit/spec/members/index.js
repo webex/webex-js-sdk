@@ -171,20 +171,23 @@ describe('plugin-meetings', () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
 
         const members = createMembers({url: true});
-        
+
         await members.addMember({email: 'sip:test@cisco.com'});
-        
+
         assert.calledOnce(MembersUtil.isInvalidInvitee);
-        assert.isFalse(MembersUtil.isInvalidInvitee({email: 'sip:test@cisco.com'}), 'SIP email should be valid');
+        assert.isFalse(
+          MembersUtil.isInvalidInvitee({email: 'sip:test@cisco.com'}),
+          'SIP email should be valid'
+        );
       });
 
       it('should skip email validation if skipEmailValidation is true', async () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
 
         const members = createMembers({url: true});
-        
+
         await members.addMember({email: '8618578675309', skipEmailValidation: true});
-        
+
         assert.notCalled(MembersUtil.isInvalidInvitee);
       });
 
@@ -192,9 +195,9 @@ describe('plugin-meetings', () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
 
         const members = createMembers({url: true});
-        
+
         await members.addMember({email: '86185786@ds.com'});
-        
+
         assert.called(MembersUtil.isInvalidInvitee);
       });
 
@@ -202,29 +205,40 @@ describe('plugin-meetings', () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
 
         const members = createMembers({url: true});
-        
+
         await members.addMember({phoneNumber: '+8618578675309', isInternalNumber: false});
-        
+
         assert.calledOnce(MembersUtil.isInvalidInvitee);
-        assert.isFalse(MembersUtil.isInvalidInvitee({ phoneNumber: '+8618578675309', isInternalNumber: false }));
-        assert.isTrue(MembersUtil.isInvalidInvitee({ phoneNumber: '18578675309', isInternalNumber: false }));
-        assert.isFalse(MembersUtil.isInvalidInvitee({phoneNumber: '18578675309', isInternalNumber: true}));
-        assert.isTrue(MembersUtil.isInvalidInvitee({phoneNumber: '+8618578675309', isInternalNumber: true}));
+        assert.isFalse(
+          MembersUtil.isInvalidInvitee({phoneNumber: '+8618578675309', isInternalNumber: false})
+        );
+        assert.isTrue(
+          MembersUtil.isInvalidInvitee({phoneNumber: '18578675309', isInternalNumber: false})
+        );
+        assert.isFalse(
+          MembersUtil.isInvalidInvitee({phoneNumber: '18578675309', isInternalNumber: true})
+        );
+        assert.isTrue(
+          MembersUtil.isInvalidInvitee({phoneNumber: '+8618578675309', isInternalNumber: true})
+        );
       });
 
       it('should not crash if params is undefined', async () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
 
         const members = createMembers({url: true});
-        
+
         try {
           await members.addMember(undefined);
         } catch (err) {
           assert.instanceOf(err, ParameterError);
 
-          assert.equal(err.message, 'The invitee must be defined with either a valid email, emailAddress or phoneNumber property.');
+          assert.equal(
+            err.message,
+            'The invitee must be defined with either a valid email, emailAddress or phoneNumber property.'
+          );
         }
-              
+
         assert.called(MembersUtil.isInvalidInvitee);
       });
     });
@@ -471,6 +485,32 @@ describe('plugin-meetings', () => {
             delta: {added: [], updated: [], removedIds: ['test1']},
             full: {},
             isReplace: false,
+            stageRelevantChanges: {participantIds: ['test1'], panelistDemotedIds: []},
+          }
+        );
+      });
+
+      it('reports participant changes and session switches without changing other event fields', () => {
+        const members = createMembers({url: url1});
+        members.membersCollection.setAll(fakeMembersCollection);
+
+        members.locusParticipantsUpdate({
+          participants: [],
+          removedParticipantIds: ['test1'],
+          isSessionSwitched: true,
+        });
+
+        assert.calledWith(
+          Trigger.trigger,
+          members,
+          {file: 'members', function: 'locusParticipantsUpdate'},
+          EVENT_TRIGGERS.MEMBERS_UPDATE,
+          {
+            delta: {added: [], updated: [], removedIds: ['test1']},
+            full: {},
+            isReplace: false,
+            isSessionSwitched: true,
+            stageRelevantChanges: {participantIds: ['test1'], panelistDemotedIds: []},
           }
         );
       });
@@ -665,7 +705,7 @@ describe('plugin-meetings', () => {
 
         assert.isRejected(members.cancelInviteByMemberId({memberId}));
       });
-      
+
       it('should throw a rejection if memberId is not provided', async () => {
         const members = createMembers({url: url1});
 
@@ -1181,6 +1221,75 @@ describe('plugin-meetings', () => {
       });
     });
 
+    describe('findMemberByCurrentCsi()', () => {
+      [
+        {description: 'minimum unsigned', csi: 1, statusCsis: [1]},
+        {description: 'maximum unsigned', csi: 4294967295, statusCsis: [4294967295]},
+        {description: 'low audio', csi: 2, statusCsis: [2]},
+        {description: 'exact video', csi: 2276691713, statusCsis: [2276691713]},
+        {description: 'corresponding audio', csi: 2276691713, statusCsis: [2276691712]},
+        {description: 'corresponding video', csi: 2276691712, statusCsis: [2276691713]},
+        {description: 'first speaker view', csi: 2276691715, statusCsis: [2276691713]},
+        {description: 'second speaker view', csi: 2276691717, statusCsis: [2276691713]},
+        {description: 'third speaker view', csi: 2276691719, statusCsis: [2276691713]},
+        {description: 'unchanged stereo view', csi: 2276691721, statusCsis: [2276691721]},
+      ].forEach(({description, csi, statusCsis}) => {
+        it(`resolves the ${description} CSI from current status`, () => {
+          const members = createMembers({url: url1});
+          const member = {
+            participant: {
+              state: 'JOINED',
+              status: {csis: statusCsis, videoStatus: 'RECVONLY'},
+            },
+          };
+          members.membersCollection.setAll({unrelated: {participant: {}}, target: member});
+
+          assert.strictEqual(members.findMemberByCurrentCsi(csi), member);
+        });
+      });
+
+      it('prefers an exact match anywhere in the roster over an audio fallback', () => {
+        const members = createMembers({url: url1});
+        const audioMember = {participant: {status: {csis: [2276691712]}}};
+        const videoMember = {participant: {status: {csis: [2276691713]}}};
+        members.membersCollection.setAll({audioMember, videoMember});
+
+        assert.strictEqual(members.findMemberByCurrentCsi(2276691713), videoMember);
+      });
+
+      it('does not resolve obsolete device or historical CSIs', () => {
+        const members = createMembers({url: url1});
+        const member = {
+          participant: {
+            status: {csis: [2782623489]},
+            devices: [{csis: [2426012161]}],
+          },
+        };
+        members.membersCollection.setAll({target: member, empty: {participant: {status: {}}}});
+        members.memberIdByHistoryCsi.set(2426012161, 'target');
+
+        assert.strictEqual(members.findMemberByCurrentCsi(2426012161), undefined);
+        assert.strictEqual(members.findMemberByCsi(2426012161), member);
+      });
+
+      it('does not normalize stereo view as a speaker view', () => {
+        const members = createMembers({url: url1});
+        members.membersCollection.setAll({
+          target: {participant: {status: {csis: [2276691713]}}},
+        });
+
+        assert.strictEqual(members.findMemberByCurrentCsi(2276691721), undefined);
+      });
+
+      [0, -1, 0x100000000, 1.5, NaN, Infinity, undefined].forEach((csi) => {
+        it(`rejects invalid CSI ${csi}`, () => {
+          const members = createMembers({url: url1});
+
+          assert.throws(() => members.findMemberByCurrentCsi(csi), ParameterError);
+        });
+      });
+    });
+
     describe('findMemberByCsi()', () => {
       let members;
 
@@ -1252,10 +1361,7 @@ describe('plugin-meetings', () => {
 
       it('falls back to memberIdByHistoryCsi when CSI is no longer on the current devices', () => {
         members.memberIdByHistoryCsi.set(9999, 'oneWithDevicesWithoutCsis');
-        assert.strictEqual(
-          members.findMemberByCsi(9999),
-          fakeCollection.oneWithDevicesWithoutCsis
-        );
+        assert.strictEqual(members.findMemberByCsi(9999), fakeCollection.oneWithDevicesWithoutCsis);
       });
 
       it('returns undefined when the memberIdByHistoryCsi entry points to a removed member', () => {

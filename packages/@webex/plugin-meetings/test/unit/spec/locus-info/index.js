@@ -4,9 +4,11 @@ import {cloneDeep, forEach} from 'lodash';
 import {assert} from '@webex/test-helper-chai';
 import MockWebex from '@webex/test-helper-mock-webex';
 import {webexTrackingIdSequenceNumbers} from '@webex/webex-core';
-import testUtils from '../../../utils/testUtils';
 import Meetings from '@webex/plugin-meetings';
-import LocusInfo, {createLocusFromHashTreeMessage, findMeetingForHashTreeMessage} from '@webex/plugin-meetings/src/locus-info';
+import LocusInfo, {
+  createLocusFromHashTreeMessage,
+  findMeetingForHashTreeMessage,
+} from '@webex/plugin-meetings/src/locus-info';
 import SelfUtils from '@webex/plugin-meetings/src/locus-info/selfUtils';
 import InfoUtils from '@webex/plugin-meetings/src/locus-info/infoUtils';
 import EmbeddedAppsUtils from '@webex/plugin-meetings/src/locus-info/embeddedAppsUtils';
@@ -16,6 +18,10 @@ import Metrics from '@webex/plugin-meetings/src/metrics';
 import * as HashTreeParserModule from '@webex/plugin-meetings/src/hashTree/hashTreeParser';
 import MeetingsUtil from '@webex/plugin-meetings/src/meetings/util';
 
+import {MEETING_REMOVED_REASON} from '@webex/plugin-meetings/src/constants';
+import BEHAVIORAL_METRICS from '@webex/plugin-meetings/src/metrics/constants';
+import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
+import {self, selfWithInactivity} from './selfConstant';
 import {
   LOCUSINFO,
   RECORDING_STATE,
@@ -29,11 +35,7 @@ import {
   _SIP_BRIDGE_,
   _SPACE_SHARE_,
 } from '../../../../src/constants';
-
-import {self, selfWithInactivity} from './selfConstant';
-import {MEETING_REMOVED_REASON} from '@webex/plugin-meetings/src/constants';
-import BEHAVIORAL_METRICS from '@webex/plugin-meetings/src/metrics/constants';
-import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
+import testUtils from '../../../utils/testUtils';
 
 describe('plugin-meetings', () => {
   describe('LocusInfo index', () => {
@@ -403,9 +405,9 @@ describe('plugin-meetings', () => {
       });
 
       describe('should setup correct locusInfoUpdateCallback when creating HashTreeParser', () => {
-        const OBJECTS_UPDATED = HashTreeParserModule.LocusInfoUpdateType.OBJECTS_UPDATED;
-        const MEETING_ENDED = HashTreeParserModule.LocusInfoUpdateType.MEETING_ENDED;
-        const LOCUS_NOT_FOUND = HashTreeParserModule.LocusInfoUpdateType.LOCUS_NOT_FOUND;
+        const {OBJECTS_UPDATED} = HashTreeParserModule.LocusInfoUpdateType;
+        const {MEETING_ENDED} = HashTreeParserModule.LocusInfoUpdateType;
+        const {LOCUS_NOT_FOUND} = HashTreeParserModule.LocusInfoUpdateType;
 
         let locusInfoUpdateCallback;
         let onDeltaLocusStub;
@@ -428,7 +430,8 @@ describe('plugin-meetings', () => {
             },
           });
 
-          locusInfoUpdateCallback = HashTreeParserStub.firstCall.args[0].callbacks.locusInfoUpdateCallback;
+          locusInfoUpdateCallback =
+            HashTreeParserStub.firstCall.args[0].callbacks.locusInfoUpdateCallback;
 
           assert.isDefined(locusInfoUpdateCallback);
 
@@ -529,7 +532,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'self'}}, data: newSelf}],
           });
 
@@ -556,7 +560,8 @@ describe('plugin-meetings', () => {
           locusInfo.info.isWebinar = true;
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'self'}}, data: newSelf}],
           });
 
@@ -589,7 +594,8 @@ describe('plugin-meetings', () => {
           locusInfo.info.isWebinar = true;
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'self'}}, data: newSelf}],
           });
 
@@ -617,7 +623,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'fullState'}}, data: newFullState}],
           });
 
@@ -635,7 +642,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'info'}}, data: newInfo}],
           });
 
@@ -653,7 +661,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: {elementId: {type: 'links'}}, data: newLinks}],
           });
 
@@ -673,7 +682,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [{htMeta: newLocusHtMeta, data: newLocus}],
           });
 
@@ -706,7 +716,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: newLocusHtMeta,
@@ -753,7 +764,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               // first, a removal of LOCUS object
               {htMeta: {elementId: {type: 'locus'}}, data: null},
@@ -787,7 +799,8 @@ describe('plugin-meetings', () => {
           const newLocusHtMeta = {elementId: {type: 'locus', version: 99}};
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               // first, an update
               {htMeta: newLocusHtMeta, data: newLocus},
@@ -816,7 +829,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               // first, an update
               {htMeta: {elementId: {type: 'locus'}}, data: newLocus1},
@@ -846,7 +860,8 @@ describe('plugin-meetings', () => {
           };
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
           // with 1 participant added, 1 updated, and 1 removed
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {htMeta: {elementId: {type: 'participant', id: 'fake-ht-participant-1'}}, data: null},
               {
@@ -890,7 +905,8 @@ describe('plugin-meetings', () => {
           };
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
           // with 1 participant added, 1 updated, and 1 removed
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {htMeta: {elementId: {type: 'mediashare', id: 'fake-ht-mediaShare-1'}}, data: null},
               {
@@ -923,7 +939,8 @@ describe('plugin-meetings', () => {
           };
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
           // with 1 embedded app added, 1 updated, and 1 removed
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {htMeta: {elementId: {type: 'embeddedapp', id: 'fake-ht-embeddedApp-1'}}, data: null},
               {
@@ -960,7 +977,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'mediashare', id: 'fake-ht-mediaShare-2'}},
@@ -999,7 +1017,8 @@ describe('plugin-meetings', () => {
           };
 
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'controlentry', id: 'control-1'}},
@@ -1027,7 +1046,8 @@ describe('plugin-meetings', () => {
 
         it('should process locus update correctly when CONTROL object is received with no data', () => {
           // simulate an update from the HashTreeParser (normally this would be triggered by incoming locus messages)
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'controlentry', id: 'some-control-id'}},
@@ -1080,12 +1100,17 @@ describe('plugin-meetings', () => {
 
           locusInfoUpdateCallback({updateType: LOCUS_NOT_FOUND});
 
-          assert.calledOnceWithExactly(syncMeetingsStub, {keepOnlyLocusMeetings: false, skipHashTreeSync: true});
+          assert.calledOnceWithExactly(syncMeetingsStub, {
+            keepOnlyLocusMeetings: false,
+            skipHashTreeSync: true,
+          });
         });
 
         it('should handle LOCUS_NOT_FOUND and log error if syncMeetings fails', async () => {
           const syncError = new Error('sync failed');
-          const syncMeetingsStub = sinon.stub(locusInfo.webex.meetings, 'syncMeetings').rejects(syncError);
+          const syncMeetingsStub = sinon
+            .stub(locusInfo.webex.meetings, 'syncMeetings')
+            .rejects(syncError);
           const logErrorStub = LoggerProxy.logger.error?.isSinonProxy
             ? LoggerProxy.logger.error
             : sinon.stub(LoggerProxy.logger, 'error');
@@ -1094,23 +1119,24 @@ describe('plugin-meetings', () => {
 
           locusInfoUpdateCallback({updateType: LOCUS_NOT_FOUND});
 
-          assert.calledOnceWithExactly(syncMeetingsStub, {keepOnlyLocusMeetings: false, skipHashTreeSync: true});
+          assert.calledOnceWithExactly(syncMeetingsStub, {
+            keepOnlyLocusMeetings: false,
+            skipHashTreeSync: true,
+          });
 
           // wait for the promise rejection to be handled
           await testUtils.flushPromises();
 
           assert.calledOnce(logErrorStub);
-          assert.match(
-            logErrorStub.firstCall.args[0],
-            /syncMeetings failed after LOCUS_NOT_FOUND/
-          );
+          assert.match(logErrorStub.firstCall.args[0], /syncMeetings failed after LOCUS_NOT_FOUND/);
         });
 
         it('should set forceReplaceMembers to true on the first update for a locusUrl (initializedFromHashTree is false)', () => {
           const createdHashTreeParser = locusInfo.hashTreeParsers.get('fake-locus-url');
           createdHashTreeParser.initializedFromHashTree = false;
 
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'self'}},
@@ -1125,7 +1151,8 @@ describe('plugin-meetings', () => {
         });
 
         it('should set forceReplaceMembers to false on subsequent updates (initializedFromHashTree is true)', () => {
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'self'}},
@@ -1141,7 +1168,8 @@ describe('plugin-meetings', () => {
         it('should copy participant data to self when participant matches self identity and state is LEFT with reason MOVED', () => {
           locusInfo.self = {id: 'fake-self', identity: 'user-123'};
 
-          locusInfoUpdateCallback({updateType: OBJECTS_UPDATED,
+          locusInfoUpdateCallback({
+            updateType: OBJECTS_UPDATED,
             updatedObjects: [
               {
                 htMeta: {elementId: {type: 'participant', id: 99}},
@@ -1628,9 +1656,11 @@ describe('plugin-meetings', () => {
 
       it('should update the breakout state', () => {
         locusInfo.emitScoped = sinon.stub();
-        let tmpStub = sinon.stub(SelfUtils, 'getReplacedBreakoutMoveId').returns('breakoutMoveId');
+        const tmpStub = sinon
+          .stub(SelfUtils, 'getReplacedBreakoutMoveId')
+          .returns('breakoutMoveId');
         newControls.breakout = {breakout: {}};
-        let selfInfo = {};
+        const selfInfo = {};
 
         locusInfo.updateControls(newControls, selfInfo);
 
@@ -1651,7 +1681,7 @@ describe('plugin-meetings', () => {
       it('should update the interpretation state', () => {
         locusInfo.emitScoped = sinon.stub();
         newControls.interpretation = {siLanguages: [{languageCode: 20, languageName: 'en'}]};
-        let selfInfo = {};
+        const selfInfo = {};
 
         locusInfo.updateControls(newControls, selfInfo);
 
@@ -3386,15 +3416,13 @@ describe('plugin-meetings', () => {
       let HashTreeParserStub;
 
       beforeEach(() => {
-        HashTreeParserStub = sinon
-          .stub(HashTreeParserModule, 'default')
-          .returns({
-            initializeFromMessage: sinon.stub().resolves(),
-            initializeFromGetLociResponse: sinon.stub().resolves(),
-            state: 'active',
-            stop: sinon.stub(),
-            handleMessage: sinon.stub(),
-          });
+        HashTreeParserStub = sinon.stub(HashTreeParserModule, 'default').returns({
+          initializeFromMessage: sinon.stub().resolves(),
+          initializeFromGetLociResponse: sinon.stub().resolves(),
+          state: 'active',
+          stop: sinon.stub(),
+          handleMessage: sinon.stub(),
+        });
       });
 
       const setupParserViaInitialSetup = async (locusUrl = 'http://locus-url-A.com') => {
@@ -3439,7 +3467,14 @@ describe('plugin-meetings', () => {
             {
               htMeta: {elementId: {type: 'Self'}},
               data: {
-                devices: [{url: 'http://device-url.com', replaces: [{locusUrl: 'http://locus-url-A.com', replacedAt: '2026-01-01T00:00:00Z'}]}],
+                devices: [
+                  {
+                    url: 'http://device-url.com',
+                    replaces: [
+                      {locusUrl: 'http://locus-url-A.com', replacedAt: '2026-01-01T00:00:00Z'},
+                    ],
+                  },
+                ],
               },
             },
           ],
@@ -3451,7 +3486,10 @@ describe('plugin-meetings', () => {
           stateElementsMessage: message,
         });
 
-        assert.equal(locusInfo.hashTreeParsers.get('http://locus-url-A.com').replacedAt, '2026-01-01T00:00:00Z');
+        assert.equal(
+          locusInfo.hashTreeParsers.get('http://locus-url-A.com').replacedAt,
+          '2026-01-01T00:00:00Z'
+        );
       });
 
       it('should not set replacedAt on existing entries when replacedAt is not provided', async () => {
@@ -3525,7 +3563,10 @@ describe('plugin-meetings', () => {
 
       it('should create a new parser when no entry exists for locusUrl and metadata has visibleDataSets', () => {
         // set up an existing parser for a different url
-        locusInfo.hashTreeParsers.set(locusUrlA, {parser: createMockParser(), initializedFromHashTree: true});
+        locusInfo.hashTreeParsers.set(locusUrlA, {
+          parser: createMockParser(),
+          initializedFromHashTree: true,
+        });
 
         const message = {
           locusUrl: locusUrlB,
@@ -3542,7 +3583,10 @@ describe('plugin-meetings', () => {
       });
 
       it('should return true when no entry exists even if no metadata is available', () => {
-        locusInfo.hashTreeParsers.set(locusUrlA, {parser: createMockParser(), initializedFromHashTree: true});
+        locusInfo.hashTreeParsers.set(locusUrlA, {
+          parser: createMockParser(),
+          initializedFromHashTree: true,
+        });
         const parserA = locusInfo.hashTreeParsers.get(locusUrlA).parser;
 
         const message = {
@@ -3565,7 +3609,11 @@ describe('plugin-meetings', () => {
       it('should resume a stopped parser when replaces info is newer', () => {
         const parserA = createMockParser('stopped');
         const parserB = createMockParser('active');
-        locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, replacedAt: '2026-01-01T00:00:00Z', initializedFromHashTree: true});
+        locusInfo.hashTreeParsers.set(locusUrlA, {
+          parser: parserA,
+          replacedAt: '2026-01-01T00:00:00Z',
+          initializedFromHashTree: true,
+        });
         locusInfo.hashTreeParsers.set(locusUrlB, {parser: parserB, initializedFromHashTree: true});
 
         const message = {
@@ -3589,14 +3637,16 @@ describe('plugin-meetings', () => {
       it('should not resume a stopped parser when replaces info is not newer', () => {
         const parserA = createMockParser('stopped');
         const parserB = createMockParser('active');
-        locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, replacedAt: '2026-03-01T00:00:00Z', initializedFromHashTree: true});
+        locusInfo.hashTreeParsers.set(locusUrlA, {
+          parser: parserA,
+          replacedAt: '2026-03-01T00:00:00Z',
+          initializedFromHashTree: true,
+        });
         locusInfo.hashTreeParsers.set(locusUrlB, {parser: parserB, initializedFromHashTree: true});
 
         const message = {
           locusUrl: locusUrlA,
-          locusStateElements: [
-            createSelfElementWithReplaces(locusUrlB, '2026-01-01T00:00:00Z'),
-          ],
+          locusStateElements: [createSelfElementWithReplaces(locusUrlB, '2026-01-01T00:00:00Z')],
           dataSets: [{name: 'dataset1', url: 'test-url'}],
         };
 
@@ -3647,7 +3697,10 @@ describe('plugin-meetings', () => {
       });
 
       it('should pass replacedAt from replaces to createHashTreeParser when creating a new parser', () => {
-        locusInfo.hashTreeParsers.set(locusUrlA, {parser: createMockParser(), initializedFromHashTree: true});
+        locusInfo.hashTreeParsers.set(locusUrlA, {
+          parser: createMockParser(),
+          initializedFromHashTree: true,
+        });
 
         const message = {
           locusUrl: locusUrlB,
@@ -3672,7 +3725,12 @@ describe('plugin-meetings', () => {
       it('should call handleHashTreeParserSwitch and not call handleMessage if parser was switched', () => {
         const locusUrlA = 'http://locus-url-A.com';
         const locusUrlB = 'http://locus-url-B.com';
-        const parserA = {state: 'stopped', handleMessage: sinon.stub(), resume: sinon.stub(), stop: sinon.stub()};
+        const parserA = {
+          state: 'stopped',
+          handleMessage: sinon.stub(),
+          resume: sinon.stub(),
+          stop: sinon.stub(),
+        };
         locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, initializedFromHashTree: true});
 
         // message for a stopped parser without replaces -> handleHashTreeParserSwitch returns true
@@ -3864,7 +3922,10 @@ describe('plugin-meetings', () => {
 
         it('should create a new parser and initialize it when no entry exists for the locusUrl', () => {
           // existing parser for a different url so hashTreeParsers.size > 0
-          locusInfo.hashTreeParsers.set(locusUrlA, {parser: createMockApiParser(), initializedFromHashTree: true});
+          locusInfo.hashTreeParsers.set(locusUrlA, {
+            parser: createMockApiParser(),
+            initializedFromHashTree: true,
+          });
 
           const locus = createLocusWithReplaces(locusUrlB, locusUrlA, '2026-01-01T00:00:00Z');
           sinon.stub(locusInfo, 'handleLocusDelta');
@@ -3884,8 +3945,15 @@ describe('plugin-meetings', () => {
         it('should reactivate a stopped parser when replaces info is newer', () => {
           const parserA = createMockApiParser('stopped');
           const parserB = createMockApiParser('active');
-          locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, replacedAt: '2026-01-01T00:00:00Z', initializedFromHashTree: true});
-          locusInfo.hashTreeParsers.set(locusUrlB, {parser: parserB, initializedFromHashTree: true});
+          locusInfo.hashTreeParsers.set(locusUrlA, {
+            parser: parserA,
+            replacedAt: '2026-01-01T00:00:00Z',
+            initializedFromHashTree: true,
+          });
+          locusInfo.hashTreeParsers.set(locusUrlB, {
+            parser: parserB,
+            initializedFromHashTree: true,
+          });
 
           const locus = createLocusWithReplaces(locusUrlA, locusUrlB, '2026-02-01T00:00:00Z');
 
@@ -3901,8 +3969,15 @@ describe('plugin-meetings', () => {
         it('should not reactivate a stopped parser when replaces info is not newer', () => {
           const parserA = createMockApiParser('stopped');
           const parserB = createMockApiParser('active');
-          locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, replacedAt: '2026-03-01T00:00:00Z', initializedFromHashTree: true});
-          locusInfo.hashTreeParsers.set(locusUrlB, {parser: parserB, initializedFromHashTree: true});
+          locusInfo.hashTreeParsers.set(locusUrlA, {
+            parser: parserA,
+            replacedAt: '2026-03-01T00:00:00Z',
+            initializedFromHashTree: true,
+          });
+          locusInfo.hashTreeParsers.set(locusUrlB, {
+            parser: parserB,
+            initializedFromHashTree: true,
+          });
 
           const locus = createLocusWithReplaces(locusUrlA, locusUrlB, '2026-01-01T00:00:00Z');
 
@@ -3914,7 +3989,10 @@ describe('plugin-meetings', () => {
 
         it('should not reactivate a stopped parser when no replaces info is available', () => {
           const parserA = createMockApiParser('stopped');
-          locusInfo.hashTreeParsers.set(locusUrlA, {parser: parserA, initializedFromHashTree: true});
+          locusInfo.hashTreeParsers.set(locusUrlA, {
+            parser: parserA,
+            initializedFromHashTree: true,
+          });
 
           const locus = createLocusWithoutReplaces(locusUrlA);
 
@@ -3962,19 +4040,25 @@ describe('plugin-meetings', () => {
 
       it('should await each parsers syncAllDatasets sequentially', async () => {
         const callOrder = [];
-        const parser1 = {syncAllDatasets: sinon.stub().callsFake(() => {
-          callOrder.push('start1');
-          return new Promise((resolve) => {
-            setTimeout(() => {
-              callOrder.push('end1');
-              resolve();
-            }, 100);
-          });
-        })};
-        const parser2 = {syncAllDatasets: sinon.stub().callsFake(() => {
-          callOrder.push('start2');
-          return Promise.resolve();
-        })};
+        const parser1 = {
+          syncAllDatasets: sinon.stub().callsFake(() => {
+            callOrder.push('start1');
+
+            return new Promise((resolve) => {
+              setTimeout(() => {
+                callOrder.push('end1');
+                resolve();
+              }, 100);
+            });
+          }),
+        };
+        const parser2 = {
+          syncAllDatasets: sinon.stub().callsFake(() => {
+            callOrder.push('start2');
+
+            return Promise.resolve();
+          }),
+        };
         locusInfo.hashTreeParsers.set('url1', {parser: parser1});
         locusInfo.hashTreeParsers.set('url2', {parser: parser2});
 
@@ -4857,7 +4941,7 @@ describe('plugin-meetings', () => {
         })
       );
 
-      it(`applyLocusDeltaData - handles the case when we get FULL DTO when we asked for DELTA DTO`, async () => {
+      it('applyLocusDeltaData - handles the case when we get FULL DTO when we asked for DELTA DTO', async () => {
         const {DESYNC} = LocusDeltaParser.loci;
         const fakeFullLocusDto = {someStuff: 'data'}; // non-empty DTO, without baseSequence
         const meeting = {
@@ -4946,7 +5030,7 @@ describe('plugin-meetings', () => {
           jsSdkMeta: {forceReplaceMembers: true, removedParticipantIds: []},
         });
 
-        assert.calledOnceWithExactly(locusInfo.updateParticipants, [], [], true);
+        assert.calledOnceWithExactly(locusInfo.updateParticipants, [], [], true, false);
       });
 
       it('should fall back to isNeedReplaceMembers when forceReplaceMembers is not in jsSdkMeta', () => {
@@ -4958,7 +5042,47 @@ describe('plugin-meetings', () => {
         locusInfo.onDeltaLocus({participants: []});
 
         // without jsSdkMeta.forceReplaceMembers, uses ControlsUtils.isNeedReplaceMembers result (false by default)
-        assert.calledOnceWithExactly(locusInfo.updateParticipants, [], undefined, false);
+        assert.calledOnceWithExactly(locusInfo.updateParticipants, [], undefined, false, false);
+      });
+
+      [
+        {
+          description: 'a breakout session changes',
+          oldControls: {breakout: {groupId: 'group', sessionId: 'main'}},
+          newControls: {breakout: {groupId: 'group', sessionId: 'breakout'}},
+          oldUrl: 'https://example.com/locus/main',
+          newUrl: 'https://example.com/locus/main',
+        },
+        {
+          description: 'the Locus URL changes',
+          oldControls: {},
+          newControls: {},
+          oldUrl: 'https://example.com/locus/main',
+          newUrl: 'https://example.com/locus/breakout',
+        },
+      ].forEach(({description, oldControls, newControls, oldUrl, newUrl}) => {
+        it(`reports a session switch when ${description}, even without roster replacement`, () => {
+          locusInfo.controls = oldControls;
+          locusInfo.url = oldUrl;
+          sinon.stub(locusInfo, 'mergeParticipants');
+          sinon.stub(locusInfo, 'updateLocusInfo').callsFake(() => {
+            locusInfo.controls = newControls;
+            locusInfo.url = newUrl;
+
+            return true;
+          });
+          sinon.stub(locusInfo, 'updateParticipants');
+          sinon.stub(locusInfo, 'isMeetingActive');
+
+          locusInfo.onDeltaLocus({
+            url: newUrl,
+            controls: newControls,
+            participants: [],
+            jsSdkMeta: {forceReplaceMembers: false},
+          });
+
+          assert.calledOnceWithExactly(locusInfo.updateParticipants, [], undefined, false, true);
+        });
       });
 
       it('should not call updateParticipants when updateLocusInfo returns false', () => {
@@ -4989,7 +5113,11 @@ describe('plugin-meetings', () => {
         {forceReplaceMembers: false, selfInParticipants: false, expectedSelfCopied: false},
         {forceReplaceMembers: false, selfInParticipants: true, expectedSelfCopied: false},
       ].forEach(({forceReplaceMembers, selfInParticipants, expectedSelfCopied}) => {
-        it(`should ${expectedSelfCopied ? '' : 'not '}copy self into participants when forceReplaceMembers=${forceReplaceMembers} and self ${selfInParticipants ? 'is' : 'is not'} in participants`, () => {
+        it(`should ${
+          expectedSelfCopied ? '' : 'not '
+        }copy self into participants when forceReplaceMembers=${forceReplaceMembers} and self ${
+          selfInParticipants ? 'is' : 'is not'
+        } in participants`, () => {
           const self = {identity: 'selfId', state: 'JOINED', devices: [], status: {}};
           const participant = {identity: selfInParticipants ? 'selfId' : 'other'};
           const locus = {
@@ -5310,7 +5438,7 @@ describe('plugin-meetings', () => {
           it('sends client event correctly for state = inactive', () => {
             locusInfo.parsedLocus = {
               fullState: {
-                type: type,
+                type,
               },
             };
 
@@ -5337,7 +5465,7 @@ describe('plugin-meetings', () => {
             locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
             locusInfo.parsedLocus = {
               fullState: {
-                type: type,
+                type,
               },
               self: {
                 state: MEETING_STATE.STATES.DECLINED,
@@ -5362,7 +5490,7 @@ describe('plugin-meetings', () => {
             locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
             locusInfo.parsedLocus = {
               fullState: {
-                type: type,
+                type,
               },
               self: {
                 state: MEETING_STATE.STATES.LEFT,
@@ -5434,7 +5562,7 @@ describe('plugin-meetings', () => {
           },
           self: {
             removed: true,
-          }
+          },
         };
 
         locusInfo.isMeetingActive();
@@ -5464,7 +5592,7 @@ describe('plugin-meetings', () => {
             },
             self: {
               removed: true,
-            }
+            },
           };
 
           locusInfo.isMeetingActive();
@@ -5507,18 +5635,33 @@ describe('plugin-meetings', () => {
         });
 
         [
-          {reason: 'CALL_INACTIVE', setup: () => {
-            locusInfo.parsedLocus = {fullState: {type: _CALL_}};
-            locusInfo.fullState = {state: LOCUS.STATE.INACTIVE};
-          }},
-          {reason: 'PARTNER_LEFT', setup: () => {
-            locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
-            locusInfo.parsedLocus = {fullState: {type: _CALL_}, self: {state: MEETING_STATE.STATES.JOINED}};
-          }},
-          {reason: 'SELF_LEFT', setup: () => {
-            locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
-            locusInfo.parsedLocus = {fullState: {type: _CALL_}, self: {state: MEETING_STATE.STATES.LEFT}};
-          }},
+          {
+            reason: 'CALL_INACTIVE',
+            setup: () => {
+              locusInfo.parsedLocus = {fullState: {type: _CALL_}};
+              locusInfo.fullState = {state: LOCUS.STATE.INACTIVE};
+            },
+          },
+          {
+            reason: 'PARTNER_LEFT',
+            setup: () => {
+              locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
+              locusInfo.parsedLocus = {
+                fullState: {type: _CALL_},
+                self: {state: MEETING_STATE.STATES.JOINED},
+              };
+            },
+          },
+          {
+            reason: 'SELF_LEFT',
+            setup: () => {
+              locusInfo.getLocusPartner = sinon.stub().returns({state: MEETING_STATE.STATES.LEFT});
+              locusInfo.parsedLocus = {
+                fullState: {type: _CALL_},
+                self: {state: MEETING_STATE.STATES.LEFT},
+              };
+            },
+          },
         ].forEach(({reason, setup}) => {
           it(`sends joinInProgress=true in client event for ${reason} when suspended`, () => {
             locusInfo.suspendDestroyMeeting(true);

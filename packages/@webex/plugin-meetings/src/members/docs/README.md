@@ -148,6 +148,21 @@ module requires `member-model` and `locus-http`.
 
 Compatibility notes:
 
+- Locus-driven `members:update` events can include `stageRelevantChanges`, with
+  `participantIds` for leave, lobby, device-count, device-CSI, and unpaired-device
+  transitions, plus `panelistDemotedIds` for loss of both panelist and moderator eligibility.
+  These are triggers to test eligibility, not removal instructions. Role demotion applies to
+  stage cleanup only in converged webinars and webcasts. The field is absent when both arrays
+  are empty and on `reportMembersUpdated` events. `isSessionSwitched: true` identifies changes
+  to the session identity separately from roster replacement. Consumers must skip stage cleanup
+  for those events. Classification compares old and new participant projections before emitting
+  the event and preserves the existing processor and relation-update order.
+- `findMemberByCurrentCsi(csi)` resolves a nonzero unsigned 32-bit CSI from current
+  `participant.status.csis` across the roster. It normalizes multisource speaker views before
+  exact lookup, then tries corresponding audio CSIs. It does not use device CSIs or historical
+  mappings. An unresolved valid CSI returns `undefined`; invalid input throws `ParameterError`.
+  This lookup does not decide joined state or stage eligibility. The existing
+  `findMemberByCsi()` retains its historical behavior.
 - Prefer additive options and payload fields. Preserve method/event names, rejection semantics, and
   cleanup timing; route public changes through the owning `Meeting` object, because `src/index.ts`
   does not export `Members` and applications reach it as `meeting.members`.

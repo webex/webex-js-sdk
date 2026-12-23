@@ -163,6 +163,9 @@ only as `meeting.locusInfo`. Contract ID `locus-info-projection` is indexed in t
 
 Compatibility notes:
 
+- Participant updates include optional `isSessionSwitched: true` when the Locus URL or
+  breakout group/session changes. This is computed before controls are updated and is independent
+  of `jsSdkMeta.forceReplaceMembers`. A forced roster replacement alone is not a session switch.
 - Prefer additive options and payload fields. Preserve method and event names, rejection semantics,
   and cleanup timing. The module is internal: change its surface together with its callers in
   `src/meeting/index.ts`, `src/meeting/util.ts`, and `src/meetings/index.ts`, not through
