@@ -1,6 +1,6 @@
 import sha256 from 'crypto-js/sha256';
 
-import {union, forEach, isString} from 'lodash';
+import {union, forEach, isString, isFunction} from 'lodash';
 import WebexPlugin from '../webex-plugin';
 
 import METRICS from '../metrics';
@@ -8,6 +8,7 @@ import ServiceCatalog from './service-catalog';
 import ServiceRegistry from './service-registry';
 import ServiceState from './service-state';
 import fedRampServices from './service-fed-ramp';
+import {CATALOG_INIT_TIMEOUT, finishCatalogInit} from './catalog-init';
 import {COMMERCIAL_ALLOWED_DOMAINS, U2C_CACHE_BUSTER_PARAM} from '../constants';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
@@ -61,6 +62,9 @@ const Services = WebexPlugin.extend({
   },
 
   session: {
+    /** Safe details of a failed catalog request during gated startup. */
+    catalogInitError: 'object',
+
     /**
      * Becomes `true` once the initial catalog collection has completed
      * (successfully or otherwise) and any in-flight credentials refresh has
@@ -1399,13 +1403,15 @@ const Services = WebexPlugin.extend({
   /**
    * Make the initial requests to collect the root catalogs.
    *
+   * @param {Function} [recordFailure] - Records a failed stage of gated startup.
    * @returns {Promise<void, Error>} - Errors if the token is unavailable.
    */
-  initServiceCatalogs() {
+  initServiceCatalogs(recordFailure) {
     this.logger.info('services: initializing initial service catalogs');
 
     // Destructure the credentials plugin.
     const {credentials} = this.webex;
+    const reportFailure = isFunction(recordFailure) ? recordFailure : undefined;
     const catalog = this._getCatalog();
 
     // Init a promise chain. Must be done as a Promise.resolve() to allow
@@ -1416,6 +1422,11 @@ const Services = WebexPlugin.extend({
         .then(() => credentials.getOrgId())
         // Begin collecting the preauth/limited catalog.
         .then((orgId) => this.collectPreauthCatalog({orgId}))
+        .catch((error) => {
+          reportFailure?.('preauth', error);
+
+          throw error;
+        })
         .then(() => {
           // Validate if the token is authorized.
           if (credentials.canAuthorize) {
@@ -1427,7 +1438,8 @@ const Services = WebexPlugin.extend({
               .then(() => {
                 catalog.isReady = true;
               })
-              .catch(() => {
+              .catch((error) => {
+                reportFailure?.('postauth', error);
                 this.initFailed = true;
                 this.logger.warn('services: cannot retrieve postauth catalog');
               });
@@ -1448,9 +1460,10 @@ const Services = WebexPlugin.extend({
    * under them.
    *
    * @private
+   * @param {Function} [beforeReady] - Publishes startup results before the ready event.
    * @returns {Promise<void>}
    */
-  async _finalizeReady() {
+  async _finalizeReady(beforeReady) {
     const {credentials} = this.webex;
 
     if (credentials && credentials.isRefreshing) {
@@ -1459,6 +1472,7 @@ const Services = WebexPlugin.extend({
       });
     }
 
+    beforeReady?.();
     this.ready = true;
   },
 
@@ -1478,7 +1492,12 @@ const Services = WebexPlugin.extend({
 
     return new Promise((_, reject) => {
       setTimeout(
-        () => reject(new Error(`services: init timed out after ${initTimeoutMs}ms`)),
+        () =>
+          reject(
+            Object.assign(new Error(`services: init timed out after ${initTimeoutMs}ms`), {
+              code: CATALOG_INIT_TIMEOUT,
+            })
+          ),
         initTimeoutMs
       );
     });
@@ -1605,14 +1624,12 @@ const Services = WebexPlugin.extend({
         // `initServiceCatalogs` marks the catalog ready internally once the
         // postauth catalog is collected - even if it loses the timeout race
         // below, so a slow fetch still eventually flips `catalog.isReady`.
-        Promise.race([this.initServiceCatalogs(), this._makeInitTimeout()])
-          .catch((error) => {
-            this.initFailed = true;
-            this.logger.error(
-              `services: failed to init initial services when credentials available, ${error?.message}`
-            );
-          })
-          .finally(() => this._finalizeReady());
+        await finishCatalogInit(
+          this,
+          (recordFailure) => this.initServiceCatalogs(recordFailure),
+          'startup',
+          'services: failed to init initial services when credentials available'
+        );
       } else {
         const {email} = this.webex.config;
 
@@ -1639,17 +1656,12 @@ const Services = WebexPlugin.extend({
           );
           this._finalizeReady();
         } else {
-          Promise.race([
-            this.collectPreauthCatalog(email ? {email} : undefined),
-            this._makeInitTimeout(),
-          ])
-            .catch((error) => {
-              this.initFailed = true;
-              this.logger.error(
-                `services: failed to init initial services when no credentials available, ${error?.message}`
-              );
-            })
-            .finally(() => this._finalizeReady());
+          await finishCatalogInit(
+            this,
+            () => this.collectPreauthCatalog(email ? {email} : undefined),
+            'preauth',
+            'services: failed to init initial services when no credentials available'
+          );
         }
       }
     });
