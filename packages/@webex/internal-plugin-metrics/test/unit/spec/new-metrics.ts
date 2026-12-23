@@ -30,6 +30,115 @@ describe('internal-plugin-metrics', () => {
       },
     });
 
+  describe('authAttempt', () => {
+    const data = {
+      activeCorrelationId: 'attempt-id',
+      signInSignUpType: 'sign-in' as const,
+      method: 'social' as const,
+      oauthProvider: 'google',
+      sendAuthAnalyzerEvents: false,
+    };
+    const id = data.activeCorrelationId;
+    let authAttempt: SourceNewMetrics['authAttempt'];
+
+    beforeEach(() => {
+      authAttempt = mockWebex(SourceNewMetrics).internal.newMetrics.authAttempt;
+    });
+
+    it('copies the attempt and keeps it on its own SDK instance', () => {
+      const otherAttempt = mockWebex(SourceNewMetrics).internal.newMetrics.authAttempt;
+      const input = {...data, additionalField: true};
+
+      assert.isUndefined(authAttempt.snapshot());
+      const snapshot = authAttempt.begin(input);
+      input.oauthProvider = 'apple';
+
+      assert.deepEqual(snapshot, data);
+      assert.isTrue(Object.isFrozen(snapshot));
+      assert.strictEqual(authAttempt.snapshot(), snapshot);
+      assert.isUndefined(otherAttempt.snapshot());
+    });
+
+    it('replaces the active attempt and ignores an earlier ID', () => {
+      authAttempt.begin(data);
+      const next = {
+        activeCorrelationId: 'replacement-id',
+        signInSignUpType: 'sign-up' as const,
+        method: 'enterprise' as const,
+      };
+      const snapshot = authAttempt.begin({...next, oauthProvider: 'google'});
+
+      assert.isUndefined(authAttempt.update(id, {method: 'social'}));
+      assert.isUndefined(authAttempt.take(id));
+      assert.deepEqual(snapshot, next);
+      assert.strictEqual(authAttempt.snapshot(), snapshot);
+    });
+
+    it('updates only the attempt metadata and keeps the previous snapshot', () => {
+      const previous = authAttempt.begin(data);
+      const patch = {
+        signInSignUpType: 'sign-up' as const,
+        oauthProvider: 'apple',
+        activeCorrelationId: 'different-id',
+        sendAuthAnalyzerEvents: true,
+      };
+      const next = authAttempt.update(id, patch);
+
+      assert.deepEqual(next, {...data, signInSignUpType: 'sign-up', oauthProvider: 'apple'});
+      assert.deepEqual(previous, data);
+      assert.isTrue(Object.isFrozen(next));
+      assert.strictEqual(authAttempt.snapshot(), next);
+      assert.strictEqual(authAttempt.update(id, {}), next);
+    });
+
+    it('clears the provider when the method changes from social', () => {
+      authAttempt.begin(data);
+
+      const next = authAttempt.update(id, {method: 'idbroker', oauthProvider: 'apple'});
+
+      assert.deepEqual(next, {
+        activeCorrelationId: id,
+        signInSignUpType: 'sign-in',
+        method: 'idbroker',
+        sendAuthAnalyzerEvents: false,
+      });
+    });
+
+    it('clears the method when the caller passes undefined', () => {
+      authAttempt.begin(data);
+
+      const next = authAttempt.update(id, {method: undefined});
+
+      assert.deepEqual(next, {
+        activeCorrelationId: id,
+        signInSignUpType: 'sign-in',
+        sendAuthAnalyzerEvents: false,
+      });
+    });
+
+    it('clears the provider when the caller passes undefined', () => {
+      authAttempt.begin(data);
+
+      const next = authAttempt.update(id, {oauthProvider: undefined});
+
+      assert.deepEqual(next, {
+        activeCorrelationId: id,
+        signInSignUpType: 'sign-in',
+        method: 'social',
+        sendAuthAnalyzerEvents: false,
+      });
+    });
+
+    it('takes the matching snapshot once and clears it', () => {
+      const snapshot = authAttempt.begin(data);
+
+      assert.strictEqual(authAttempt.take(id), snapshot);
+      assert.isUndefined(authAttempt.snapshot());
+      assert.isUndefined(authAttempt.take(id));
+      assert.isUndefined(authAttempt.update(id, {method: 'idbroker'}));
+    });
+  });
+
   describe('check submitClientEvent, submitFeatureEvent when webex is not ready', () => {
     let webex;
     //@ts-ignore

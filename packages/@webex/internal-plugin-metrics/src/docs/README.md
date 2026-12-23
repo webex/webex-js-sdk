@@ -166,6 +166,13 @@ This module references child behavior by contract identifier only: `call-diagnos
 | Named exports — classes, utilities, config and types | Workspace siblings                    | Removing a named export is breaking for the monorepo                                                         | `src/index.ts`             |
 | Network telemetry configuration            | First party clients                            | `enabled` defaults to false; `intervalMs` defaults to ten minutes and falls back to it when not a positive finite number | `src/config.js`     |
 
+`webex.internal.newMetrics.authAttempt` keeps one active attempt per SDK instance.
+`begin(data)` replaces the active attempt and returns a frozen copy. `snapshot()` reads
+the current copy. `update(id, patch)` changes only the flow type, method, and provider.
+Omitted fields keep their values. Pass `undefined` to clear the method or provider.
+The provider is present only for the social method. `take(id)` returns and clears
+the matching attempt. An ID mismatch leaves the active attempt unchanged.
+
 Network request telemetry is disabled by default. Enable it with
 `metrics.networkTelemetry.enabled: true`. When enabled, the metrics plugin summarizes requests made
 through the Webex SDK request pipeline. The reporting interval is configurable with
