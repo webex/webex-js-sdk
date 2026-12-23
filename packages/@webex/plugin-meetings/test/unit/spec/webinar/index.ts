@@ -1,4 +1,5 @@
 import {assert} from '@webex/test-helper-chai';
+import {EventEmitter} from 'events';
 import LoggerProxy from '@webex/plugin-meetings/src/common/logs/logger-proxy';
 import Webinar from '@webex/plugin-meetings/src/webinar';
 import MockWebex from '@webex/test-helper-mock-webex';
@@ -431,7 +432,11 @@ describe('plugin-meetings', () => {
             processRelayEvent: sinon.stub(),
             processLocusLLMEvent: sinon.stub(),
             handleLLMOnline: sinon.stub(),
-            llmChannel: createMockLLMChannel(),
+            llmChannel: createMockLLMChannel({isConnected: sinon.stub().returns(true)}),
+            getActiveMainLLMChannel: () =>
+              meeting.llmChannel.isConnected() && !meeting.llmChannel.isRegistrationRetryStopped()
+                ? meeting.llmChannel
+                : undefined,
             voiceaChannel: mockVoiceaChannel,
             startTranscriptionIfNeeded: sinon.stub(),
             annotation: {registerChannel: sinon.stub()},
@@ -541,39 +546,73 @@ describe('plugin-meetings', () => {
           assert.calledOnceWithExactly(meeting.startTranscriptionIfNeeded);
         });
 
-        it('switches voicea to main channel even when not connected (defers caption restoration)', async () => {
-          meeting.llmChannel.isConnected.returns(false);
+        it('restores consumers once when the same main channel reauthorizes after practice ends', async () => {
+          const mainChannel = meeting.llmChannel;
+          mainChannel.isConnected.returns(false);
+          webinar._practiceSessionLLMChannelSelected = true;
 
           await webinar.cleanupPSDataChannel();
+          await webinar.restoreMainLLMConsumersAfterReconnect();
 
-          // Should still switch voicea to main channel - switchLLMChannel handles
-          // the deferred case by registering an 'online' listener
-          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, meeting.llmChannel);
-          // Should still disconnect the practice session channel
+          assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
           assert.calledOnce(mockPSChannel.disconnect);
+          assert.notCalled(meeting.annotation.registerChannel);
+          assert.notCalled(mockVoiceaChannel.switchLLMChannel);
+          assert.notCalled(meeting.startTranscriptionIfNeeded);
+
+          mainChannel.isConnected.returns(true);
+          await webinar.restoreMainLLMConsumersAfterReconnect();
+          await webinar.restoreMainLLMConsumersAfterReconnect();
+
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, mainChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, mainChannel);
+          assert.calledOnceWithExactly(meeting.startTranscriptionIfNeeded);
         });
 
-        it('switches voicea to final main channel after disconnect when main channel was replaced during practice disconnect', async () => {
-          // Main channel connected initially
-          meeting.llmChannel.isConnected.returns(true);
+        [
+          {status: 'authorizing', connected: false, stopped: false},
+          {status: 'stopped by terminal registration response', connected: false, stopped: true},
+          {status: 'authorized', connected: true, stopped: false},
+        ].forEach(({status, connected, stopped}) => {
+          it(`restores consumers only if the replacement main channel is authorized (${status})`, async () => {
+            const retiredMain = meeting.llmChannel;
+            const replacement = createMockLLMChannel({
+              isConnected: sinon.stub().returns(connected),
+              isRegistrationRetryStopped: sinon.stub().returns(stopped),
+            });
 
-          const newLLMChannel = {
-            isConnected: sinon.stub().returns(true),
-            on: sinon.stub(),
-            off: sinon.stub(),
-          };
+            mockPSChannel.disconnect.callsFake(async () => {
+              meeting.llmChannel = replacement;
+            });
 
-          // Simulate main channel being replaced during practice disconnect
-          mockPSChannel.disconnect.callsFake(async () => {
-            meeting.llmChannel = newLLMChannel;
+            await webinar.cleanupPSDataChannel();
+
+            assert.notCalled(retiredMain.disconnect);
+            if (connected) {
+              await webinar.restoreMainLLMConsumersAfterReconnect();
+              assert.calledOnceWithExactly(meeting.annotation.registerChannel, replacement);
+              assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, replacement);
+              assert.calledOnceWithExactly(meeting.startTranscriptionIfNeeded);
+            } else {
+              await webinar.restoreMainLLMConsumersAfterReconnect();
+              assert.notCalled(meeting.annotation.registerChannel);
+              assert.notCalled(mockVoiceaChannel.switchLLMChannel);
+              assert.notCalled(meeting.startTranscriptionIfNeeded);
+            }
+          });
+        });
+
+        it('does not restart transcription if main is replaced during the Voicea handoff', async () => {
+          const retiredMain = meeting.llmChannel;
+
+          mockVoiceaChannel.switchLLMChannel.callsFake(async () => {
+            meeting.llmChannel = createMockLLMChannel();
           });
 
           await webinar.cleanupPSDataChannel();
 
-          // With reconciler pattern: single switch point after disconnect picks up the new channel
-          // (reconciler handles the actual rebinding internally)
-          assert.calledOnce(mockVoiceaChannel.switchLLMChannel);
-          assert.calledWith(mockVoiceaChannel.switchLLMChannel, newLLMChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, retiredMain);
+          assert.notCalled(meeting.startTranscriptionIfNeeded);
         });
 
         it('does not switch voicea channel when meeting has no voiceaChannel', async () => {
@@ -621,6 +660,10 @@ describe('plugin-meetings', () => {
             handleLLMOnline: sinon.stub(),
             startTranscriptionIfNeeded: sinon.stub(),
             llmChannel: mockDefaultChannel,
+            getActiveMainLLMChannel: () =>
+              meeting.llmChannel.isConnected() && !meeting.llmChannel.isRegistrationRetryStopped()
+                ? meeting.llmChannel
+                : undefined,
             voiceaChannel: mockVoiceaChannel,
             annotation: {registerChannel: sinon.stub()},
             locusInfo: {
@@ -852,11 +895,107 @@ describe('plugin-meetings', () => {
           ]);
           assert.notCalled(meeting.llmChannel.disconnect);
 
+          meeting.llmChannel.isConnected.returns(true);
           webinar.practiceSessionEnabled = false;
           await webinar.updatePSDataChannel();
           assert.deepEqual(meeting.annotation.registerChannel.lastCall.args, [meeting.llmChannel]);
           assert.deepEqual(mockVoiceaChannel.switchLLMChannel.lastCall.args, [meeting.llmChannel]);
           assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
+        });
+
+        ['retrying404', 'stopped'].forEach((registrationRetry) => {
+          it(`retains ${registrationRetry} and the cooldown when practice restarts on the same URL`, async () => {
+            const sameUrlChannel = createMockLLMChannel({
+              isRegistrationRetryStopped: sinon.stub().returns(registrationRetry === 'stopped'),
+            });
+            const newUrlChannel = createMockLLMChannel();
+            webex.internal.llm.createChannel.onSecondCall().returns(sameUrlChannel);
+            webex.internal.llm.createChannel.onThirdCall().returns(newUrlChannel);
+
+            await webinar.updatePSDataChannel();
+            const recovery = webex.internal.llm.createChannel.firstCall.args[0].registrationRecovery;
+            recovery.lookupNotBefore = 60000;
+            recovery.registrationRetry = registrationRetry;
+
+            webinar.practiceSessionEnabled = false;
+            await webinar.updatePSDataChannel();
+            assert.calledOnce(mockPSChannel.disconnect);
+
+            webinar.practiceSessionEnabled = true;
+            await webinar.updatePSDataChannel();
+            assert.calledOnce(sameUrlChannel.registerAndConnect);
+            assert.strictEqual(
+              webex.internal.llm.createChannel.secondCall.args[0].registrationRecovery,
+              recovery
+            );
+            assert.deepEqual(recovery, {
+              datachannelUrl: 'dc-url',
+              lookupNotBefore: 60000,
+              registrationRetry,
+            });
+
+            webinar.practiceSessionEnabled = false;
+            await webinar.updatePSDataChannel();
+            assert.calledOnce(sameUrlChannel.disconnect);
+
+            meeting.locusInfo.info.practiceSessionDatachannelUrl = 'other-dc-url';
+            webinar.practiceSessionEnabled = true;
+            await webinar.updatePSDataChannel();
+            assert.calledOnce(newUrlChannel.registerAndConnect);
+            assert.deepEqual(
+              webex.internal.llm.createChannel.thirdCall.args[0].registrationRecovery,
+              {datachannelUrl: 'other-dc-url', lookupNotBefore: 0, registrationRetry: 'available'}
+            );
+          });
+        });
+
+        it('restores the main consumers when practice restarts on a stopped URL during main reconnect', async () => {
+          const mainChannel = meeting.llmChannel;
+          const stoppedPracticeChannel = createMockLLMChannel({
+            isRegistrationRetryStopped: sinon.stub().returns(true),
+          });
+
+          webex.internal.llm.createChannel.onSecondCall().returns(stoppedPracticeChannel);
+          await webinar.updatePSDataChannel();
+
+          const recovery = webex.internal.llm.createChannel.firstCall.args[0].registrationRecovery;
+          recovery.registrationRetry = 'stopped';
+          meeting.annotation.registerChannel.resetHistory();
+          mockVoiceaChannel.switchLLMChannel.resetHistory();
+          meeting.startTranscriptionIfNeeded.resetHistory();
+
+          mainChannel.isConnected.returns(false);
+          webinar.practiceSessionEnabled = false;
+          await webinar.updatePSDataChannel();
+          assert.calledOnce(mockPSChannel.disconnect);
+          assert.notCalled(meeting.annotation.registerChannel);
+          assert.notCalled(mockVoiceaChannel.switchLLMChannel);
+
+          const online = new EventEmitter();
+          const restore = sinon.spy(webinar, 'restoreMainLLMConsumersAfterReconnect');
+          const update = sinon.spy(webinar, 'updatePSDataChannel');
+
+          online.on('online', () => webinar.restoreMainLLMConsumersAfterReconnect());
+          mainChannel.on.callsFake((event, listener) => online.on(event, listener));
+          mainChannel.off.callsFake((event, listener) => online.off(event, listener));
+
+          webinar.practiceSessionEnabled = true;
+          await webinar.updatePSDataChannel();
+          assert.calledOnce(webex.internal.llm.createChannel);
+
+          mainChannel.isConnected.returns(true);
+          online.emit('online');
+          await Promise.all([restore.firstCall.returnValue, update.secondCall.returnValue]);
+
+          assert.strictEqual(
+            webex.internal.llm.createChannel.secondCall.args[0].registrationRecovery,
+            recovery
+          );
+          assert.calledOnce(stoppedPracticeChannel.registerAndConnect);
+          assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, mainChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, mainChannel);
+          assert.calledOnceWithExactly(meeting.startTranscriptionIfNeeded);
         });
 
         it('restores the main binding if practice ends while its channel is being replaced', async () => {

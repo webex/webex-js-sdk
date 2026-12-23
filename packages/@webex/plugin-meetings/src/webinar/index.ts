@@ -56,6 +56,7 @@ const Webinar = WebexPlugin.extend({
     | undefined,
   _updatePSDataChannelSequence: 0,
   _practiceSessionLLMChannelSelected: false,
+  _pendingMainLLMConsumerHandoff: undefined as {restoreAnnotation: boolean} | undefined,
 
   /**
    * Pending practice session datachannel token, saved from join response.
@@ -67,16 +68,27 @@ const Webinar = WebexPlugin.extend({
 
   /**
    * Retire the practice channel on meeting teardown.
+   * @param {object} options Teardown options.
+   * @param {boolean} options.preserveRegistrationRecovery Keep policy and selection while leave is pending.
    * @returns {Promise<void>} The practice channel cleanup.
    */
-  cleanUp() {
+  cleanUp({preserveRegistrationRecovery = false} = {}) {
     this._updatePSDataChannelSequence += 1;
-    this._practiceSessionRegistrationRecoveries?.clear();
     this._pendingPracticeSessionDatachannelToken = undefined;
-    this._practiceSessionLLMChannelSelected = false;
+    this.clearPendingMainLLMConsumerHandoff();
+    if (!preserveRegistrationRecovery) this.clearRegistrationRecovery();
 
     // Disconnect errors are logged by cleanupPSDataChannel. Meeting teardown continues.
     return this.cleanupPSDataChannel({preserveBindings: true}).catch(() => undefined);
+  },
+
+  /**
+   * Forget practice registration state after confirmed departure.
+   * @returns {void}
+   */
+  clearRegistrationRecovery() {
+    this._practiceSessionRegistrationRecoveries?.clear();
+    this._practiceSessionLLMChannelSelected = false;
   },
 
   /**
@@ -286,21 +298,62 @@ const Webinar = WebexPlugin.extend({
         !this._practiceSessionLLMChannel &&
         sequence === this._updatePSDataChannelSequence
       ) {
-        const restoreAnnotation = channel || this._practiceSessionLLMChannelSelected;
-
+        this._pendingMainLLMConsumerHandoff = {
+          restoreAnnotation: Boolean(
+            channel ||
+              this._practiceSessionLLMChannelSelected ||
+              this._pendingMainLLMConsumerHandoff?.restoreAnnotation
+          ),
+        };
         this._practiceSessionLLMChannelSelected = false;
-        // Read the main channel after disconnect, since it can be replaced while we wait.
-        const mainChannel = meeting?.llmChannel;
+        await this.restoreMainLLMConsumersAfterReconnect();
+      }
+    }
+  },
 
-        if (mainChannel && !meeting.isLLMRecoveryStopped) {
-          if (restoreAnnotation) meeting.annotation.registerChannel(mainChannel);
-          if (meeting.voiceaChannel) {
-            await meeting.voiceaChannel.switchLLMChannel(mainChannel);
-            if (sequence === this._updatePSDataChannelSequence) {
-              meeting.startTranscriptionIfNeeded();
-            }
-          }
-        }
+  /**
+   * Clears a deferred handoff once the main or practice setup owns the consumer binding.
+   * @internal
+   * @returns {void}
+   */
+  clearPendingMainLLMConsumerHandoff() {
+    this._pendingMainLLMConsumerHandoff = undefined;
+  },
+
+  /**
+   * Returns annotation and Voicea to the authorized main channel after practice ends.
+   * If main is offline, its next authorization can complete the pending handoff.
+   * A new practice setup takes over the consumers only after it authorizes.
+   * @internal
+   * @returns {Promise<void>}
+   */
+  async restoreMainLLMConsumersAfterReconnect() {
+    const handoff = this._pendingMainLLMConsumerHandoff;
+
+    if (
+      !handoff ||
+      this._practiceSessionLLMChannelSelected ||
+      this._practiceSessionLLMChannel ||
+      this._practiceSessionChannelCleanup
+    ) {
+      return;
+    }
+
+    const meeting = this.getValidatedWebinarMeeting();
+    const mainChannel = meeting?.getActiveMainLLMChannel();
+
+    if (!mainChannel) return;
+
+    this.clearPendingMainLLMConsumerHandoff();
+
+    if (handoff.restoreAnnotation) meeting.annotation.registerChannel(mainChannel);
+    if (meeting.voiceaChannel) {
+      await meeting.voiceaChannel.switchLLMChannel(mainChannel);
+      if (
+        !this._practiceSessionLLMChannelSelected &&
+        meeting.getActiveMainLLMChannel() === mainChannel
+      ) {
+        meeting.startTranscriptionIfNeeded();
       }
     }
   },
@@ -500,6 +553,7 @@ const Webinar = WebexPlugin.extend({
 
         // Keep consumers assigned to practice across later recovery and replacement.
         this._practiceSessionLLMChannelSelected = true;
+        this.clearPendingMainLLMConsumerHandoff();
         meeting.annotation.registerChannel(psChannel);
 
         // Switch meeting's voicea channel to use the PS LLM connection.

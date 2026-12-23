@@ -286,7 +286,40 @@ describe('plugin-voicea', () => {
       });
     });
 
+    it('uses the acknowledged spoken language to restore active captions', async () => {
+      await voiceaChannel.turnOnCaptions('en');
+      const acknowledgedLanguage = sinon.spy();
+      voiceaChannel.on(EVENT_TRIGGERS.SPOKEN_LANGUAGE_UPDATE, acknowledgedLanguage);
+
+      await voiceaChannel.setSpokenLanguage('fr');
+
+      assert.calledOnceWithExactly(acknowledgedLanguage, {languageCode: 'fr'});
+      assert.deepEqual(
+        voiceaChannel.getCaptionRestoreOptions(acknowledgedLanguage.firstCall.args[0].languageCode),
+        {languageCode: 'fr'}
+      );
+    });
+
     describe('#setSpokenLanguage', () => {
+      it('keeps a newer Locus update when an earlier language request finishes', async () => {
+        await voiceaChannel.turnOnCaptions();
+        let resolveRequest;
+
+        requestStub.returns(
+          new Promise((resolve) => {
+            resolveRequest = resolve;
+          })
+        );
+
+        const languageRequest = voiceaChannel.setSpokenLanguage('fr');
+
+        voiceaChannel.onSpokenLanguageUpdate('it', 'meeting-id');
+        resolveRequest();
+        await languageRequest;
+
+        assert.deepEqual(voiceaChannel.getCaptionRestoreOptions(), {languageCode: 'it'});
+      });
+
       it('sets spoken language', async () => {
         const languageCode = 'en';
         const triggerSpy = sinon.spy();

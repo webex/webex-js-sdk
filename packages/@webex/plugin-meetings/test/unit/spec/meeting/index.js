@@ -125,7 +125,7 @@ import CallDiagnosticMetrics from '@webex/internal-plugin-metrics/src/call-diagn
 import {ERROR_DESCRIPTIONS} from '@webex/internal-plugin-metrics/src/call-diagnostic/config';
 import MeetingCollection from '@webex/plugin-meetings/src/meetings/collection';
 
-import {EVENT_TRIGGERS as VOICEAEVENTS} from '@webex/internal-plugin-voicea';
+import {EVENT_TRIGGERS as VOICEAEVENTS, VoiceaChannel} from '@webex/internal-plugin-voicea';
 import {createBrbState} from '@webex/plugin-meetings/src/meeting/brbState';
 import JoinForbiddenError from '../../../../src/common/errors/join-forbidden-error';
 import {EventEmitter} from 'stream';
@@ -3729,7 +3729,7 @@ describe('plugin-meetings', () => {
             assert.equal(result, joinMeetingResult);
             // With factory pattern, event is registered on the channel, not the plugin
             if (meeting.llmChannel) {
-              assert.calledWith(meeting.llmChannel.on, 'online', meeting.handleLLMOnline);
+              assert.calledWith(meeting.llmChannel.on, 'online', meeting.handleMainLLMOnline);
             }
           });
 
@@ -11283,66 +11283,96 @@ describe('plugin-meetings', () => {
       });
 
       describe('LLM recovery during departure', () => {
-        [
+        const locusUrl = 'https://locus.example.com/meetings/meeting';
+        const mainUrl = 'https://llm.example.com/datachannels/main';
+        const practiceUrl = 'https://llm.example.com/datachannels/practice';
+        const departureActions = [
           {action: 'leave', request: 'leaveMeeting'},
           {action: 'endMeetingForAll', request: 'endMeetingForAll'},
-        ].forEach(({action, request}) => {
+        ];
+
+        const setupJoinedPracticeSession = ({main, practice}) => {
+          meeting.meetingState = 'ACTIVE';
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.meetingFiniteStateMachine.ring();
+          meeting.meetingFiniteStateMachine.join();
+          meeting.config.enableAutomaticLLM = true;
+          meeting.locusUrl = locusUrl;
+          meeting.locusInfo = {
+            url: locusUrl,
+            info: {datachannelUrl: mainUrl, practiceSessionDatachannelUrl: practiceUrl},
+            syncAllHashTreeDatasets: sinon.stub(),
+          };
+          meeting.llmChannel = main;
+          meeting.webinar._practiceSessionLLMChannel = practice;
+          meeting.webinar._practiceSessionLLMChannelSelected = true;
+          meeting.webinar._practiceSessionRegistrationRecoveries = new Map();
+          meeting.webinar.selfIsPanelist = true;
+          meeting.webinar.practiceSessionEnabled = true;
+          sinon.stub(meeting.webinar, 'getValidatedWebinarMeeting').returns(meeting);
+        };
+
+        const stubLLMTransport = () => {
+          webex.config.llm = {
+            ...webex.config.llm,
+            backoffTimeReset: 1,
+            backoffTimeMax: 4,
+            maxRetries: 10,
+          };
+          webex.internal.device.registered = true;
+          webex.internal.services.isValidHost = sinon.stub().returns(true);
+          webex.credentials.getUserToken = sinon.stub().resolves('synthetic-socket-token');
+          const open = sinon.stub(Socket.prototype, 'open').callsFake(function openSocket(url) {
+            Object.defineProperty(this, 'url', {value: url, configurable: true});
+
+            return Promise.resolve();
+          });
+          sinon.stub(Socket.prototype, 'close').callsFake(function closeSocket(event) {
+            this.emit('close', event);
+
+            return Promise.resolve();
+          });
+
+          return open;
+        };
+
+        const createChannel = (registrationRecovery) => {
+          const assignment = {
+            body: {
+              webSocketUrl: 'wss://llm.example.com/registrations/assignment-a',
+              binding: 'original-binding',
+            },
+          };
+          const channel = new LLM({parent: webex}, {enableFailover: true, registrationRecovery});
+          const post = sinon.stub().resolves(assignment);
+
+          sinon.stub(channel, '_prepareUrl').callsFake(async (url) => url);
+          sinon.stub(channel, 'isDataChannelTokenEnabled').resolves(false);
+          sinon.stub(channel, 'request').callsFake((options) => {
+            options.onRequestDispatch?.();
+
+            return post();
+          });
+
+          return {channel, registrationRecovery, post};
+        };
+
+        const registrationState = (datachannelUrl, overrides = {}) => ({
+          datachannelUrl,
+          lookupNotBefore: 0,
+          registrationRetry: 'available',
+          ...overrides,
+        });
+
+        departureActions.forEach(({action, request}) => {
           it(`cancels queued and in-flight recovery while ${action} waits for Locus`, async () => {
-            const locusUrl = 'https://locus.example.com/meetings/meeting';
-            const mainUrl = 'https://llm.example.com/datachannels/main';
-            const practiceUrl = 'https://llm.example.com/datachannels/practice';
+            const open = stubLLMTransport();
             const locusReply = new Defer();
             const practiceToken = new Defer();
             const mainDisconnect = new Defer();
             const close = {code: 4404, reason: 'Registration not found'};
-            const assignment = {
-              body: {
-                webSocketUrl: 'wss://llm.example.com/registrations/assignment-a',
-                binding: 'original-binding',
-              },
-            };
-
-            webex.config.llm = {
-              ...webex.config.llm,
-              backoffTimeReset: 1,
-              backoffTimeMax: 4,
-              maxRetries: 10,
-            };
-            webex.internal.device.registered = true;
-            webex.internal.services.isValidHost = sinon.stub().returns(true);
-            webex.credentials.getUserToken = sinon.stub().resolves('synthetic-socket-token');
-            const open = sinon.stub(Socket.prototype, 'open').callsFake(function openSocket(url) {
-              Object.defineProperty(this, 'url', {value: url, configurable: true});
-
-              return Promise.resolve();
-            });
-            sinon.stub(Socket.prototype, 'close').callsFake(function closeSocket(event) {
-              this.emit('close', event);
-
-              return Promise.resolve();
-            });
-
-            const createChannel = (datachannelUrl) => {
-              const registrationRecovery = {
-                datachannelUrl,
-                lookupNotBefore: 0,
-                registrationRetry: 'available',
-              };
-              const channel = new LLM({parent: webex}, {enableFailover: true, registrationRecovery});
-              const post = sinon.stub().resolves(assignment);
-
-              sinon.stub(channel, '_prepareUrl').callsFake(async (url) => url);
-              sinon.stub(channel, 'isDataChannelTokenEnabled').resolves(false);
-              sinon.stub(channel, 'request').callsFake((options) => {
-                options.onRequestDispatch?.();
-
-                return post();
-              });
-
-              return {channel, registrationRecovery, post};
-            };
-            const main = createChannel(mainUrl);
-            const practice = createChannel(practiceUrl);
+            const main = createChannel(registrationState(mainUrl));
+            const practice = createChannel(registrationState(practiceUrl));
             const initial = Promise.all([
               main.channel.registerAndConnect(locusUrl, mainUrl),
               practice.channel.registerAndConnect(locusUrl, practiceUrl),
@@ -11370,20 +11400,7 @@ describe('plugin-meetings', () => {
             assert.calledTwice(practice.channel.request);
             assert.exists(practiceSignal);
 
-            meeting.meetingState = 'ACTIVE';
-            meeting.joinedWith = {state: 'JOINED'};
-            meeting.meetingFiniteStateMachine.ring();
-            meeting.meetingFiniteStateMachine.join();
-            meeting.locusInfo = {
-              url: locusUrl,
-              info: {datachannelUrl: mainUrl, practiceSessionDatachannelUrl: practiceUrl},
-            };
-            meeting.llmChannel = main.channel;
-            meeting.webinar._practiceSessionLLMChannel = practice.channel;
-            meeting.webinar._practiceSessionLLMChannelSelected = true;
-            meeting.webinar.selfIsPanelist = true;
-            meeting.webinar.practiceSessionEnabled = true;
-            sinon.stub(meeting.webinar, 'getValidatedWebinarMeeting').returns(meeting);
+            setupJoinedPracticeSession({main: main.channel, practice: practice.channel});
             webex.internal.llm.createChannel = sinon.stub();
             meeting.meetingRequest[request] = sinon.stub().returns(locusReply.promise);
             sinon.stub(MeetingUtil, 'cleanUp').resolves();
@@ -11422,6 +11439,793 @@ describe('plugin-meetings', () => {
             await meeting.webinar.updatePSDataChannel();
             assert.notCalled(webex.internal.llm.createChannel);
           });
+
+          it(`resumes both channels after a rejected ${action} without restarting the main cooldown`, async () => {
+            const open = stubLLMTransport();
+            const locusReply = new Defer();
+            const mainDisconnect = new Defer();
+            const oldMain = createMockLLMChannel({
+              disconnect: sinon.stub().returns(mainDisconnect.promise),
+            });
+            const oldPractice = createMockLLMChannel();
+            const deadline = Date.now() + 60_000;
+            const main = createChannel(registrationState(mainUrl, {lookupNotBefore: deadline}));
+            const practice = createChannel(registrationState(practiceUrl));
+            const error = new Error('Locus denied departure');
+
+            setupJoinedPracticeSession({main: oldMain, practice: oldPractice});
+            meeting.llmRegistrationRecoveries.set(mainUrl, main.registrationRecovery);
+            meeting.webinar._practiceSessionRegistrationRecoveries.set(
+              practiceUrl,
+              practice.registrationRecovery
+            );
+            webex.internal.llm.createChannel.onFirstCall().returns(main.channel);
+            webex.internal.llm.createChannel.onSecondCall().returns(practice.channel);
+            meeting.meetingRequest[request] = sinon.stub().returns(locusReply.promise);
+
+            const departure = meeting[action]().catch((departureError) => departureError);
+
+            assert.calledOnce(oldMain.disconnect);
+            assert.calledOnce(oldPractice.disconnect);
+            locusReply.reject(error);
+            await fakeClock.tickAsync(20_000);
+            assert.isTrue(meeting.isLLMRecoveryStopped);
+            assert.notCalled(webex.internal.llm.createChannel);
+
+            mainDisconnect.resolve();
+            await fakeClock.tickAsync(20);
+
+            assert.isFalse(meeting.isLLMRecoveryStopped);
+            const [mainCreation, practiceCreation] = webex.internal.llm.createChannel.args;
+
+            assert.strictEqual(mainCreation[0].registrationRecovery, main.registrationRecovery);
+            assert.strictEqual(
+              practiceCreation[0].registrationRecovery,
+              practice.registrationRecovery
+            );
+            assert.notCalled(main.post);
+            assert.calledOnce(practice.post);
+            assert.calledOnce(open);
+
+            await fakeClock.tickAsync(30_000);
+            assert.notCalled(main.post);
+            assert.strictEqual(main.registrationRecovery.lookupNotBefore, deadline);
+            assert.strictEqual(await departure, error);
+          });
+
+          it(`keeps stopped registrations stopped after a rejected ${action}`, async () => {
+            setupJoinedPracticeSession({
+              main: createMockLLMChannel(),
+              practice: createMockLLMChannel(),
+            });
+            const main = createChannel(registrationState(mainUrl, {registrationRetry: 'stopped'}));
+            const practice = createChannel(
+              registrationState(practiceUrl, {registrationRetry: 'stopped'})
+            );
+            const error = new Error('Locus denied departure');
+
+            meeting.llmRegistrationRecoveries.set(mainUrl, main.registrationRecovery);
+            meeting.webinar._practiceSessionRegistrationRecoveries.set(
+              practiceUrl,
+              practice.registrationRecovery
+            );
+            webex.internal.llm.createChannel.onFirstCall().returns(main.channel);
+            webex.internal.llm.createChannel.onSecondCall().returns(practice.channel);
+            meeting.meetingRequest[request] = sinon.stub().rejects(error);
+
+            const departure = meeting[action]().catch((departureError) => departureError);
+
+            await fakeClock.tickAsync(60_001);
+            assert.strictEqual(await departure, error);
+            assert.isFalse(meeting.isLLMRecoveryStopped);
+            assert.calledTwice(webex.internal.llm.createChannel);
+            assert.isTrue(main.channel.isRegistrationRetryStopped());
+            assert.isTrue(practice.channel.isRegistrationRetryStopped());
+            assert.notCalled(main.post);
+            assert.notCalled(practice.post);
+          });
+
+          it(`does not resume after Locus accepts ${action} but local cleanup fails`, async () => {
+            setupJoinedPracticeSession({
+              main: createMockLLMChannel(),
+              practice: createMockLLMChannel(),
+            });
+            meeting.llmRegistrationRecoveries.set(mainUrl, registrationState(mainUrl));
+            meeting.webinar._practiceSessionRegistrationRecoveries.set(
+              practiceUrl,
+              registrationState(practiceUrl)
+            );
+            const error = new Error('Local cleanup failed');
+
+            meeting.meetingRequest[request] = sinon.stub().resolves();
+            sinon.stub(meeting, 'closeRemoteStreams').rejects(error);
+
+            const departure = meeting[action]().catch((departureError) => departureError);
+
+            await fakeClock.tickAsync(0);
+            assert.strictEqual(await departure, error);
+            assert.calledOnce(meeting.closeRemoteStreams);
+            assert.isTrue(meeting.isLLMRecoveryStopped);
+            assert.isFalse(meeting.llmRegistrationRecoveries.has(mainUrl));
+            assert.isFalse(meeting.webinar._practiceSessionRegistrationRecoveries.has(practiceUrl));
+            assert.notCalled(webex.internal.llm.createChannel);
+          });
+        });
+
+        [false, true].forEach((urlChanges) => {
+          it(`restores captions and listeners after leave rejects with ${
+            urlChanges ? 'a new' : 'the same'
+          } Data Channel URL`, async () => {
+            const locusReply = new Defer();
+            const error = new Error('Locus denied departure');
+            const oldToken = 'original-synthetic-token';
+            const currentMainUrl = urlChanges ? `${mainUrl}-replacement` : mainUrl;
+            const newMain = createMockLLMChannel();
+            const newPractice = createMockLLMChannel();
+            const voicea = webex.internal.voicea.createChannel();
+
+            setupJoinedPracticeSession({
+              main: createMockLLMChannel({
+                getDatachannelUrl: sinon.stub().returns(mainUrl),
+                getDatachannelToken: sinon.stub().returns(oldToken),
+              }),
+              practice: createMockLLMChannel(),
+            });
+            meeting.setMercuryListener();
+            meeting.annotation.locusUrlUpdate(locusUrl);
+            sinon.spy(meeting, 'setMercuryListener');
+            sinon.spy(meeting.annotation, 'locusUrlUpdate');
+            meeting.areVoiceaEventsSetup = true;
+            meeting.transcription.languageOptions.currentSpokenLanguage = 'fr';
+            meeting.voiceaChannel = voicea;
+            voicea.getCaptionRestoreOptions = sinon.stub().returns({languageCode: 'fr'});
+            voicea.isLLMConnected = sinon.stub().returns(true);
+            meeting.meetingRequest.leaveMeeting = sinon.stub().returns(locusReply.promise);
+            webex.internal.llm.createChannel.onFirstCall().returns(newMain);
+            webex.internal.llm.createChannel.onSecondCall().returns(newPractice);
+
+            const departure = meeting.leave().catch((departureError) => departureError);
+
+            assert.notCalled(voicea.turnOnCaptions);
+            meeting.locusInfo.info.datachannelUrl = currentMainUrl;
+            locusReply.reject(error);
+            await fakeClock.tickAsync(0);
+
+            assert.strictEqual(await departure, error);
+            assert.calledOnceWithExactly(meeting.setMercuryListener);
+            assert.calledOnceWithExactly(meeting.annotation.locusUrlUpdate, locusUrl);
+            assert.calledOnceWithExactly(voicea.getCaptionRestoreOptions, 'fr');
+            assert.calledOnceWithExactly(
+              newMain.registerAndConnect,
+              locusUrl,
+              currentMainUrl,
+              urlChanges ? undefined : oldToken
+            );
+            assert.calledOnceWithExactly(voicea.switchLLMChannel, newPractice);
+            assert.calledOnceWithExactly(voicea.turnOnCaptions, 'fr');
+          });
+        });
+
+        it('restores the acknowledged spoken language after a late Voicea announcement and repeated rejected leaves', async () => {
+          const error = new Error('Locus denied departure');
+          const relay = new EventEmitter();
+          const firstReplacementRelay = new EventEmitter();
+          const createPractice = (binding, emitter = new EventEmitter()) =>
+            createMockLLMChannel({
+              isConnected: sinon.stub().returns(true),
+              getLocusUrl: sinon.stub().returns(locusUrl),
+              getBinding: sinon.stub().returns(binding),
+              getSocket: sinon.stub().returns({send: sinon.stub()}),
+              isDataChannelTokenEnabled: sinon.stub().resolves(true),
+              on: emitter.on.bind(emitter),
+              off: emitter.off.bind(emitter),
+            });
+          const originalPractice = createPractice('original-binding', relay);
+          const request = sinon.stub().resolves();
+          const voicea = new VoiceaChannel(originalPractice, request);
+
+          setupJoinedPracticeSession({main: createMockLLMChannel(), practice: originalPractice});
+          meeting.voiceaChannel = voicea;
+          sinon.stub(meeting, 'isTranscriptionSupported').returns(true);
+          sinon.stub(meeting, 'getCurUserType').returns('host');
+          meeting.meetingRequest.leaveMeeting = sinon.stub().rejects(error);
+          webex.internal.llm.createChannel.onFirstCall().returns(createMockLLMChannel());
+          webex.internal.llm.createChannel
+            .onSecondCall()
+            .returns(createPractice('first-replacement-binding', firstReplacementRelay));
+          webex.internal.llm.createChannel.onThirdCall().returns(createMockLLMChannel());
+          webex.internal.llm.createChannel
+            .onCall(3)
+            .returns(createPractice('second-replacement-binding'));
+
+          await meeting.startTranscription({spokenLanguage: 'en'});
+          assert.strictEqual(await meeting.setSpokenLanguage('fr'), 'fr');
+          const announcement = {
+            sequenceNumber: 4,
+            headers: {from: 'voicea-service'},
+            data: {
+              relayType: 'voicea.annc',
+              voiceaPayload: {ASR: {spoken_languages: ['en', 'fr']}},
+            },
+          };
+          relay.emit('event:relay.event', announcement);
+
+          const expectedCaptionRequest = {
+            method: 'PUT',
+            url: `${locusUrl}/controls/`,
+            body: {transcribe: {caption: true}, languageCode: 'fr'},
+          };
+          const verifyRejectedLeave = async () => {
+            const departure = meeting.leave().catch((departureError) => departureError);
+
+            await fakeClock.tickAsync(0);
+
+            assert.strictEqual(await departure, error);
+            assert.calledWithExactly(request.lastCall, expectedCaptionRequest);
+          };
+
+          await verifyRejectedLeave();
+          assert.calledThrice(request);
+          firstReplacementRelay.emit('event:relay.event', announcement);
+          assert.strictEqual(meeting.transcription.languageOptions.currentSpokenLanguage, 'fr');
+
+          await verifyRejectedLeave();
+          assert.callCount(request, 4);
+        });
+
+        it('restores an in-flight caption enable on the replacement channel after leave rejects', async () => {
+          const captionReply = new Defer();
+          const leaveReply = new Defer();
+          const error = new Error('Locus denied departure');
+          const originalSocket = {send: sinon.stub()};
+          const replacementSocket = {send: sinon.stub()};
+          const originalPractice = createMockLLMChannel({
+            isConnected: sinon.stub().returns(true),
+            getLocusUrl: sinon.stub().returns(locusUrl),
+            getBinding: sinon.stub().returns('original-binding'),
+            getSocket: sinon.stub().returns(originalSocket),
+          });
+          const replacementPractice = createMockLLMChannel({
+            isConnected: sinon.stub().returns(true),
+            getLocusUrl: sinon.stub().returns(locusUrl),
+            getBinding: sinon.stub().returns('replacement-binding'),
+            getSocket: sinon.stub().returns(replacementSocket),
+            isDataChannelTokenEnabled: sinon.stub().resolves(true),
+          });
+          const requestCaption = sinon.stub().resolves();
+          requestCaption.onFirstCall().returns(captionReply.promise);
+          const voicea = new VoiceaChannel(originalPractice, requestCaption);
+          const request = {
+            method: 'PUT',
+            url: `${locusUrl}/controls/`,
+            body: {transcribe: {caption: true}, languageCode: 'fr'},
+          };
+
+          setupJoinedPracticeSession({main: createMockLLMChannel(), practice: originalPractice});
+          meeting.locusInfo.controls = {transcribe: {transcribing: false}};
+          meeting.voiceaChannel = voicea;
+          meeting.meetingRequest.leaveMeeting = sinon.stub().returns(leaveReply.promise);
+          webex.internal.llm.createChannel.onFirstCall().returns(createMockLLMChannel());
+          webex.internal.llm.createChannel.onSecondCall().returns(replacementPractice);
+
+          const startingCaptions = meeting.startTranscription({spokenLanguage: 'fr'});
+          assert.calledOnceWithExactly(requestCaption, request);
+          assert.isFalse(voicea.getKeepTranscriptionSubscribed());
+
+          const departure = meeting.leave().catch((departureError) => departureError);
+          captionReply.resolve();
+          await startingCaptions;
+          assert.notCalled(originalSocket.send);
+
+          leaveReply.reject(error);
+          await fakeClock.tickAsync(0);
+
+          assert.strictEqual(await departure, error);
+          assert.calledTwice(requestCaption);
+          assert.alwaysCalledWithExactly(requestCaption, request);
+          assert.isTrue(meeting.areVoiceaEventsSetup);
+          assert.isTrue(voicea.getKeepTranscriptionSubscribed());
+          assert.calledTwice(replacementSocket.send);
+          assert.calledWithMatch(replacementSocket.send, {
+            type: 'subchannelSubscriptionRequest',
+            data: {subscribe: ['transcription']},
+          });
+        });
+
+        it('keeps captions detached while leave waits for the native socket close', async () => {
+          stubLLMTransport();
+          const {channel: practice} = createChannel(registrationState(practiceUrl));
+          const connecting = practice.registerAndConnect(locusUrl, practiceUrl);
+
+          await fakeClock.tickAsync(20);
+          await connecting;
+
+          const nativeClose = new Defer();
+          const locusReply = new Defer();
+          const captionRequest = sinon.stub().resolves();
+          const voicea = new VoiceaChannel(practice, captionRequest);
+          const locusEvents = new EventEmitter();
+
+          Socket.prototype.close.callsFake(async function closeSocket(event) {
+            await nativeClose.promise;
+            this.emit('close', event);
+          });
+          setupJoinedPracticeSession({main: createMockLLMChannel(), practice});
+          meeting.locusInfo = Object.assign(locusEvents, meeting.locusInfo);
+          meeting.setupLocusControlsListener();
+          meeting.voiceaChannel = voicea;
+          meeting.setUpVoiceaListeners();
+          meeting.transcription.languageOptions.currentSpokenLanguage = 'fr';
+          meeting.meetingRequest.leaveMeeting = sinon.stub().returns(locusReply.promise);
+          sinon.stub(MeetingUtil, 'cleanUp').resolves();
+
+          const departure = meeting.leave();
+
+          try {
+            assert.isTrue(practice.isConnected());
+            assert.isUndefined(practice.getLocusUrl());
+            assert.isFalse(meeting.areVoiceaEventsSetup);
+            assert.strictEqual(meeting.transcription.languageOptions.currentSpokenLanguage, 'fr');
+            locusEvents.emit(LOCUSINFO.EVENTS.CONTROLS_MEETING_TRANSCRIBE_UPDATED, {
+              transcribing: true,
+            });
+            await meeting.startTranscription();
+
+            assert.notCalled(captionRequest);
+            assert.strictEqual(voicea.listenerCount(VOICEAEVENTS.CAPTIONS_TURNED_ON), 0);
+            assert.isFalse(meeting.areVoiceaEventsSetup);
+          } finally {
+            locusReply.resolve();
+            nativeClose.resolve();
+            await departure;
+          }
+
+          assert.isUndefined(meeting.voiceaChannel);
+          assert.isFalse(meeting.areVoiceaEventsSetup);
+          assert.strictEqual(meeting.transcription.languageOptions.currentSpokenLanguage, 'en');
+        });
+
+        it('does not resume after every departure rejects if Locus shows the participant left', async () => {
+          const locusReply = new Defer();
+          const error = new Error('Leave request failed after Locus removed the participant');
+
+          setupJoinedPracticeSession({
+            main: createMockLLMChannel(),
+            practice: createMockLLMChannel(),
+          });
+          meeting.meetingRequest.leaveMeeting = sinon.stub().returns(locusReply.promise);
+
+          const departure = meeting.leave().catch((departureError) => departureError);
+
+          meeting.joinedWith = {state: 'LEFT'};
+          locusReply.reject(error);
+          await fakeClock.tickAsync(0);
+
+          assert.strictEqual(await departure, error);
+          assert.notCalled(webex.internal.llm.createChannel);
+        });
+
+        [true, false].forEach((acceptsFirst) => {
+          it(`keeps recovery stopped when overlapping departure ${
+            acceptsFirst ? 'accepts' : 'rejects'
+          } first`, async () => {
+            const locusLeave = new Defer();
+            const locusEnd = new Defer();
+            const error = new Error('Locus rejected end request');
+            const main = createMockLLMChannel();
+            const practice = createMockLLMChannel();
+
+            setupJoinedPracticeSession({main, practice});
+            meeting.meetingRequest.leaveMeeting = sinon.stub().returns(locusLeave.promise);
+            meeting.meetingRequest.endMeetingForAll = sinon.stub().returns(locusEnd.promise);
+            sinon.stub(MeetingUtil, 'cleanUp').resolves();
+
+            const leave = meeting.leave();
+            const end = meeting.endMeetingForAll().catch((departureError) => departureError);
+
+            if (acceptsFirst) locusLeave.resolve();
+            else locusEnd.reject(error);
+            await fakeClock.tickAsync(0);
+            assert.isTrue(meeting.isLLMRecoveryStopped);
+            assert.notCalled(webex.internal.llm.createChannel);
+
+            if (acceptsFirst) locusEnd.reject(error);
+            else locusLeave.resolve();
+            await fakeClock.tickAsync(0);
+            await leave;
+            assert.strictEqual(await end, error);
+            assert.calledOnce(main.disconnect);
+            assert.calledOnce(practice.disconnect);
+            assert.isTrue(meeting.isLLMRecoveryStopped);
+            assert.notCalled(webex.internal.llm.createChannel);
+          });
+        });
+
+        [
+          {acceptsEnd: true, endCompletesFirst: true},
+          {acceptsEnd: true, endCompletesFirst: false},
+          {acceptsEnd: false, endCompletesFirst: true},
+          {acceptsEnd: false, endCompletesFirst: false},
+        ].forEach(({acceptsEnd, endCompletesFirst}) => {
+          it(`reconciles rejoin when a newer end ${acceptsEnd ? 'succeeds' : 'fails'} ${
+            endCompletesFirst ? 'before' : 'after'
+          } the join response`, async () => {
+            const main = createMockLLMChannel();
+            const practice = createMockLLMChannel();
+            const newMain = createMockLLMChannel({isConnected: sinon.stub().returns(true)});
+            const newPractice = createMockLLMChannel();
+            const joinRequestStarted = new Defer();
+            const locusJoin = new Defer();
+            const locusEnd = new Defer();
+            const endError = new Error('Locus rejected end request');
+            const joinSettled = sinon.spy();
+
+            setupJoinedPracticeSession({main, practice});
+            meeting.meetingRequest.leaveMeeting = sinon.stub().resolves();
+            meeting.meetingRequest.endMeetingForAll = sinon.stub().returns(locusEnd.promise);
+            sinon.stub(MeetingUtil, 'cleanUp').resolves();
+            await meeting.leave();
+
+            // Other participants can keep the meeting active after this device leaves.
+            meeting.locusInfo.parsedLocus = {self: {state: 'LEFT'}};
+            meeting.joinedWith = {state: 'LEFT'};
+            webex.meetings.registered = true;
+            sinon.stub(meeting, 'checkAndRefreshPermissionToken').resolves();
+            sinon.spy(meeting, 'setLocus');
+            sinon.stub(meeting, 'setupLocusMediaRequest');
+            meeting.locusInfo.initialSetup = sinon.stub().callsFake(({locus}) => {
+              meeting.locusInfo.parsedLocus = {self: {state: locus.self.state}};
+              meeting.joinedWith = {state: locus.self.state};
+            });
+            webex.meetings.reachability.getClientMediaPreferences = sinon.stub().resolves({});
+            meeting.meetingRequest.joinMeeting = sinon.stub().callsFake(() => {
+              joinRequestStarted.resolve();
+
+              return locusJoin.promise;
+            });
+            webex.internal.llm.createChannel.onFirstCall().returns(newMain);
+            webex.internal.llm.createChannel.onSecondCall().returns(newPractice);
+
+            const rejoin = meeting
+              .join()
+              .catch((error) => error)
+              .then((result) => {
+                joinSettled();
+
+                return result;
+              });
+
+            await joinRequestStarted.promise;
+            const newerEnd = meeting.endMeetingForAll().catch((error) => error);
+            const settleEnd = async () => {
+              if (acceptsEnd) locusEnd.resolve();
+              else locusEnd.reject(endError);
+
+              assert.strictEqual(await newerEnd, acceptsEnd ? undefined : endError);
+            };
+            const joinLocus = {
+              url: locusUrl,
+              self: {
+                id: 'self',
+                state: 'JOINED',
+                datachannelToken: 'new-main-token',
+                practiceSessionDatachannelToken: 'new-practice-token',
+              },
+            };
+
+            assert.calledOnce(meeting.meetingRequest.endMeetingForAll);
+            if (endCompletesFirst) await settleEnd();
+            locusJoin.resolve({headers: {}, body: {locus: joinLocus, mediaConnections: []}});
+            await fakeClock.tickAsync(0);
+
+            if (!endCompletesFirst) {
+              assert.notCalled(joinSettled);
+              assert.notCalled(meeting.setLocus);
+              assert.isTrue(meeting.isLLMRecoveryStopped);
+              assert.notCalled(webex.internal.llm.createChannel);
+              await settleEnd();
+            }
+            const rejoinOutcome = await rejoin;
+            await fakeClock.tickAsync(0);
+
+            assert.calledOnce(main.disconnect);
+            assert.calledOnce(practice.disconnect);
+            if (acceptsEnd) {
+              assert.instanceOf(rejoinOutcome, Error);
+              assert.equal(rejoinOutcome.name, 'JoinSupersededError');
+              assert.strictEqual(meeting.meetingFiniteStateMachine.state, 'ENDED');
+              assert.isTrue(meeting.isLLMRecoveryStopped);
+              assert.notCalled(meeting.setLocus);
+              assert.notCalled(meeting.setupLocusMediaRequest);
+              assert.notCalled(webex.internal.llm.createChannel);
+            } else {
+              assert.strictEqual(rejoinOutcome.locus, joinLocus);
+              assert.strictEqual(meeting.meetingFiniteStateMachine.state, 'JOINED');
+              assert.isFalse(meeting.isLLMRecoveryStopped);
+              assert.calledOnce(meeting.setLocus);
+              assert.calledOnceWithExactly(meeting.setupLocusMediaRequest);
+              assert.calledOnceWithExactly(
+                newMain.registerAndConnect,
+                locusUrl,
+                mainUrl,
+                'new-main-token'
+              );
+              assert.calledOnceWithExactly(
+                newPractice.registerAndConnect,
+                locusUrl,
+                practiceUrl,
+                'new-practice-token'
+              );
+            }
+          });
+        });
+
+        const verifyJoinWithMediaCancellation = async (joinFailsBeforeEnd) => {
+          const joinRequestStarted = new Defer();
+          const locusJoin = new Defer();
+          const locusEnd = new Defer();
+          const main = createMockLLMChannel();
+          const practice = createMockLLMChannel();
+          const joinSettled = sinon.spy();
+
+          setupJoinedPracticeSession({main, practice});
+          // The end response can precede the Locus event that marks this participant as LEFT.
+          meeting.locusInfo.parsedLocus = {self: {state: 'JOINED'}};
+          meeting.locusInfo.suspendDestroyMeeting = sinon.stub();
+          webex.meetings.registered = true;
+          webex.meetings.reachability.getClientMediaPreferences = sinon.stub().resolves({});
+          webex.meetings.reachability.getReachabilityReportToAttachToRoap = sinon
+            .stub()
+            .resolves({});
+          sinon.stub(WebCapabilities, 'supportsRTCPeerConnection').returns(CapabilityState.CAPABLE);
+          sinon.stub(meeting, 'checkAndRefreshPermissionToken').resolves();
+          sinon.stub(meeting.roap, 'generateTurnDiscoveryRequestMessage').resolves({
+            roapMessage: {id: 'turn-discovery'},
+          });
+          sinon.stub(meeting.roap, 'handleTurnDiscoveryHttpResponse').resolves({});
+          sinon.stub(meeting.roap, 'abortTurnDiscovery');
+          sinon.stub(meeting, 'addMediaInternal').resolves();
+          sinon.spy(meeting, 'setLocus');
+          sinon.stub(meeting, 'setupLocusMediaRequest');
+          sinon.stub(MeetingUtil, 'cleanUp').resolves();
+          meeting.meetingRequest.endMeetingForAll = sinon.stub().returns(locusEnd.promise);
+          meeting.meetingRequest.joinMeeting = sinon.stub().callsFake(() => {
+            joinRequestStarted.resolve();
+
+            return locusJoin.promise;
+          });
+
+          const joinWithMedia = meeting
+            .joinWithMedia({mediaOptions: {allowMediaInLobby: true}})
+            .catch((error) => error)
+            .then((result) => {
+              joinSettled();
+
+              return result;
+            });
+          await joinRequestStarted.promise;
+          const deduplicatedJoin = meeting.join().catch((error) => error);
+          const ending = meeting.endMeetingForAll();
+
+          if (joinFailsBeforeEnd) {
+            locusJoin.reject(new Error('Locus rejected the stale join'));
+            await fakeClock.tickAsync(0);
+            assert.calledOnce(meeting.meetingRequest.joinMeeting);
+            assert.notCalled(joinSettled);
+          }
+          locusEnd.resolve();
+          await ending;
+          if (!joinFailsBeforeEnd) {
+            locusJoin.resolve({
+              headers: {},
+              body: {locus: {url: locusUrl, self: {state: 'JOINED'}}, mediaConnections: []},
+            });
+          }
+
+          const [mediaOutcome, deduplicatedOutcome] = await Promise.all([
+            joinWithMedia,
+            deduplicatedJoin,
+          ]);
+
+          assert.instanceOf(mediaOutcome, Error);
+          assert.equal(mediaOutcome.name, 'JoinSupersededError');
+          assert.strictEqual(mediaOutcome, deduplicatedOutcome);
+          assert.strictEqual(meeting.meetingFiniteStateMachine.state, 'ENDED');
+          assert.isTrue(meeting.isLLMRecoveryStopped);
+          assert.calledOnce(meeting.meetingRequest.joinMeeting);
+          assert.notCalled(meeting.setLocus);
+          assert.notCalled(meeting.setupLocusMediaRequest);
+          assert.notCalled(meeting.roap.handleTurnDiscoveryHttpResponse);
+          assert.notCalled(meeting.addMediaInternal);
+          assert.notCalled(webex.internal.llm.createChannel);
+          assert.calledOnce(meeting.roap.abortTurnDiscovery);
+          assert.deepEqual(meeting.locusInfo.suspendDestroyMeeting.args, [[true], [false]]);
+          assert.isUndefined(meeting.deferJoin);
+        };
+
+        it('cancels joinWithMedia and deduplicated join callers after a newer end succeeds', async () => {
+          await verifyJoinWithMediaCancellation(false);
+        });
+
+        it('waits for a newer end before handling an earlier joinWithMedia request failure', async () => {
+          await verifyJoinWithMediaCancellation(true);
+        });
+
+        const verifyRejoinWithSharedDepartureCleanup = async (acceptsEnd) => {
+          const leaveCleaning = new Defer();
+          const leaveCleanup = new Defer();
+          const joinStarted = new Defer();
+          const joinReply = new Defer();
+          const endReply = new Defer();
+          const main = createMockLLMChannel();
+          const practice = createMockLLMChannel();
+          const newMain = createMockLLMChannel({isConnected: sinon.stub().returns(true)});
+          const newPractice = createMockLLMChannel();
+          const endError = new Error('Locus rejected the newer end');
+          const joinLocus = {
+            url: locusUrl,
+            self: {
+              state: 'JOINED',
+              datachannelToken: 'new-main-token',
+              practiceSessionDatachannelToken: 'new-practice-token',
+            },
+          };
+
+          setupJoinedPracticeSession({main, practice});
+          meeting.locusInfo.parsedLocus = {self: {state: 'JOINED'}};
+          meeting.locusInfo.initialSetup = sinon.stub();
+          meeting.locusInfo.suspendDestroyMeeting = sinon.stub();
+          webex.meetings.registered = true;
+          webex.meetings.reachability.getClientMediaPreferences = sinon.stub().resolves({});
+          sinon.stub(WebCapabilities, 'supportsRTCPeerConnection').returns(CapabilityState.CAPABLE);
+          const closeRemoteStreams = sinon.stub(meeting, 'closeRemoteStreams').resolves();
+          closeRemoteStreams.onFirstCall().callsFake(() => {
+            leaveCleaning.resolve();
+
+            return leaveCleanup.promise;
+          });
+          sinon.stub(meeting, 'closePeerConnections').resolves();
+          sinon.stub(meeting, 'checkAndRefreshPermissionToken').resolves();
+          sinon.stub(meeting.roap, 'generateTurnDiscoveryRequestMessage').resolves({});
+          sinon.stub(meeting.roap, 'abortTurnDiscovery');
+          sinon.stub(meeting, 'addMediaInternal').resolves();
+          sinon.spy(meeting, 'setLocus');
+          sinon.stub(meeting, 'setupLocusMediaRequest');
+          meeting.meetingRequest.leaveMeeting = sinon.stub().resolves();
+          meeting.meetingRequest.endMeetingForAll = sinon.stub().returns(endReply.promise);
+          meeting.meetingRequest.joinMeeting = sinon.stub().callsFake(() => {
+            joinStarted.resolve();
+
+            return joinReply.promise;
+          });
+          webex.internal.llm.createChannel.onFirstCall().returns(newMain);
+          webex.internal.llm.createChannel.onSecondCall().returns(newPractice);
+
+          const leaving = meeting.leave();
+          await Promise.race([leaveCleaning.promise, leaving]);
+
+          try {
+            const rejoin = meeting
+              .joinWithMedia({mediaOptions: {allowMediaInLobby: true}})
+              .catch((error) => error);
+            await joinStarted.promise;
+            const ending = meeting.endMeetingForAll().catch((error) => error);
+
+            joinReply.resolve({
+              headers: {},
+              body: {locus: joinLocus, mediaConnections: []},
+            });
+            await fakeClock.tickAsync(0);
+            assert.notCalled(meeting.setLocus);
+            assert.notCalled(meeting.addMediaInternal);
+
+            if (acceptsEnd) {
+              endReply.resolve();
+              await ending;
+            } else {
+              leaveCleanup.resolve();
+              await leaving;
+              endReply.reject(endError);
+              assert.strictEqual(await ending, endError);
+            }
+            const outcome = await rejoin;
+            await fakeClock.tickAsync(0);
+
+            if (acceptsEnd) {
+              assert.instanceOf(outcome, Error);
+              assert.equal(outcome.name, 'JoinSupersededError');
+              assert.notCalled(meeting.setLocus);
+              assert.notCalled(meeting.setupLocusMediaRequest);
+              assert.notCalled(meeting.addMediaInternal);
+              assert.notCalled(webex.internal.llm.createChannel);
+            } else {
+              assert.strictEqual(outcome.join.locus, joinLocus);
+              assert.calledOnce(meeting.setLocus);
+              assert.calledOnce(meeting.setupLocusMediaRequest);
+              assert.calledOnce(meeting.addMediaInternal);
+              assert.calledOnceWithExactly(
+                newMain.registerAndConnect,
+                locusUrl,
+                mainUrl,
+                'new-main-token'
+              );
+              assert.calledOnceWithExactly(
+                newPractice.registerAndConnect,
+                locusUrl,
+                practiceUrl,
+                'new-practice-token'
+              );
+            }
+
+            assert.calledOnce(meeting.meetingRequest.joinMeeting);
+            assert.calledOnce(main.disconnect);
+            assert.calledOnce(practice.disconnect);
+          } finally {
+            endReply.resolve();
+            leaveCleanup.resolve();
+            await leaving;
+          }
+
+          assert.strictEqual(meeting.meetingFiniteStateMachine.state, acceptsEnd ? 'ENDED' : 'JOINED');
+        };
+
+        it('cancels a rejoin for a newer accepted end while previous leave cleanup is pending', async () => {
+          await verifyRejoinWithSharedDepartureCleanup(true);
+        });
+
+        it('resumes a rejoin when a newer end rejects after previous leave cleanup finishes', async () => {
+          await verifyRejoinWithSharedDepartureCleanup(false);
+        });
+
+        it('does not send a join after TURN discovery when a newer end succeeds', async () => {
+          const turnStarted = new Defer();
+          const turnDiscovery = new Defer();
+          const locusEnd = new Defer();
+
+          setupJoinedPracticeSession({
+            main: createMockLLMChannel(),
+            practice: createMockLLMChannel(),
+          });
+          meeting.locusInfo.parsedLocus = {self: {state: 'JOINED'}};
+          meeting.locusInfo.suspendDestroyMeeting = sinon.stub();
+          webex.meetings.registered = true;
+          sinon.stub(WebCapabilities, 'supportsRTCPeerConnection').returns(CapabilityState.CAPABLE);
+          sinon.stub(meeting.roap, 'generateTurnDiscoveryRequestMessage').callsFake(() => {
+            turnStarted.resolve();
+
+            return turnDiscovery.promise;
+          });
+          sinon.stub(meeting.roap, 'abortTurnDiscovery');
+          sinon.stub(meeting, 'addMediaInternal').resolves();
+          sinon.stub(MeetingUtil, 'cleanUp').resolves();
+          meeting.meetingRequest.endMeetingForAll = sinon.stub().returns(locusEnd.promise);
+          meeting.meetingRequest.joinMeeting = sinon.stub().resolves({
+            headers: {},
+            body: {locus: {url: locusUrl, self: {state: 'JOINED'}}, mediaConnections: []},
+          });
+
+          const joinWithMedia = meeting
+            .joinWithMedia({mediaOptions: {allowMediaInLobby: true}})
+            .catch((error) => error);
+          await turnStarted.promise;
+          const ending = meeting.endMeetingForAll();
+          turnDiscovery.resolve({});
+          await fakeClock.tickAsync(0);
+          assert.notCalled(meeting.meetingRequest.joinMeeting);
+
+          locusEnd.resolve();
+          await ending;
+
+          const outcome = await joinWithMedia;
+
+          assert.instanceOf(outcome, Error);
+          assert.equal(outcome.name, 'JoinSupersededError');
+          assert.strictEqual(meeting.meetingFiniteStateMachine.state, 'ENDED');
+          assert.isTrue(meeting.isLLMRecoveryStopped);
+          assert.notCalled(meeting.meetingRequest.joinMeeting);
+          assert.notCalled(meeting.addMediaInternal);
+          assert.calledOnce(meeting.roap.abortTurnDiscovery);
+          assert.deepEqual(meeting.locusInfo.suspendDestroyMeeting.args, [[true], [false]]);
         });
 
         it('allows new main and practice registrations after a subsequent successful join', async () => {
@@ -16361,8 +17165,8 @@ describe('plugin-meetings', () => {
             'event:locus.state_message',
             meeting.processLocusLLMEvent
           );
-          assert.calledWithExactly(mockChannel.off, 'online', meeting.handleLLMOnline);
-          assert.calledWithExactly(mockChannel.on, 'online', meeting.handleLLMOnline);
+          assert.calledWithExactly(mockChannel.off, 'online', meeting.handleMainLLMOnline);
+          assert.calledWithExactly(mockChannel.on, 'online', meeting.handleMainLLMOnline);
         });
 
         it('sets refresh handler before registration', async () => {
@@ -16823,18 +17627,16 @@ describe('plugin-meetings', () => {
           await meeting.webinar.updatePSDataChannel();
 
           assert.isFalse(meeting.webinar.isPracticeSessionLLMChannelSelected());
-          assert.calledOnceWithExactly(meeting.annotation.registerChannel, oldMain);
-          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, oldMain);
+          assert.notCalled(meeting.annotation.registerChannel);
+          assert.notCalled(mockVoiceaChannel.switchLLMChannel);
 
           disconnect.resolve();
           await mainReplacement;
 
           assert.strictEqual(meeting.llmChannel, mockChannel);
           assert.calledOnce(webex.internal.llm.createChannel);
-          assert.calledTwice(meeting.annotation.registerChannel);
-          assert.calledTwice(mockVoiceaChannel.switchLLMChannel);
-          assert.deepEqual(meeting.annotation.registerChannel.lastCall.args, [mockChannel]);
-          assert.deepEqual(mockVoiceaChannel.switchLLMChannel.lastCall.args, [mockChannel]);
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, mockChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, mockChannel);
         });
 
         it('keeps both consumers on main until an eligible practice channel connects', async () => {
@@ -16886,7 +17688,7 @@ describe('plugin-meetings', () => {
             await meeting.clearMeetingData();
 
             assert.calledOnce(existingChannel.disconnect);
-            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleLLMOnline);
+            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleMainLLMOnline);
             assert.calledWithExactly(
               existingChannel.off,
               'event:relay.event',
@@ -16905,7 +17707,7 @@ describe('plugin-meetings', () => {
 
             await meeting.clearMeetingData();
 
-            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleLLMOnline);
+            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleMainLLMOnline);
             assert.calledWithExactly(
               existingChannel.off,
               'event:relay.event',
@@ -17009,7 +17811,7 @@ describe('plugin-meetings', () => {
           it('cleans up LLM event listeners regardless of preserveVoiceaChannel', async () => {
             await meeting.cleanupLLMConneciton({preserveVoiceaChannel: true});
 
-            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleLLMOnline);
+            assert.calledWithExactly(existingChannel.off, 'online', meeting.handleMainLLMOnline);
             assert.calledWithExactly(
               existingChannel.off,
               'event:relay.event',

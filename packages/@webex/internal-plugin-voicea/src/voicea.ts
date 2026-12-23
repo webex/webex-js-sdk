@@ -23,7 +23,7 @@ import {
 } from './voicea.types';
 import {millisToMinutesAndSeconds} from './utils';
 
-type CaptionEnable = {languageCode?: string};
+type CaptionEnable = Readonly<{languageCode?: string}>;
 
 /**
  * @description VoiceaChannel — handles voicea/transcription functionality for a single LLM connection.
@@ -48,6 +48,7 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
 
   private toggleManualCaptionStatus: string;
   private currentSpokenLanguage?: string;
+  private spokenLanguageRevision = 0;
   private spokenLanguages: string[] = [];
   private currentCaptionLanguage?: string;
 
@@ -147,6 +148,7 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
     this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
     this.toggleManualCaptionStatus = TOGGLE_MANUAL_CAPTION_STATUS.IDLE;
     this.currentSpokenLanguage = undefined;
+    this.spokenLanguageRevision += 1;
     this.currentCaptionLanguage = undefined;
   }
 
@@ -187,15 +189,27 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   }
 
   /**
+   * Read the caption intent before disconnecting or changing the binding.
+   * @param {string} [acknowledgedSpokenLanguage] The latest spoken language acknowledged by Locus.
+   * @returns {CaptionEnable | undefined} The requested language for active or pending captions.
+   */
+  public getCaptionRestoreOptions(
+    acknowledgedSpokenLanguage = this.currentSpokenLanguage
+  ): CaptionEnable | undefined {
+    return (
+      this.captionEnableRequest ??
+      this.pendingCaptionRestore ??
+      (this.keepTranscriptionSubscribed ? {languageCode: acknowledgedSpokenLanguage} : undefined)
+    );
+  }
+
+  /**
    * Reset caption state for a new binding while preserving caption intent.
    * @private
    * @returns {void}
    */
   private resetCaptionBinding(): void {
-    this.pendingCaptionRestore =
-      this.captionEnableRequest ??
-      this.pendingCaptionRestore ??
-      (this.keepTranscriptionSubscribed ? {languageCode: this.currentSpokenLanguage} : undefined);
+    this.pendingCaptionRestore = this.getCaptionRestoreOptions();
     this.captionEnableRequest = undefined;
     this.announceStatus = ANNOUNCE_STATUS.IDLE;
     this.captionStatus = TURN_ON_CAPTION_STATUS.IDLE;
@@ -434,8 +448,10 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
   public setSpokenLanguage = (
     languageCode: string,
     languageAssignment?: 'DEFAULT' | 'AUTO' | 'MANUAL'
-  ): Promise<void> =>
-    this.request({
+  ): Promise<void> => {
+    const revision = this.spokenLanguageRevision;
+
+    return this.request({
       method: 'PUT',
       url: `${this.requireLLMChannel().getLocusUrl()}/controls/`,
       body: {
@@ -445,8 +461,10 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
         },
       },
     }).then(() => {
+      if (revision === this.spokenLanguageRevision) this.currentSpokenLanguage = languageCode;
       this.emit(EVENT_TRIGGERS.SPOKEN_LANGUAGE_UPDATE, {languageCode});
     });
+  };
 
   /**
    * Request Language translation
@@ -709,8 +727,9 @@ export class VoiceaChannel extends EventEmitter implements IVoiceaChannel {
    * @returns {void}
    */
   public onSpokenLanguageUpdate = (languageCode: string, meetingId: string): void => {
-    this.emit(EVENT_TRIGGERS.SPOKEN_LANGUAGE_UPDATE, {languageCode, meetingId});
+    this.spokenLanguageRevision += 1;
     this.currentSpokenLanguage = languageCode;
+    this.emit(EVENT_TRIGGERS.SPOKEN_LANGUAGE_UPDATE, {languageCode, meetingId});
   };
 
   /**

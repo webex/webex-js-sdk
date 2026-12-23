@@ -311,7 +311,7 @@ it is a consumer relationship, not a required contract.
 |---|---|---|---|---|---|---|
 | `MEETING-R-001` | join, acknowledge, leave, and end-for-all lifecycle: `join()` rejects when the device is not registered, returns the pending promise to a concurrent caller, generates a new correlation id on every later join unless one is passed, resets the FSM on `rejoin` or from ENDED, rings unless RINGING, then calls `MeetingUtil.joinMeetingOptions` and moves to JOINED; `acknowledge(INCOMING)` sends the alert and rings; `decline` moves to ENDED; `leave` and `endMeetingForAll` move to ENDED after the Locus request. | The `state.ts` transition comments: a meeting rings before it joins, 1:1 calls stay in RINGING, and leave, end, and decline move to ENDED; one join promise at a time keeps one Locus join per attempt. | `src/meeting/index.ts`, `src/meeting/state.ts`, `src/meeting/util.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
 | `MEETING-R-002` | add/update/stop media and local/remote stream state: `updateMedia`, the transcoded media update, and the share-floor request are queued in `queuedMediaUpdates` and run one at a time while no ROAP exchange is in progress (`canUpdateMedia`). | Media establishment/update and stream teardown must follow lifecycle state so a failed transition does not leak resources; the `canUpdateMedia` comment keeps queuing at the SDK level because of server issues with concurrent updates. | `src/meeting/index.ts`, `src/meeting/request.ts` | `test/unit/spec/meeting/index.js` | queued media update during leave/reconnect needs explicit ordering coverage | PRESENT |
-| `MEETING-R-003` | Typed join/media/control failures remain caller-visible. Successful leave (unless `moveMeeting`), successful end-for-all, and the Meetings-owned destroy path invoke `MeetingUtil.cleanUp()`, which closes remote streams/peer connections and detaches local-stream state. Before leave/end requests, `stopListeningForMeetingEvents()` removes the LLM, bound Mercury `ONLINE`/`OFFLINE`, transcription, and annotation listeners it owns; it leaves the LocusInfo listener set in place. Leave and end start both LLM disconnects before sending the Locus request, immediately cancelling recovery and blocking new LLM channels from late Locus updates until a later successful join. FSM `fail(error)` transitions to `ERROR` and supplies the error to `onEnterError`. | Callers must receive the actual failure outcome, and partial pre-request listener teardown must not be described as cleanup of every Meeting listener or attributed to a nonexistent `Meeting.destroy()`/`stopMedia()` method; the method comment records the Locus team recommendation to stop listening before `/leave` and `/end`. | `src/meeting/index.ts`, `src/meeting/util.ts`, `src/meeting/state.ts`, `src/meetings/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/connectionStateHandler.ts` | characterize LocusInfo callbacks that arrive between listener subset teardown and leave/end settlement | PRESENT |
+| `MEETING-R-003` | Typed join/media/control failures remain caller-visible. Successful leave (unless `moveMeeting`), successful end-for-all, and the Meetings-owned destroy path invoke `MeetingUtil.cleanUp()`, which closes remote streams/peer connections and detaches local-stream state. Before leave/end requests, `stopListeningForMeetingEvents()` removes the LLM, bound Mercury `ONLINE`/`OFFLINE`, transcription, and annotation listeners it owns; it leaves the LocusInfo listener set in place. Leave and end cancel both LLM channels before sending the Locus request. The SDK retains their registration state during the request and clears it when departure is confirmed. If all pending departure requests fail and the participant is still joined, it restores the eligible channels using the retained state. FSM `fail(error)` transitions to `ERROR` and supplies the error to `onEnterError`. | Callers must receive the actual failure outcome, and partial pre-request listener teardown must not be described as cleanup of every Meeting listener or attributed to a nonexistent `Meeting.destroy()`/`stopMedia()` method; the method comment records the Locus team recommendation to stop listening before `/leave` and `/end`. | `src/meeting/index.ts`, `src/meeting/util.ts`, `src/meeting/state.ts`, `src/meetings/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/connectionStateHandler.ts` | characterize LocusInfo callbacks that arrive between listener subset teardown and leave/end settlement | PRESENT |
 | `MEETING-R-004` | Join applies returned Locus state and can complete before media is added or ready. | The retained staged lifecycle and current code allow signaling participation without conflating it with WebRTC readiness. | `src/meeting/index.ts`, `src/meeting/request.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/request.js` | none | PRESENT |
 | `MEETING-R-005` | Media setup uses provided local streams, negotiates signaling, and emits media readiness/stopped outcomes by media type. `addMediaInternal` rejects with `MeetingNotActiveError` unless the meeting is active or `allowMediaInLobby` is set, with `UserNotJoinedError` when Locus shows the user LEFT, and with `UserInLobbyError` for an unadmitted user unless wireless share or `allowMediaInLobby`; it publishes local streams in the lobby only with `allowPublishMediaInLobby`, and on `MultistreamNotSupportedError` downgrades to transcoded and retries with forced TURN discovery. | Consumers attach media asynchronously and need local, remote audio/video, and remote-share distinctions; the code comments: publishing in the lobby could expose the user if the admit event is missed, and a downgrade lands on a new confluence that may be on another node. | `src/meeting/index.ts`, `src/media/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/media/index.ts` | none | PRESENT |
 | `MEETING-R-006` | Locus updates refresh members, actions, lock/recording/share/self state, and composed feature controllers before scoped consumer events. | Consumers require one coherent per-meeting projection rather than unrelated raw event payloads. | `src/meeting/index.ts`, `src/locus-info/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/locus-info/index.js` | none | PRESENT |
@@ -528,16 +528,26 @@ sequenceDiagram
   participant U as MeetingUtil
   participant L as Locus
   C->>M: leave(options) or endMeetingForAll()
-  M->>M: stopListeningForMeetingEvents()
+  M->>M: Detach listeners and stop both channels, retaining registration state
   M->>U: leaveMeeting or endMeetingForAll
   U->>L: PUT participant leave or POST end
-  alt success
-    U->>U: cleanUp(meeting) (not for moveMeeting)
-    M->>M: FSM leave or end, clearMeetingData, request log upload
-    M-->>C: resolved
-  else failure
+  alt Locus accepts departure
+    opt Cleanup applies
+      U->>U: Begin cleanUp(meeting)
+      U->>M: Confirm departure and release registration state
+    end
+    alt Local cleanup succeeds
+      M->>M: Confirm departure if needed, then clear meeting data
+      M-->>C: resolved
+    else Local cleanup fails
+      M--xC: rejection with recovery still stopped
+    end
+  else Locus rejects departure
     M->>M: FSM fail(error), failure metric, request log upload
     M--xC: rejection
+    opt All departure requests failed and the participant is still joined
+      M->>M: Wait for disconnects and restore eligible channels using retained policy
+    end
   end
 ```
 
@@ -545,8 +555,16 @@ Diagram 7 — the LLM data channel:
 
 The meeting tracks registration recovery state by Locus-provided Data Channel URL.
 If it recreates an LLM channel for the same URL, the replacement observes the outstanding request,
-deadline, and retry limit. Each registration URL has independent state. Permanent meeting cleanup
-releases the retained state and cancels pending channel recovery.
+deadline, and retry limit. Each registration URL has independent state. Leave and end cancel pending
+recovery immediately. Confirmed departure releases the retained state. If departure is rejected and
+the participant remains joined, recovery resumes with the same registration state. The meeting also
+restores active or pending captions using the saved spoken language once the selected channel is ready.
+The acknowledged language survives provisional teardown and repeated recovery attempts in that meeting.
+Voicea announcements refresh the available languages while retaining the acknowledged selection.
+Caption starts are suppressed while departure owns recovery. A rejoin waits for a newer leave or end
+request to settle before applying its response. An accepted departure cancels the superseded join and
+its media setup. Each request has its own outcome, even when several requests share LLM cleanup.
+A rejected departure lets the SDK apply the successful rejoin.
 
 ```mermaid
 sequenceDiagram
@@ -654,7 +672,7 @@ meeting-scoped.
 | `shareStatus`, `screenShareFloorState` | Meeting | No share, released | Local share and Locus media-share updates | `clearMeetingData` |
 | `queuedMediaUpdates` | Meeting | Empty | `enqueueMediaUpdate` | Emptied by `clearMeetingData` |
 | `llmChannel`, `voiceaChannel` | Meeting | None | Join, URL changes, admit | `cleanupLLMConneciton` (`voiceaChannel` is kept when `preserveVoiceaChannel` is set) |
-| `_pendingDatachannelToken` | Meeting | None | `saveDataChannelToken` on join, and `ensureDefaultDatachannelTokenAfterAdmit` when no channel exists | Cleared only when `updateLLMConnection` hands it to a new `llmChannel`; `cleanupLLMConneciton` does not clear it, so it can outlive leave |
+| `_pendingDatachannelToken` | Meeting | None | `saveDataChannelToken` on join, and `ensureDefaultDatachannelTokenAfterAdmit` when no channel exists | Consumed by `updateLLMConnection` or cleared on confirmed departure. After a failed departure, the held token can be reused for the same Data Channel URL. |
 | `joinWithMediaRetryInfo` | Meeting | Zero retries | Each `joinWithMedia` failure | Reset on success and on the terminal failure |
 | `keepAliveTimerId`, log-upload timer, LLM health-check timer | Meeting | None | `startKeepAlive`, `startPeriodicLogUpload`, LLM connect | `stopKeepAlive`, `stopPeriodicLogUpload`, LLM cleanup |
 | `inMeetingActions` | Meeting | All null | `updateMeetingActions` on Locus and policy changes | Lives with the instance |
