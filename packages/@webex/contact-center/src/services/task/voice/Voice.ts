@@ -32,7 +32,11 @@ import {TaskState, TaskEvent, TaskActionArgs, type TaskContext} from '../state-m
 import {shouldWrapUpForThisAgent} from '../state-machine/guards';
 import type {WrapupData} from '../../config/types';
 import type ApiAIAssistant from '../../ApiAiAssistant';
-import {getConsultMediaResourceId, getIsConferenceInProgress, getDestinationMetricField} from '../TaskUtils';
+import {
+  getConsultMediaResourceId,
+  getIsConferenceInProgress,
+  getDestinationMetricField,
+} from '../TaskUtils';
 import AnswerCallOnWebexService from '../../AnswerCallOnWebexService';
 import {isWxAppCallNotFoundError} from '../../wxAppTelephonyUtils';
 import {

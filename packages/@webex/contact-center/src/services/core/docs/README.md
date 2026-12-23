@@ -852,7 +852,7 @@ const errDetails = createErrDetailsObject(webexRequestPayload);
 ## Module-specific rules
 
 - DO keep authentication and service resolution in the host Webex request layer; `WebexRequest.request` is a thin delegating wrapper.
-- DO mask authorization headers in the `AqmReqs` HTTP-error/timeout paths before those details are logged or surfaced.
+- DO mask authorization headers in the `AqmReqs` HTTP-error path before those details are logged or surfaced; the timeout path surfaces no headers (only `statusCode` and `trackingId`).
 - DON'T rely on a flag to protect diagnostics: AQM routing-failure and timeout logging is unconditionally redacted. The `Req.redactSensitiveLogs` field has been removed from the type.
 - DO clear success/failure/cancel bind entries together when an AQM request settles.
 - DO keep ordinary/regional recovery coordination, timers, diagnostics and snapshots in ConnectionService. ContactCenter executes station operations, acknowledges their result, and owns deferred Available and profile/device/task/RTD effects.

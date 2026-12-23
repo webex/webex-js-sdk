@@ -1,5 +1,11 @@
 /* eslint-disable import/prefer-default-export */
-import {Interaction, ITask, TaskData, MEDIA_CHANNEL, CONSULT_TRANSFER_DESTINATION_TYPE} from './types';
+import {
+  Interaction,
+  ITask,
+  TaskData,
+  MEDIA_CHANNEL,
+  CONSULT_TRANSFER_DESTINATION_TYPE,
+} from './types';
 import {LoginOption} from '../../types';
 import {
   PARTICIPANT_TYPE,
@@ -27,8 +33,8 @@ const NON_PII_DESTINATION_TYPES: ReadonlySet<string> = new Set([
  */
 export const getDestinationMetricField = (
   destinationType: string,
-  to: string
-): {destination: string} | {hasDestination: boolean} => {
+  to?: string
+): {destination: string | undefined} | {hasDestination: boolean} => {
   if (NON_PII_DESTINATION_TYPES.has(destinationType)) {
     return {destination: to};
   }
