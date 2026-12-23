@@ -75,3 +75,8 @@ requirementVersion/
 # Playwright output
 playwright-report/
 test-results/
+
+# api-extractor/api-documenter output from the tools packages' build:docs script.
+# Nothing publishes it and the api-report gate is disabled (reportTempFolder == reportFolder),
+# so it is regenerated build output rather than a reviewed API report.
+packages/tools/*/docs/api/

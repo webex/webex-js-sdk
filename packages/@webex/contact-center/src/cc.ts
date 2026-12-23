@@ -1782,7 +1782,17 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
    * @param {string} event The raw websocket event message
    */
   private handleWebsocketMessage = (event: string) => {
-    const eventData = JSON.parse(event);
+    let eventData;
+    try {
+      eventData = JSON.parse(event);
+    } catch {
+      LoggerProxy.warn('Failed to parse WebSocket message', {
+        module: CC_FILE,
+        method: METHODS.HANDLE_WEBSOCKET_MESSAGE,
+      });
+
+      return;
+    }
     if (eventData.type === SYSTEM_EVENTS.SYSTEM_REGION_SWITCH) {
       this.services.connectionService.handleRegionSwitch(eventData);
 

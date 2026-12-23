@@ -5,6 +5,13 @@ import {ISDKConnector, WebexSDK} from '../../../SDKConnector/types';
 import {DisplayInformation} from '../../../common/types';
 import log from '../../../Logger/index';
 import {CALLER_ID_FILE, VALID_PHONE_REGEX} from '../../constants';
+import {
+  CALLER_ID_CONTROL_CHARACTERS,
+  CALLER_ID_QUOTED_NAME,
+  CALLER_ID_URI_PREFIX,
+  MAX_CALLER_NAME_LENGTH,
+  PHONE_DIGIT,
+} from './constants';
 
 import SDKConnector from '../../../SDKConnector';
 import {ICallerId} from './types';
@@ -136,29 +143,33 @@ export class CallerId implements ICallerId {
   private parseSipUri(paid: string): DisplayInformation {
     const result = {} as DisplayInformation;
 
-    // Extract name
-    const nameMatch = paid.split('<')[0].replace(/"/g, '');
-    if (nameMatch) {
-      result.name = nameMatch.trim();
+    const quotedNameLength = CALLER_ID_QUOTED_NAME.exec(paid)?.[0].length ?? 0;
+    const angleStart = paid.indexOf('<', quotedNameLength);
+    const angleEnd = paid.indexOf('>', angleStart + 1);
+    const addrSpec = (
+      angleStart === -1 ? paid : paid.slice(angleStart + 1, angleEnd === -1 ? undefined : angleEnd)
+    ).trim();
+    const address = addrSpec.replace(CALLER_ID_URI_PREFIX, '');
+    const isBareUri = angleStart === -1 && address !== addrSpec;
+    const nameCandidate = angleStart === -1 ? paid : paid.slice(0, angleStart);
+    const name = nameCandidate.replace(/"/g, '').replace(CALLER_ID_CONTROL_CHARACTERS, '').trim();
+
+    if (name && !isBareUri) {
+      result.name = Array.from(name).slice(0, MAX_CALLER_NAME_LENGTH).join('');
     } else {
-      log.warn(`Name field not found!`, {
-        file: CALLER_ID_FILE,
-        method: 'parseSipUri',
-      });
+      log.warn('Name field not found!', {file: CALLER_ID_FILE, method: 'parseSipUri'});
     }
 
-    // Extract number
-    const data = paid.split('@')[0].replace(/"/g, '');
-    const num = data.substring(data.indexOf(':') + 1, data.length);
-    const phoneMatch = num.match(VALID_PHONE_REGEX);
+    const [numCandidate] = address.split(address.includes('@') ? '@' : ';', 1);
 
-    if (phoneMatch && phoneMatch[0].length === num.length) {
-      result.num = num;
+    if (
+      numCandidate.match(VALID_PHONE_REGEX)?.[0] === numCandidate &&
+      PHONE_DIGIT.test(numCandidate) &&
+      numCandidate.replace(CALLER_ID_CONTROL_CHARACTERS, '') === numCandidate
+    ) {
+      result.num = numCandidate;
     } else {
-      log.warn(`Number field not found!`, {
-        file: CALLER_ID_FILE,
-        method: 'parseSipUri',
-      });
+      log.warn('Number field not found!', {file: CALLER_ID_FILE, method: 'parseSipUri'});
     }
 
     return result;
@@ -179,12 +190,14 @@ export class CallerId implements ICallerId {
     this.callerInfo.name = undefined;
     this.callerInfo.num = undefined;
 
-    if ('p-asserted-identity' in callerId) {
+    const assertedIdentity = callerId['p-asserted-identity'];
+
+    if (assertedIdentity) {
       log.info('Parsing p-asserted-identity within remote party information', {
         file: CALLER_ID_FILE,
         method: 'fetchCallerDetails',
       });
-      const result = this.parseSipUri(callerId['p-asserted-identity'] as string);
+      const result = this.parseSipUri(assertedIdentity);
 
       /* For P-Asserted-Identity, we update the callerInfo blindly, as it is of highest preference */
       this.callerInfo.name = result.name;
