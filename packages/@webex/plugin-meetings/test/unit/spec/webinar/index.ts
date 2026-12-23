@@ -23,6 +23,7 @@ describe('plugin-meetings', () => {
           disconnect: sinon.stub().resolves(),
           isConnected: sinon.stub().returns(false),
           isConnecting: sinon.stub().returns(false),
+          isRegistrationRetryStopped: sinon.stub().returns(false),
           getLocusUrl: sinon.stub().returns(undefined),
           getDatachannelUrl: sinon.stub().returns(undefined),
           getDatachannelToken: sinon.stub().returns(undefined),
@@ -345,14 +346,10 @@ describe('plugin-meetings', () => {
           assert.notCalled(meeting.refreshDataChannelToken);
         });
 
-        it('returns cached token from channel when available', async () => {
+        it('returns a cached token for the same registration', async () => {
           webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
-          const mockChannel = createMockLLMChannel({
-            getDatachannelToken: sinon.stub().returns('cached-channel-token'),
-          });
-          webinar._practiceSessionLLMChannel = mockChannel;
 
-          const token = await webinar.ensurePracticeSessionDatachannelToken(meeting);
+          const token = await webinar.ensurePracticeSessionDatachannelToken(meeting, 'cached-channel-token');
 
           assert.equal(token, 'cached-channel-token');
           assert.notCalled(meeting.refreshDataChannelToken);
@@ -376,30 +373,18 @@ describe('plugin-meetings', () => {
           const token = await webinar.ensurePracticeSessionDatachannelToken(meeting);
 
           assert.equal(token, 'refreshed-token');
-          assert.calledOnce(meeting.refreshDataChannelToken);
+          assert.calledOnceWithExactly(meeting.refreshDataChannelToken, DataChannelTokenType.PracticeSession);
         });
 
-        it('stores refreshed token on channel when channel exists', async () => {
+        it('leaves a fetched token unassigned until the update verifies ownership', async () => {
           webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
-          const mockChannel = createMockLLMChannel({
-            getDatachannelToken: sinon.stub().returns(undefined),
-            setDatachannelToken: sinon.stub(),
-          });
+          const mockChannel = createMockLLMChannel();
+
           webinar._practiceSessionLLMChannel = mockChannel;
 
-          await webinar.ensurePracticeSessionDatachannelToken(meeting);
-
-          assert.calledOnceWithExactly(mockChannel.setDatachannelToken, 'refreshed-token');
-        });
-
-        it('stores refreshed token as pending when no channel exists', async () => {
-          webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
-          webinar._practiceSessionLLMChannel = undefined;
-          webinar._pendingPracticeSessionDatachannelToken = undefined;
-
-          await webinar.ensurePracticeSessionDatachannelToken(meeting);
-
-          assert.equal(webinar._pendingPracticeSessionDatachannelToken, 'refreshed-token');
+          assert.equal(await webinar.ensurePracticeSessionDatachannelToken(meeting), 'refreshed-token');
+          assert.notCalled(mockChannel.setDatachannelToken);
+          assert.isUndefined(webinar._pendingPracticeSessionDatachannelToken);
         });
 
         it('returns undefined and logs warning when refresh fails', async () => {
@@ -651,7 +636,7 @@ describe('plugin-meetings', () => {
 
           await webinar.updatePSDataChannel();
 
-          assert.calledOnceWithExactly(meeting.refreshDataChannelToken);
+          assert.calledOnceWithExactly(meeting.refreshDataChannelToken, DataChannelTokenType.PracticeSession);
           assert.calledWith(
             mockPSChannel.registerAndConnect,
             'locus-url',
@@ -662,17 +647,18 @@ describe('plugin-meetings', () => {
 
         it('does not reconnect if practice-session eligibility changes during async token refresh', async () => {
           webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
-          mockPSChannel.getDatachannelToken.returns(undefined);
+          webinar._pendingPracticeSessionDatachannelToken = undefined;
 
           let resolveRefresh;
-          meeting.refreshDataChannelToken = sinon.stub().returns(
-            new Promise((resolve) => {
+          const started = new Promise((resolveStarted) => {
+            meeting.refreshDataChannelToken.callsFake(() => new Promise((resolve) => {
               resolveRefresh = resolve;
-            })
-          );
-
+              resolveStarted();
+            }));
+          });
           const updatePromise = webinar.updatePSDataChannel();
 
+          await started;
           webinar.practiceSessionEnabled = false;
 
           resolveRefresh({
@@ -685,6 +671,7 @@ describe('plugin-meetings', () => {
           const result = await updatePromise;
 
           assert.isUndefined(result);
+          assert.isUndefined(webinar._pendingPracticeSessionDatachannelToken);
           assert.notCalled(mockPSChannel.registerAndConnect);
         });
 
@@ -736,11 +723,200 @@ describe('plugin-meetings', () => {
           assert.notCalled(webex.internal.llm.createChannel);
         });
 
+        ['isConnecting', 'isRegistrationRetryStopped'].forEach((status) => {
+          it(`keeps the same registration when ${status} is true`, async () => {
+            const existingChannel = createMockLLMChannel({
+              [status]: sinon.stub().returns(true),
+              getLocusUrl: sinon.stub().returns('locus-url'),
+              getDatachannelUrl: sinon.stub().returns('dc-url'),
+            });
+
+            webinar._practiceSessionLLMChannel = existingChannel;
+            await webinar.updatePSDataChannel();
+
+            assert.notCalled(existingChannel.disconnect);
+            assert.notCalled(webex.internal.llm.createChannel);
+            assert.notCalled(mockPSChannel.registerAndConnect);
+          });
+        });
+
+        it('retains recovery state for a recreated channel and isolates a changed practice URL', async () => {
+          await webinar.updatePSDataChannel();
+          const initialRecovery = webex.internal.llm.createChannel.firstCall.args[0].registrationRecovery;
+
+          initialRecovery.lookupNotBefore = 60000;
+          initialRecovery.registrationRetry = 'retrying404';
+          mockPSChannel.getLocusUrl.returns('locus-url');
+          mockPSChannel.getDatachannelUrl.returns('dc-url');
+          mockPSChannel.getDatachannelToken.returns('current-practice-token');
+          const replacement = createMockLLMChannel({
+            getLocusUrl: sinon.stub().returns('locus-url'),
+            getDatachannelUrl: sinon.stub().returns('dc-url'),
+            getDatachannelToken: sinon.stub().returns('current-practice-token'),
+          });
+
+          webex.internal.llm.createChannel.onSecondCall().returns(replacement);
+          meeting.llmChannel.isConnected.returns(false);
+          const recreation = webinar.updatePSDataChannel();
+
+          assert.isTrue(webinar.isPracticeSessionLLMChannelSelected());
+          await recreation;
+
+          assert.strictEqual(
+            webex.internal.llm.createChannel.secondCall.args[0].registrationRecovery,
+            initialRecovery
+          );
+          assert.calledOnceWithExactly(
+            replacement.registerAndConnect,
+            'locus-url',
+            'dc-url',
+            'current-practice-token'
+          );
+          assert.notCalled(meeting.llmChannel.disconnect);
+          assert.neverCalledWith(meeting.annotation.registerChannel, meeting.llmChannel);
+          assert.neverCalledWith(mockVoiceaChannel.switchLLMChannel, meeting.llmChannel);
+
+          meeting.locusInfo.info.practiceSessionDatachannelUrl = 'other-dc-url';
+          webinar.setPracticeSessionDatachannelToken('other-practice-token');
+          await webinar.updatePSDataChannel();
+
+          const otherRecovery = webex.internal.llm.createChannel.thirdCall.args[0].registrationRecovery;
+
+          assert.notStrictEqual(otherRecovery, initialRecovery);
+          assert.deepEqual(otherRecovery, {
+            datachannelUrl: 'other-dc-url',
+            lookupNotBefore: 0,
+            registrationRetry: 'available',
+          });
+          assert.calledTwice(mockPSChannel.registerAndConnect);
+          assert.deepEqual(mockPSChannel.registerAndConnect.secondCall.args, [
+            'locus-url',
+            'other-dc-url',
+            'other-practice-token',
+          ]);
+          assert.notCalled(meeting.llmChannel.disconnect);
+
+          webinar.practiceSessionEnabled = false;
+          await webinar.updatePSDataChannel();
+          assert.deepEqual(meeting.annotation.registerChannel.lastCall.args, [meeting.llmChannel]);
+          assert.deepEqual(mockVoiceaChannel.switchLLMChannel.lastCall.args, [meeting.llmChannel]);
+          assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
+        });
+
+        it('restores the main binding if practice ends while its channel is being replaced', async () => {
+          let finishDisconnect;
+          const disconnect = new Promise((resolve) => {
+            finishDisconnect = resolve;
+          });
+          const existingChannel = createMockLLMChannel({
+            disconnect: sinon.stub().returns(disconnect),
+            getLocusUrl: sinon.stub().returns('locus-url'),
+            getDatachannelUrl: sinon.stub().returns('old-dc-url'),
+          });
+
+          webinar._practiceSessionLLMChannel = existingChannel;
+          const replacement = webinar.updatePSDataChannel();
+
+          webinar.practiceSessionEnabled = false;
+          const exit = webinar.updatePSDataChannel();
+
+          finishDisconnect();
+          await Promise.all([replacement, exit]);
+
+          assert.calledOnce(existingChannel.disconnect);
+          assert.notCalled(webex.internal.llm.createChannel);
+          assert.notCalled(meeting.llmChannel.disconnect);
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, meeting.llmChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, meeting.llmChannel);
+        });
+
+        [
+          {
+            reason: 'practice ends',
+            endPractice: () => {
+              webinar.practiceSessionEnabled = false;
+            },
+          },
+          {
+            reason: 'Locus withdraws the practice URL',
+            endPractice: () => {
+              delete meeting.locusInfo.info.practiceSessionDatachannelUrl;
+            },
+          },
+        ].forEach(({reason, endPractice}) => {
+          it(`restores both main consumers if ${reason} during a replacement token wait`, async () => {
+            await webinar.updatePSDataChannel();
+            mockPSChannel.getLocusUrl.returns('locus-url');
+            mockPSChannel.getDatachannelUrl.returns('dc-url');
+            webex.internal.llm.isDataChannelTokenEnabled.resolves(true);
+
+            let finishRefresh;
+            const started = new Promise((resolveStarted) => {
+              meeting.refreshDataChannelToken.callsFake(
+                () =>
+                  new Promise((resolve) => {
+                    finishRefresh = resolve;
+                    resolveStarted();
+                  })
+              );
+            });
+            const replacement = webinar.updatePSDataChannel();
+
+            await started;
+            assert.isUndefined(webinar._practiceSessionLLMChannel);
+            assert.isTrue(webinar.isPracticeSessionLLMChannelSelected());
+
+            endPractice();
+            await webinar.updatePSDataChannel();
+            finishRefresh({body: {datachannelToken: 'late-practice-token'}});
+            assert.isUndefined(await replacement);
+
+            assert.calledOnce(webex.internal.llm.createChannel);
+            assert.notCalled(meeting.llmChannel.disconnect);
+            assert.deepEqual(meeting.annotation.registerChannel.lastCall.args, [meeting.llmChannel]);
+            assert.deepEqual(mockVoiceaChannel.switchLLMChannel.lastCall.args, [meeting.llmChannel]);
+            assert.isFalse(webinar.isPracticeSessionLLMChannelSelected());
+          });
+        });
+
+        it('cancels practice registration on cleanup and ignores its late result', async () => {
+          let finishRegistration;
+          const started = new Promise((resolve) => {
+            mockPSChannel.registerAndConnect.callsFake(() => new Promise((finish) => {
+              finishRegistration = finish;
+              resolve();
+            }));
+          });
+
+          mockPSChannel.disconnect.callsFake(async () => {
+            mockPSChannel.getDatachannelUrl.returns(undefined);
+          });
+          const update = webinar.updatePSDataChannel();
+
+          await started;
+          webinar.cleanUp();
+          assert.calledOnceWithExactly(mockPSChannel.disconnect, {code: 3050, reason: 'done (permanent)'});
+          assert.isEmpty(webinar._practiceSessionRegistrationRecoveries);
+          finishRegistration('LATE_RESULT');
+          assert.isUndefined(await update);
+          assert.calledOnce(mockPSChannel.disconnect);
+          assert.notCalled(mockPSChannel.on);
+          assert.notCalled(meeting.llmChannel.disconnect);
+          assert.neverCalledWith(mockVoiceaChannel.switchLLMChannel, mockPSChannel);
+        });
+
         it('connects when eligible', async () => {
           const result = await webinar.updatePSDataChannel();
 
-          assert.calledOnceWithExactly(webex.internal.llm.createChannel);
-          assert.calledWith(mockPSChannel.registerAndConnect, 'locus-url', 'dc-url', 'ps-token');
+          assert.calledOnceWithExactly(webex.internal.llm.createChannel, {
+            enableFailover: true,
+            registrationRecovery: {
+              datachannelUrl: 'dc-url',
+              lookupNotBefore: 0,
+              registrationRetry: 'available',
+            },
+          });
+          assert.calledOnceWithExactly(mockPSChannel.registerAndConnect, 'locus-url', 'dc-url', 'ps-token');
           assert.equal(result, 'REGISTER_AND_CONNECT_RESULT');
         });
 
@@ -748,10 +924,11 @@ describe('plugin-meetings', () => {
           await webinar.updatePSDataChannel();
 
           assert.calledOnce(mockPSChannel.setRefreshHandler);
-          // The refresh handler should call meeting.refreshDataChannelToken
+          // The callback requests the practice token even when the meeting's mode changes.
           const refreshHandler = mockPSChannel.setRefreshHandler.firstCall.args[0];
-          refreshHandler();
-          assert.calledOnce(meeting.refreshDataChannelToken);
+          webinar.practiceSessionEnabled = false;
+          await refreshHandler();
+          assert.calledOnceWithExactly(meeting.refreshDataChannelToken, DataChannelTokenType.PracticeSession);
         });
 
         it('registers event listeners on the practice session channel', async () => {
@@ -780,7 +957,7 @@ describe('plugin-meetings', () => {
 
           await webinar.updatePSDataChannel();
 
-          assert.calledOnceWithExactly(cleanupPSDataChannelStub);
+          assert.calledOnceWithExactly(cleanupPSDataChannelStub, {preserveBindings: true});
           assert.calledOnce(mockPSChannel.registerAndConnect);
         });
 

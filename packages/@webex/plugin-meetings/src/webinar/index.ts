@@ -4,6 +4,7 @@
 import {WebexPlugin, config} from '@webex/webex-core';
 import uuid from 'uuid';
 import {get} from 'lodash';
+import {DataChannelTokenType, type LLMRegistrationRecovery} from '@webex/internal-plugin-llm';
 import type LLMChannel from '@webex/internal-plugin-llm';
 import {
   _ID_,
@@ -49,6 +50,13 @@ const Webinar = WebexPlugin.extend({
    */
   _practiceSessionLLMChannel: undefined as LLMChannel | undefined,
 
+  _practiceSessionChannelCleanup: undefined as Promise<void> | undefined,
+  _practiceSessionRegistrationRecoveries: undefined as
+    | Map<string, LLMRegistrationRecovery>
+    | undefined,
+  _updatePSDataChannelSequence: 0,
+  _practiceSessionLLMChannelSelected: false,
+
   /**
    * Pending practice session datachannel token, saved from join response.
    * Used when creating the practice session LLM channel.
@@ -62,6 +70,9 @@ const Webinar = WebexPlugin.extend({
    * @returns {void}
    */
   cleanUp() {
+    this._updatePSDataChannelSequence += 1;
+    this._practiceSessionRegistrationRecoveries?.clear();
+    this._pendingPracticeSessionDatachannelToken = undefined;
     this.cleanupPSDataChannel();
   },
 
@@ -197,6 +208,15 @@ const Webinar = WebexPlugin.extend({
   },
 
   /**
+   * Reports whether the practice session owns caption and annotation delivery.
+   * Selection survives reconnecting or replacing the practice socket.
+   * @returns {boolean} Whether practice owns the LLM event consumers.
+   */
+  isPracticeSessionLLMChannelSelected() {
+    return this._practiceSessionLLMChannelSelected;
+  },
+
+  /**
    * Returns the practice session LLM channel's locus URL, if available.
    * @returns {string|undefined}
    */
@@ -216,9 +236,11 @@ const Webinar = WebexPlugin.extend({
 
   /**
    * Disconnects the practice session LLM channel and cleans up listeners.
+   * @param {object} [options] Cleanup settings.
+   * @param {boolean} [options.preserveBindings] Keep consumers on the practice session during replacement.
    * @returns {Promise<void>}
    */
-  async cleanupPSDataChannel() {
+  async cleanupPSDataChannel({preserveBindings = false} = {}) {
     // Remove pending online listener if any
     if (this._pendingOnlineListener) {
       const meeting = this.getValidatedWebinarMeeting();
@@ -226,94 +248,80 @@ const Webinar = WebexPlugin.extend({
       this._pendingOnlineListener = null;
     }
 
+    const sequence = this._updatePSDataChannelSequence;
     const meeting = this.getValidatedWebinarMeeting();
+    const channel = this._practiceSessionLLMChannel;
 
-    if (!this._practiceSessionLLMChannel) {
-      // Even without PS channel, ensure voicea is bound to main channel
-      if (meeting?.voiceaChannel && meeting?.llmChannel) {
-        await meeting.voiceaChannel.switchLLMChannel(meeting.llmChannel);
-        meeting.startTranscriptionIfNeeded();
-      }
-
-      return;
+    if (channel && !this._practiceSessionChannelCleanup) {
+      this._practiceSessionChannelCleanup = channel
+        .disconnect({code: 3050, reason: 'done (permanent)'})
+        .catch((error) => {
+          LoggerProxy.logger.error(
+            'Webinar:index#cleanupPSDataChannel --> Failed to disconnect practice session LLM channel',
+            error
+          );
+          throw error;
+        })
+        .finally(() => {
+          if (meeting) {
+            channel.off('event:relay.event', meeting.processRelayEvent);
+            channel.off(LOCUS_LLM_EVENT, meeting.processLocusLLMEvent);
+            channel.off('online', meeting.handleLLMOnline);
+          }
+          if (this._practiceSessionLLMChannel === channel) {
+            this._practiceSessionLLMChannel = undefined;
+          }
+          this._practiceSessionChannelCleanup = undefined;
+        });
     }
 
     try {
-      await this._practiceSessionLLMChannel.disconnect({
-        code: 3050,
-        reason: 'done (permanent)',
-      });
-    } catch (error) {
-      LoggerProxy.logger.error(
-        'Webinar:index#cleanupPSDataChannel --> Failed to disconnect practice session LLM channel',
-        error
-      );
-      throw error;
+      await this._practiceSessionChannelCleanup;
     } finally {
-      // Remove listeners from the channel
-      if (meeting) {
-        this._practiceSessionLLMChannel?.off('event:relay.event', meeting.processRelayEvent);
-        this._practiceSessionLLMChannel?.off(LOCUS_LLM_EVENT, meeting.processLocusLLMEvent);
-        this._practiceSessionLLMChannel?.off('online', meeting.handleLLMOnline);
+      if (
+        !preserveBindings &&
+        !this._practiceSessionLLMChannel &&
+        sequence === this._updatePSDataChannelSequence
+      ) {
+        const restoreAnnotation = channel || this._practiceSessionLLMChannelSelected;
 
-        // Switch annotation back to the meeting's default channel
-        if (meeting.llmChannel) {
-          meeting.annotation.registerChannel(meeting.llmChannel);
+        this._practiceSessionLLMChannelSelected = false;
+        // Read the main channel after disconnect, since it can be replaced while we wait.
+        const mainChannel = meeting?.llmChannel;
+
+        if (mainChannel) {
+          if (restoreAnnotation) meeting.annotation.registerChannel(mainChannel);
+          if (meeting.voiceaChannel) {
+            await meeting.voiceaChannel.switchLLMChannel(mainChannel);
+            if (sequence === this._updatePSDataChannelSequence) {
+              meeting.startTranscriptionIfNeeded();
+            }
+          }
         }
-      }
-      this._practiceSessionLLMChannel = undefined;
-
-      // Switch voicea to current main channel. Switching after disconnect ensures:
-      // - If main channel was replaced during disconnect (concurrent updateLLMConnection),
-      //   meeting.llmChannel will be the new channel
-      // - If the channel is still connecting, switchLLMChannel waits for it to come online
-      if (meeting?.voiceaChannel && meeting?.llmChannel) {
-        await meeting.voiceaChannel.switchLLMChannel(meeting.llmChannel);
-        meeting.startTranscriptionIfNeeded();
       }
     }
   },
 
   /**
-   * Ensures practice-session token exists before registering the practice LLM channel.
-   * Caller is responsible for passing a meeting that has already been resolved via
-   * getValidatedWebinarMeeting() — this method does not re-validate ownership.
-   * @param {object} meeting
-   * @returns {Promise<string|undefined>}
+   * Gets a practice-session token without committing it before the caller checks ownership.
+   * @param {object} meeting Validated owning meeting.
+   * @param {string} [cachedToken] Token from the same registration.
+   * @returns {Promise<string|undefined>} The practice-session token.
    */
-  async ensurePracticeSessionDatachannelToken(meeting) {
+  async ensurePracticeSessionDatachannelToken(meeting, cachedToken?: string) {
     // @ts-ignore
     const isDataChannelTokenEnabled = await this.webex.internal.llm.isDataChannelTokenEnabled();
 
-    if (!isDataChannelTokenEnabled) {
-      return undefined;
-    }
+    if (!isDataChannelTokenEnabled) return undefined;
 
-    // Check for cached token on the channel or pending token
-    const cachedToken =
-      this._practiceSessionLLMChannel?.getDatachannelToken() ??
-      this._pendingPracticeSessionDatachannelToken;
+    const token = this._pendingPracticeSessionDatachannelToken ?? cachedToken;
 
-    if (cachedToken) {
-      return cachedToken;
-    }
+    if (token) return token;
 
     try {
-      const refreshResponse = await meeting.refreshDataChannelToken();
-      const {datachannelToken} = refreshResponse?.body ?? {};
+      const response = await meeting.refreshDataChannelToken(DataChannelTokenType.PracticeSession);
 
-      if (!datachannelToken) {
-        return undefined;
-      }
-
-      // Store token on the channel if it exists, otherwise save for later
-      if (this._practiceSessionLLMChannel) {
-        this._practiceSessionLLMChannel.setDatachannelToken(datachannelToken);
-      } else {
-        this._pendingPracticeSessionDatachannelToken = datachannelToken;
-      }
-
-      return datachannelToken;
+      return response?.body?.datachannelToken;
     } catch (error) {
       LoggerProxy.logger.warn(
         `Webinar:index#ensurePracticeSessionDatachannelToken --> failed to proactively refresh practice-session token: ${
@@ -328,11 +336,11 @@ const Webinar = WebexPlugin.extend({
   /**
    * Connects practice session LLM channel. Creates a new channel if needed.
    * Will disconnect if the meeting has ended or is no longer in practice session mode.
-   * Waits for the main LLM channel to be connected before connecting practice session.
+   * Waits for the main channel before the practice session first connects.
    * @returns {Promise}
    */
   async updatePSDataChannel() {
-    this._updatePSDataChannelSequence = (this._updatePSDataChannelSequence || 0) + 1;
+    this._updatePSDataChannelSequence += 1;
     const invocationSequence = this._updatePSDataChannelSequence;
 
     const meeting = this.getValidatedWebinarMeeting();
@@ -348,26 +356,56 @@ const Webinar = WebexPlugin.extend({
     const {url = undefined, info: {practiceSessionDatachannelUrl = undefined} = {}} =
       meeting?.locusInfo || {};
 
-    if (!practiceSessionDatachannelUrl) {
+    const existingChannel = this._practiceSessionLLMChannel;
+
+    if (!url || !practiceSessionDatachannelUrl) {
+      // Consumers can still select practice while its replacement has no channel.
+      if (
+        existingChannel ||
+        this._pendingOnlineListener ||
+        this._practiceSessionLLMChannelSelected
+      ) {
+        await this.cleanupPSDataChannel();
+      }
+
       return undefined;
     }
 
-    // If already connected to same URLs, skip reconnect
-    if (this._practiceSessionLLMChannel?.isConnected()) {
-      if (
-        url === this._practiceSessionLLMChannel.getLocusUrl() &&
-        practiceSessionDatachannelUrl === this._practiceSessionLLMChannel.getDatachannelUrl()
-      ) {
-        return undefined;
-      }
-      // URLs changed, disconnect existing channel
-      await this.cleanupPSDataChannel();
+    const sameRegistration =
+      existingChannel &&
+      url === existingChannel.getLocusUrl() &&
+      practiceSessionDatachannelUrl === existingChannel.getDatachannelUrl();
+    const isCurrentUpdate = () =>
+      invocationSequence === this._updatePSDataChannelSequence &&
+      meeting.isJoined() &&
+      this.isJoinPracticeSessionDataChannel() &&
+      meeting.locusInfo?.url === url &&
+      meeting.locusInfo?.info?.practiceSessionDatachannelUrl === practiceSessionDatachannelUrl;
+
+    if (
+      sameRegistration &&
+      !this._practiceSessionChannelCleanup &&
+      (existingChannel.isConnected() ||
+        existingChannel.isConnecting() ||
+        existingChannel.isRegistrationRetryStopped())
+    ) {
+      return undefined;
     }
 
-    // Ensure the default session LLM channel is connected before connecting the practice session.
-    // Subscribe before checking isConnected() to avoid a race where the 'online' event fires
-    // between the check and the subscription — the channel does not replay missed events.
-    if (!this._pendingOnlineListener && meeting?.llmChannel) {
+    const previousToken = sameRegistration ? existingChannel.getDatachannelToken() : undefined;
+
+    if (existingChannel || this._practiceSessionChannelCleanup) {
+      await this.cleanupPSDataChannel({preserveBindings: true});
+      if (!isCurrentUpdate()) return undefined;
+    }
+
+    // Initial practice setup waits for main. Recovery of a selected practice session is independent.
+    // Subscribe before checking isConnected(), since missed online events are not replayed.
+    if (
+      !this._practiceSessionLLMChannelSelected &&
+      !this._pendingOnlineListener &&
+      meeting.llmChannel
+    ) {
       const onDefaultSessionConnected = () => {
         this._pendingOnlineListener = null;
         meeting.llmChannel?.off('online', onDefaultSessionConnected);
@@ -377,7 +415,7 @@ const Webinar = WebexPlugin.extend({
       meeting.llmChannel.on('online', onDefaultSessionConnected);
     }
 
-    if (!meeting?.llmChannel?.isConnected()) {
+    if (!this._practiceSessionLLMChannelSelected && !meeting.llmChannel?.isConnected()) {
       LoggerProxy.logger.info(
         'Webinar:index#updatePSDataChannel --> default session not yet connected, deferring practice session connect.'
       );
@@ -391,57 +429,58 @@ const Webinar = WebexPlugin.extend({
       this._pendingOnlineListener = null;
     }
 
-    // Get token from pending or refresh if needed
-    let practiceSessionDatachannelToken =
-      this._pendingPracticeSessionDatachannelToken ??
-      this._practiceSessionLLMChannel?.getDatachannelToken();
+    const refreshedToken = await this.ensurePracticeSessionDatachannelToken(meeting, previousToken);
 
-    const refreshedToken = await this.ensurePracticeSessionDatachannelToken(meeting);
+    if (!isCurrentUpdate()) return undefined;
 
-    const latestPracticeSessionDatachannelUrl = get(
-      meeting,
-      'locusInfo.info.practiceSessionDatachannelUrl'
-    );
-    const isStillPracticeSession = meeting?.isJoined() && this.isJoinPracticeSessionDataChannel();
+    const practiceSessionDatachannelToken =
+      this._pendingPracticeSessionDatachannelToken ?? refreshedToken ?? previousToken;
 
-    // Skip stale invocations after async refresh to avoid reconnecting a session
-    // that was already updated/cleaned by a newer state transition.
-    if (
-      invocationSequence !== this._updatePSDataChannelSequence ||
-      !isStillPracticeSession ||
-      !latestPracticeSessionDatachannelUrl ||
-      latestPracticeSessionDatachannelUrl !== practiceSessionDatachannelUrl
-    ) {
-      return undefined;
+    // Retain the same registration's cooldown and retry state across channel replacement.
+    this._practiceSessionRegistrationRecoveries ??= new Map<string, LLMRegistrationRecovery>();
+    const recoveries = this._practiceSessionRegistrationRecoveries;
+    let registrationRecovery = recoveries.get(practiceSessionDatachannelUrl);
+
+    if (!registrationRecovery) {
+      registrationRecovery = {
+        datachannelUrl: practiceSessionDatachannelUrl,
+        lookupNotBefore: 0,
+        registrationRetry: 'available',
+      };
+      recoveries.set(practiceSessionDatachannelUrl, registrationRecovery);
     }
 
-    if (refreshedToken) {
-      practiceSessionDatachannelToken = refreshedToken;
-    }
-
-    // Create a new practice session LLM channel
     // @ts-ignore - Fix type
-    const psChannel = this.webex.internal.llm.createChannel();
+    const psChannel: LLMChannel = this.webex.internal.llm.createChannel({
+      enableFailover: true,
+      registrationRecovery,
+    });
+    const ownsChannel = () =>
+      this._practiceSessionLLMChannel === psChannel && !this._practiceSessionChannelCleanup;
+
     this._practiceSessionLLMChannel = psChannel;
+    psChannel.setRefreshHandler(() =>
+      meeting.refreshDataChannelToken(DataChannelTokenType.PracticeSession)
+    );
 
-    // Set up refresh handler before registration
-    psChannel.setRefreshHandler(() => meeting.refreshDataChannelToken());
-
-    // If we have a pending token, store it on the channel
-    if (this._pendingPracticeSessionDatachannelToken) {
-      psChannel.setDatachannelToken(this._pendingPracticeSessionDatachannelToken);
+    if (practiceSessionDatachannelToken) {
+      psChannel.setDatachannelToken(practiceSessionDatachannelToken);
       this._pendingPracticeSessionDatachannelToken = undefined;
     }
 
     return psChannel
       .registerAndConnect(url, practiceSessionDatachannelUrl, practiceSessionDatachannelToken)
       .then(async (registerAndConnectResult) => {
-        // Check if this channel is still the current one (race condition guard)
-        if (this._practiceSessionLLMChannel !== psChannel) {
-          psChannel.disconnect({code: 3050, reason: 'replaced'}).catch(() => {});
+        if (!ownsChannel()) {
+          // A channel already disconnected by cleanup has no registration URL.
+          if (psChannel.getDatachannelUrl()) {
+            psChannel.disconnect({code: 3050, reason: 'replaced'}).catch(() => {});
+          }
 
           return undefined;
         }
+        if (psChannel.isRegistrationRetryStopped()) return undefined;
+
         // Register event listeners on the practice session channel
         psChannel.off('event:relay.event', meeting.processRelayEvent);
         psChannel.on('event:relay.event', meeting.processRelayEvent);
@@ -450,7 +489,8 @@ const Webinar = WebexPlugin.extend({
         psChannel.off('online', meeting.handleLLMOnline);
         psChannel.on('online', meeting.handleLLMOnline);
 
-        // Switch annotation to practice session channel
+        // Keep consumers assigned to practice across later recovery and replacement.
+        this._practiceSessionLLMChannelSelected = true;
         meeting.annotation.registerChannel(psChannel);
 
         // Switch meeting's voicea channel to use the PS LLM connection.
@@ -458,6 +498,7 @@ const Webinar = WebexPlugin.extend({
         // transcription is always initialized (reset to initial shape, never null).
         if (meeting.voiceaChannel) {
           await meeting.voiceaChannel.switchLLMChannel(psChannel);
+          if (!ownsChannel()) return undefined;
           meeting.startTranscriptionIfNeeded();
         }
 
@@ -468,10 +509,9 @@ const Webinar = WebexPlugin.extend({
         return Promise.resolve(registerAndConnectResult);
       })
       .catch((error) => {
-        // Clean up the channel on failure, but only if it's still the current one
-        if (this._practiceSessionLLMChannel === psChannel) {
-          this._practiceSessionLLMChannel = undefined;
-        }
+        if (!ownsChannel()) return undefined;
+
+        this._practiceSessionLLMChannel = undefined;
         throw error;
       });
   },

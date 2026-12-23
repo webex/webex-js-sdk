@@ -7112,9 +7112,7 @@ export default class Meeting extends StatelessWebexPlugin {
       this._pendingDatachannelToken ?? previousToken ?? channel.getDatachannelToken();
 
     // The main channel may recover while the webinar practice channel is active.
-    channel.setRefreshHandler(() =>
-      this.refreshDataChannelTokenForSession(DataChannelTokenType.Default)
-    );
+    channel.setRefreshHandler(() => this.refreshDataChannelToken(DataChannelTokenType.Default));
 
     // If we have a pending token, store it on the channel
     if (this._pendingDatachannelToken) {
@@ -7137,9 +7135,11 @@ export default class Meeting extends StatelessWebexPlugin {
         channel.off('online', this.handleLLMOnline);
         channel.on('online', this.handleLLMOnline);
 
-        // Register annotation channel only if not in practice session
-        // (practice session manages its own annotation channel via updatePSDataChannel)
-        if (!this.webinar?.isJoinPracticeSessionDataChannel()) {
+        // Practice keeps both consumers while its channel is selected, including during replacement.
+        const isPracticeSessionSelected =
+          this.webinar?.isPracticeSessionLLMChannelSelected() ?? false;
+
+        if (!isPracticeSessionSelected) {
           this.annotation.registerChannel(channel);
         }
 
@@ -7151,18 +7151,12 @@ export default class Meeting extends StatelessWebexPlugin {
         );
         this.startLLMHealthCheckTimer();
 
-        // Switch voiceaChannel to use the new LLM channel (preserves transcription state).
-        // Skip if practice session is active - practice session manages its own voicea binding
-        // via updatePSDataChannel, and switching here would break practice session captions.
-        const isPracticeSessionActive =
-          this.webinar?.isPracticeSessionLLMChannelConnected() ?? false;
-
         if (!this.voiceaChannel) {
           // @ts-ignore - Fix type
           this.voiceaChannel = this.webex.internal.voicea.createChannel();
         }
 
-        if (!isPracticeSessionActive) {
+        if (!isPracticeSessionSelected) {
           // Fire-and-forget: caption restoration shouldn't block LLM connection result.
           // transcription is always initialized (reset to initial shape, never null),
           // so no re-init needed here.
@@ -11429,19 +11423,11 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Method to get new data
-   * @returns {Promise}
-   */
-  public async refreshDataChannelToken() {
-    return this.refreshDataChannelTokenForSession(this.getDataChannelTokenType());
-  }
-
-  /**
    * Fetch a Data Channel token for a specific channel.
-   * @param {DataChannelTokenType} dataChannelTokenType - The channel requesting the token.
+   * @param {DataChannelTokenType} [dataChannelTokenType] - The channel requesting the token.
    * @returns {Promise} The refreshed channel token.
    */
-  private async refreshDataChannelTokenForSession(dataChannelTokenType: DataChannelTokenType) {
+  public async refreshDataChannelToken(dataChannelTokenType = this.getDataChannelTokenType()) {
     try {
       const res = await this.meetingRequest.fetchDatachannelToken({
         locusUrl: this.locusUrl,

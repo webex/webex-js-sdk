@@ -81,7 +81,7 @@ import {CallDiagnosticUtils} from '@webex/internal-plugin-metrics';
 import * as LocusMediaRequestModule from '@webex/plugin-meetings/src/meeting/locusMediaRequest';
 
 import CallDiagnosticLatencies from '@webex/internal-plugin-metrics/src/call-diagnostic/call-diagnostic-metrics-latencies';
-import LLM from '@webex/internal-plugin-llm';
+import LLM, {DataChannelTokenType} from '@webex/internal-plugin-llm';
 import Mercury from '@webex/internal-plugin-mercury';
 import Breakouts from '@webex/plugin-meetings/src/breakouts';
 import SimultaneousInterpretation from '@webex/plugin-meetings/src/interpretation';
@@ -16469,9 +16469,9 @@ describe('plugin-meetings', () => {
           assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, mockChannel);
         });
 
-        it('skips switchLLMChannel when practice session is active', async () => {
+        it('keeps both consumers assigned to practice while its socket is being replaced', async () => {
           meeting.joinedWith = {state: 'JOINED'};
-          meeting.webinar.isPracticeSessionLLMChannelConnected = sinon.stub().returns(true);
+          meeting.webinar._practiceSessionLLMChannelSelected = true;
           meeting.locusInfo = {
             syncAllHashTreeDatasets: sinon.stub().resolves(),
             url: 'a url',
@@ -16480,8 +16480,8 @@ describe('plugin-meetings', () => {
 
           await meeting.updateLLMConnection();
 
-          // switchLLMChannel should NOT be called when practice session is active
-          // because practice session manages its own voicea binding
+          assert.isFalse(meeting.webinar.isPracticeSessionLLMChannelConnected());
+          assert.notCalled(meeting.annotation.registerChannel);
           assert.notCalled(mockVoiceaChannel.switchLLMChannel);
         });
 
@@ -16588,7 +16588,7 @@ describe('plugin-meetings', () => {
           assert.calledOnceWithExactly(meeting.annotation.registerChannel, mockChannel);
         });
 
-        it('does not register annotation channel when in practice session', async () => {
+        it('keeps Annotation on the selected practice channel', async () => {
           meeting.joinedWith = {state: 'JOINED'};
           meeting.locusInfo = {
             syncAllHashTreeDatasets: sinon.stub().resolves(),
@@ -16596,13 +16596,54 @@ describe('plugin-meetings', () => {
             info: {datachannelUrl: 'a datachannel url'},
           };
           meeting.webinar.isJoinPracticeSessionDataChannel.returns(true);
+          meeting.webinar._practiceSessionLLMChannelSelected = true;
 
           await meeting.updateLLMConnection();
 
           assert.notCalled(meeting.annotation.registerChannel);
         });
 
-        it('still need connect main session data channel when PS started', async () => {
+        it('binds both consumers to the new main socket when practice loses its URL during replacement', async () => {
+          const disconnect = new Defer();
+          const oldMain = createMockLLMChannel({
+            getLocusUrl: sinon.stub().returns('locus-url'),
+            getDatachannelUrl: sinon.stub().returns('old-main-url'),
+            disconnect: sinon.stub().returns(disconnect.promise),
+          });
+
+          meeting.joinedWith = {state: 'JOINED'};
+          meeting.llmChannel = oldMain;
+          meeting.locusInfo = {
+            syncAllHashTreeDatasets: sinon.stub().resolves(),
+            url: 'locus-url',
+            info: {datachannelUrl: 'new-main-url', practiceSessionDatachannelUrl: 'practice-url'},
+          };
+          meeting.webinar.isJoinPracticeSessionDataChannel.returns(true);
+          meeting.webinar._practiceSessionLLMChannelSelected = true;
+          sinon.stub(meeting.webinar, 'getValidatedWebinarMeeting').returns(meeting);
+
+          const mainReplacement = meeting.updateLLMConnection();
+
+          assert.calledOnce(oldMain.disconnect);
+          delete meeting.locusInfo.info.practiceSessionDatachannelUrl;
+          await meeting.webinar.updatePSDataChannel();
+
+          assert.isFalse(meeting.webinar.isPracticeSessionLLMChannelSelected());
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, oldMain);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, oldMain);
+
+          disconnect.resolve();
+          await mainReplacement;
+
+          assert.strictEqual(meeting.llmChannel, mockChannel);
+          assert.calledOnce(webex.internal.llm.createChannel);
+          assert.calledTwice(meeting.annotation.registerChannel);
+          assert.calledTwice(mockVoiceaChannel.switchLLMChannel);
+          assert.deepEqual(meeting.annotation.registerChannel.lastCall.args, [mockChannel]);
+          assert.deepEqual(mockVoiceaChannel.switchLLMChannel.lastCall.args, [mockChannel]);
+        });
+
+        it('keeps both consumers on main until an eligible practice channel connects', async () => {
           meeting.joinedWith = {state: 'JOINED'};
           meeting.locusInfo = {
             syncAllHashTreeDatasets: sinon.stub().resolves(),
@@ -16622,6 +16663,8 @@ describe('plugin-meetings', () => {
             'a datachannel url',
             undefined
           );
+          assert.calledOnceWithExactly(meeting.annotation.registerChannel, mockChannel);
+          assert.calledOnceWithExactly(mockVoiceaChannel.switchLLMChannel, mockChannel);
         });
 
         describe('#clearMeetingData', () => {
@@ -18607,6 +18650,19 @@ describe('plugin-meetings', () => {
             requestingParticipantId: 'self-123',
             isPracticeSession: true,
           });
+        });
+
+        it('can explicitly request a practice token while the meeting is in main-session mode', async () => {
+          meeting.webinar.isJoinPracticeSessionDataChannel.returns(false);
+
+          const result = await meeting.refreshDataChannelToken(DataChannelTokenType.PracticeSession);
+
+          assert.calledOnceWithExactly(meeting.meetingRequest.fetchDatachannelToken, {
+            locusUrl: 'https://locus.example.com',
+            requestingParticipantId: 'self-123',
+            isPracticeSession: true,
+          });
+          assert.equal(result.body.dataChannelTokenType, DataChannelTokenType.PracticeSession);
         });
 
         it('returns the correct structured result', async () => {

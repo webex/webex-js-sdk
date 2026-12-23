@@ -57,11 +57,11 @@ transport lifecycle.
 Evidence: `src/llm.ts`, `src/llm-plugin.ts`, `test/unit/spec/llm.js`,
 `test/unit/spec/mercury-lifecycle.js`, and Mercury `src/mercury.js`.
 
-### Main meeting LLM failover
+### Meetings and practice-session LLM failover
 
-- The main meeting opts in when it creates its LLM channel. The channel uses its own registration
-  endpoint and current Data Channel token. Webinar practice sessions keep their existing
-  connection policy. Meetings and practice sessions use separate registrations and recovery state.
+- The main meeting and webinar practice session each opt in when creating their LLM channel.
+  Each channel uses its own registration URL, token, binding, failure count, and cancellation.
+  Replacing a channel for the same registration URL retains its cooldown and HTTP 404 retry state.
 - Three consecutive qualifying setup failures request a fresh assignment. Mercury reports one
   outcome per attempt, including when the browser emits both an error and a close for the same
   connection. A visible LLM `4404` triggers a lookup during setup or after authorization without

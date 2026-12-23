@@ -88,15 +88,20 @@ describe('LLM recovery with inherited Mercury', () => {
     return {body: {webSocketUrl, binding}};
   }
 
-  async function connectLLM(options = {enableFailover: true}) {
-    channel = webex.internal.llm.createChannel(options);
-    request = sinon.stub().resolves(assignmentResponse(llmSocketUrl, originalBinding));
-    sinon.stub(channel, 'request').callsFake((options) => {
+  function stubRegistrationRequests(target, webSocketUrl, binding) {
+    const register = sinon.stub().resolves(assignmentResponse(webSocketUrl, binding));
+    sinon.stub(target, 'request').callsFake((options) => {
       options.onRequestDispatch?.();
 
-      return request(options);
+      return register(options);
     });
 
+    return register;
+  }
+
+  async function connectLLM(options = {enableFailover: true}) {
+    channel = webex.internal.llm.createChannel(options);
+    request = stubRegistrationRequests(channel, llmSocketUrl, originalBinding);
     await channel.registerAndConnect(locusUrl, datachannelUrl);
 
     return channel.getSocket();
@@ -384,6 +389,81 @@ describe('LLM recovery with inherited Mercury', () => {
     assertSocketAssignment(nextSocketUrl);
     assert.equal(channel.getBinding(), updatedBinding);
     assert.isTrue(channel.isConnected());
+  });
+
+  it('reassigns meeting and practice channels independently and cancels only the practice lookup', async () => {
+    const practiceUrl = 'https://llm.example.com/datachannels/practice';
+    const practiceSocketUrl = 'wss://llm.example.com/registrations/practice-a';
+    const practiceReplacementUrl = 'wss://llm.example.com/registrations/practice-b';
+    const practiceBinding = 'practice-a-binding';
+    const practiceReplacementBinding = 'practice-b-binding';
+    const practiceToken = 'practice-token';
+    const mainToken = 'main-token';
+
+    await connectLLM();
+    channel.setDatachannelToken(mainToken);
+    const practice = webex.internal.llm.createChannel({enableFailover: true});
+    const practiceRequest = stubRegistrationRequests(practice, practiceSocketUrl, practiceBinding);
+
+    await practice.registerAndConnect(locusUrl, practiceUrl, practiceToken);
+    const originalPracticeSocket = practice.getSocket();
+
+    request.onSecondCall().resolves(assignmentResponse());
+    rejectSocketOpens(socketOpen.callCount, 3);
+    await closeAndRetry();
+
+    assert.calledTwice(request);
+    assert.include(request.secondCall.args[0], {
+      url: datachannelUrl,
+      isLlmReassignment: true,
+    });
+    assert.deepEqual(request.secondCall.args[0].headers, {'Data-Channel-Auth-Token': mainToken});
+    assert.equal(channel.getBinding(), updatedBinding);
+    assertSocketAssignment(nextSocketUrl);
+    const recoveredMainSocket = channel.getSocket();
+    assert.calledOnce(practiceRequest);
+    assert.strictEqual(practice.getSocket(), originalPracticeSocket);
+    assert.equal(practice.getBinding(), practiceBinding);
+
+    practiceRequest
+      .onSecondCall()
+      .resolves(assignmentResponse(practiceReplacementUrl, practiceReplacementBinding));
+    rejectSocketOpens(socketOpen.callCount, 3);
+    originalPracticeSocket.emit('close', shutdownClose);
+    await clock.tickAsync(settleBackoffMs);
+
+    assert.calledTwice(practiceRequest);
+    assert.include(practiceRequest.secondCall.args[0], {
+      url: practiceUrl,
+      isLlmReassignment: true,
+    });
+    assert.deepEqual(practiceRequest.secondCall.args[0].headers, {
+      'Data-Channel-Auth-Token': practiceToken,
+    });
+    assert.equal(practice.getBinding(), practiceReplacementBinding);
+    assertSocketAssignment(practiceReplacementUrl);
+    assert.strictEqual(channel.getSocket(), recoveredMainSocket);
+
+    await clock.tickAsync(cooldownMs);
+    const pendingLookup = deferredResponse();
+    practiceRequest.onThirdCall().returns(pendingLookup.promise);
+    practice.getSocket().emit('close', registrationNotFoundClose);
+    await clock.tickAsync(settleBackoffMs);
+
+    assert.calledThrice(practiceRequest);
+    const {signal} = practiceRequest.thirdCall.args[0];
+    const setupCount = socketOpen.callCount;
+    await practice.disconnect(leaveClose);
+    assert.isTrue(signal.aborted);
+    pendingLookup.resolve(assignmentResponse(practiceReplacementUrl, practiceReplacementBinding));
+    await clock.tickAsync(settleBackoffMs);
+
+    assert.callCount(socketOpen, setupCount);
+    assert.calledTwice(request);
+    assert.isFalse(practice.isConnected());
+    assert.isTrue(channel.isConnected());
+    assert.strictEqual(channel.getSocket(), recoveredMainSocket);
+    assert.equal(channel.getBinding(), updatedBinding);
   });
 
   ['established close', 'setup failure'].forEach((trigger) => {
