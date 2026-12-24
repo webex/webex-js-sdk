@@ -72,7 +72,15 @@ export type {
   SitePreferencesResponse,
 } from './meetings/meetings.types';
 export type {Interpreter, InterpreterUsingResource} from './interpretation/interpretation.types';
-export type {E2eeControllerEvent, E2eeControllerEventMap} from './e2ee/types';
+export type {
+  E2eeCertificateInfo,
+  E2eeControllerEvent,
+  E2eeControllerEventMap,
+  E2eeDeviceVerification,
+  E2eeIdentityResult,
+} from './e2ee/types';
+export {E2eeValidationResult, E2eeIdentityType} from './e2ee/types';
+export type {default as Member} from './member';
 
 export {
   CaptchaError,
