@@ -362,7 +362,7 @@ const Credentials = WebexPlugin.extend({
         },
       });
 
-      return Promise.resolve(new Token({scope, ...this.supertoken.serialize()}), {
+      return Promise.resolve(new Token({...this.supertoken.serialize(), scope}), {
         parent: this,
       });
     });
