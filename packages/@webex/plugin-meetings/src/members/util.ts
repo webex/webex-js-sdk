@@ -40,22 +40,29 @@ const MembersUtil = {
   }),
 
   /**
-   * @param {Object} options with {invitee: {emailAddress, email, phoneNumber}, alertIfActive}
-   * @returns {Object} with {invitees: [{address}], alertIfActive}
+   * @param {Object} options with an invitee and alertIfActive
+   * @returns {Object} the Locus invite request body
    */
-  getAddMemberBody: (options: any) => ({
-    invitees: [
-      {
-        address:
-          options.invitee.emailAddress || options.invitee.email || options.invitee.phoneNumber,
-        ...(options.invitee.roles ? {roles: options.invitee.roles} : {}),
-        ...(has(options.invitee, 'isInternalNumber')
-          ? {isInternalNumber: options.invitee.isInternalNumber}
-          : {}),
-      },
-    ],
-    alertIfActive: options.alertIfActive,
-  }),
+  getAddMemberBody: (options: any) => {
+    const {invitee, alertIfActive} = options;
+    const inviteByEmail = invitee.inviteByEmail === true;
+
+    return {
+      invitees: [
+        {
+          address: inviteByEmail
+            ? `mailto:${invitee.email}`
+            : invitee.emailAddress || invitee.email || invitee.phoneNumber,
+          ...(invitee.roles ? {roles: invitee.roles} : {}),
+          ...(!inviteByEmail && has(invitee, 'isInternalNumber')
+            ? {isInternalNumber: invitee.isInternalNumber}
+            : {}),
+        },
+      ],
+      alertIfActive,
+      ...(inviteByEmail ? {allowSideBoarding: false} : {}),
+    };
+  },
 
   /**
    * @param {Object} options with {memberIds, authorizingLocusUrl}
