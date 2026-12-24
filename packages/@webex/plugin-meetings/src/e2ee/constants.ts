@@ -41,5 +41,8 @@ export const MEDIA_SERVICE_DEVICE_TYPE = 'MEDIA_SERVICE';
  */
 export const E2EE_WASM_ASSET = 'e2ee-0.0.1.wasm';
 
+/** SFrame cipher suite configured on E2EE multistream media connections. */
+export const DEFAULT_SFRAME_CIPHER_SUITE = 'AES_256_GCM_SHA512_128';
+
 /** Locus join-request device capability advertising support for large (1K) E2EE meetings. */
 export const E2EE_1K_SUPPORTED = 'E2EE_1K_SUPPORTED';

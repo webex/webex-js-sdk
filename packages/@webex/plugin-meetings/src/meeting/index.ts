@@ -80,6 +80,7 @@ import Roap, {type TurnDiscoveryResult, type TurnDiscoverySkipReason} from '../r
 import {type TurnServerInfo} from '../roap/types';
 import Media, {type BundlePolicy} from '../media';
 import MediaProperties from '../media/properties';
+import {addFrameMarkingExtension} from '../media/frame-marking';
 import {type FailureResult as MediaConnectionAwaiterFailureResult} from '../media/MediaConnectionAwaiter';
 import MeetingStateMachine from './state';
 import {createMuteState} from './muteState';
@@ -4577,6 +4578,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
     [
       EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED,
+      EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED,
       EVENT_TRIGGERS.MEETING_E2EE_STATE_CHANGED,
       EVENT_TRIGGERS.MEETING_E2EE_MEDIA_SERVICES_CHANGED,
       EVENT_TRIGGERS.MEETING_E2EE_FAILURE,
@@ -5667,6 +5669,7 @@ export default class Meeting extends StatelessWebexPlugin {
       // cleanly instead of racing the connection close below.
       this.sendSlotManager.reset();
 
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.webrtcMediaConnection.close();
       this.mediaProperties.unsetPeerConnection();
       this.setNetworkStatus(undefined);
@@ -5688,6 +5691,7 @@ export default class Meeting extends StatelessWebexPlugin {
    * @memberof Meeting
    */
   public unsetPeerConnections() {
+    this.e2ee?.setMediaConnection(undefined);
     this.mediaProperties.unsetPeerConnection();
     // @ts-ignore - config coming from registerPlugin
     if (this.config.reconnection.detection) {
@@ -7816,7 +7820,7 @@ export default class Meeting extends StatelessWebexPlugin {
             logRequest(
               this.roap
                 .sendRoapMediaRequest({
-                  sdp: event.roapMessage.sdp,
+                  sdp: addFrameMarkingExtension(event.roapMessage.sdp),
                   seq: event.roapMessage.seq,
                   tieBreaker: event.roapMessage.tieBreaker,
                   meeting: this, // or can pass meeting ID
@@ -7862,7 +7866,7 @@ export default class Meeting extends StatelessWebexPlugin {
           case 'ANSWER':
             logRequest(
               this.roap.sendRoapAnswer({
-                sdp: event.roapMessage.sdp,
+                sdp: addFrameMarkingExtension(event.roapMessage.sdp),
                 seq: event.roapMessage.seq,
                 mediaId: this.mediaId,
                 correlationId: this.correlationId,
@@ -8461,10 +8465,12 @@ export default class Meeting extends StatelessWebexPlugin {
         stopIceGatheringAfterFirstRelayCandidate:
           // @ts-ignore - config coming from registerPlugin
           this.config.stopIceGatheringAfterFirstRelayCandidate,
+        enableSFrame: this.isMultistream && !!this.e2ee?.requiresMediaEncryption,
       }
     );
 
     this.mediaProperties.setMediaPeerConnection(mc);
+    this.e2ee?.setMediaConnection(this.isMultistream ? mc : undefined);
     this.setupMediaConnectionListeners();
 
     if (this.isMultistream) {
@@ -9048,7 +9054,7 @@ export default class Meeting extends StatelessWebexPlugin {
     if (this.mediaProperties.webrtcMediaConnection) {
       // close peer connection, but don't reset mute state information, because we will want to use it on the retry
       this.closePeerConnections(false);
-
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.unsetPeerConnection();
     }
 
@@ -9082,7 +9088,7 @@ export default class Meeting extends StatelessWebexPlugin {
       this.receiveSlotManager.reset();
       this.mediaProperties.webrtcMediaConnection.close();
       this.sendSlotManager.reset();
-
+      this.e2ee?.setMediaConnection(undefined);
       this.mediaProperties.unsetPeerConnection();
     }
   }

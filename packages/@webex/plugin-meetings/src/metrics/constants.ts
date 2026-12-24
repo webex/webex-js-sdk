@@ -103,6 +103,7 @@ const BEHAVIORAL_METRICS = {
   DESTROY_MEETING_WHILE_SUSPENDED: 'js_sdk_destroy_meeting_while_suspended',
   WASM_RUNTIME_PERFORMANCE: 'js_sdk_wasm_runtime_performance',
   E2EE_FAILURE: 'js_sdk_e2ee_failure',
+  E2EE_KEY_ID_LIMIT_REACHED: 'js_sdk_e2ee_key_id_limit_reached',
 };
 
 export {BEHAVIORAL_METRICS as default};

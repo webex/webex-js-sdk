@@ -386,6 +386,7 @@ export const EVENT_TRIGGERS = {
   MEETING_STREAM_PUBLISH_STATE_CHANGED: 'meeting:streamPublishStateChanged',
 
   MEETING_E2EE_SECURITY_CODE_UPDATED: 'meeting:e2ee:securityCodeUpdated' as const,
+  MEETING_E2EE_SFRAME_CIPHER_UPDATED: 'meeting:e2ee:sframeCipherUpdated' as const,
   MEETING_E2EE_STATE_CHANGED: 'meeting:e2ee:stateChanged' as const,
   MEETING_E2EE_MEDIA_SERVICES_CHANGED: 'meeting:e2ee:mediaServicesChanged' as const,
   MEETING_E2EE_FAILURE: 'meeting:e2ee:failure' as const,

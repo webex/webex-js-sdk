@@ -40,6 +40,7 @@ export type E2eeState = Enum<typeof E2eeState>;
 /** Event payloads emitted by E2eeController and forwarded through Meeting. */
 export interface E2eeControllerEventMap {
   [EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED]: {securityCode: string | undefined};
+  [EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED]: {sframeCipher: string | undefined};
   [EVENT_TRIGGERS.MEETING_E2EE_STATE_CHANGED]: {state: E2eeState};
   [EVENT_TRIGGERS.MEETING_E2EE_MEDIA_SERVICES_CHANGED]: {hasMediaServices: boolean};
   [EVENT_TRIGGERS.MEETING_E2EE_FAILURE]: {

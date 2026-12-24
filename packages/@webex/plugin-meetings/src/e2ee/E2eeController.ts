@@ -13,10 +13,11 @@ import MLS, {type MLSEvent, type MLSEventMap} from './mls';
 import MediaEncryptionService from './MediaEncryptionService';
 import E2eeSignaling from './E2eeSignaling';
 import MemberMLSReconciler from './MemberMLSReconciler';
-import {MEDIA_SERVICE_DEVICE_TYPE} from './constants';
+import {MEDIA_SERVICE_DEVICE_TYPE, DEFAULT_SFRAME_CIPHER_SUITE} from './constants';
 import MeetingsUtil from '../meetings/util';
 import type WasmLoader from '../common/wasm-loader';
 import {E2eeState} from './types';
+import MediaKeyManager from './MediaKeyManager';
 import type {
   E2eeControllerEvent,
   E2eeControllerEventMap,
@@ -58,7 +59,11 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
 
   private securityCode?: string;
 
+  private sframeCipher?: string;
+
   private readonly mediaServiceUrls = new Set<string>(); // todo: remove this as part of SPARK-876976 work
+
+  private readonly mediaKeyManager = new MediaKeyManager();
 
   // Incremented by every start() and cleanupSession(); an in-flight start() whose attempt is no
   // longer the latest was cancelled during teardown and must not continue.
@@ -114,6 +119,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * @internal
    * @returns {boolean} whether the MLS roster contains a media service currently considered untrusted.
    */
   get hasUntrustedMediaServices(): boolean {
@@ -130,7 +136,34 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * @returns {string|undefined} the SFrame cipher suite protecting media (e.g. 'AES_256_GCM_SHA512_128'),
+   * available once the MLS session has joined and cleared when it ends.
+   */
+  getSframeCipher(): string | undefined {
+    return this.sframeCipher;
+  }
+
+  /**
+   * @internal
+   * @returns {boolean} whether this meeting requires E2EE media encryption.
+   */
+  get requiresMediaEncryption(): boolean {
+    return this.required();
+  }
+
+  /**
+   * Attaches the current multistream media connection to the key manager.
+   * @param {any} connection
+   * @internal
+   * @returns {void}
+   */
+  setMediaConnection(connection?: any): void {
+    this.mediaKeyManager.setConnection(connection);
+  }
+
+  /**
    * Refreshes the LLM channel used for MLS signaling after Meeting changes its channel.
+   * @internal
    * @returns {void}
    */
   llmChannelChanged(): void {
@@ -155,6 +188,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    * meeting requires E2EE, and while a session is already starting or running. Never rejects —
    * failures transition to the `failed` state and emit an E2EE failure event. Calling it again
    * from `failed` or `evicted` retries with a fresh MLS session.
+   * @internal
    * @returns {Promise<void>}
    */
   async start(): Promise<void> {
@@ -259,6 +293,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   /**
    * Tears down the MLS session and resets state, cancelling a start() that is still in progress.
    * Idempotent.
+   * @internal
    * @returns {Promise<void>}
    */
   async stop(): Promise<void> {
@@ -286,10 +321,16 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
       this.sessionUnsubscribers.push(() => session.off(event, listener));
     };
 
-    subscribe('joinSuccess', ({securityCode}) => {
+    subscribe('joinSuccess', ({securityCode, sframe, key}) => {
+      this.mediaKeyManager.handleJoinSuccess(sframe, key);
       this.securityCode = securityCode;
       this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, {securityCode});
+      this.setSframeCipher(DEFAULT_SFRAME_CIPHER_SUITE);
     });
+
+    subscribe('newKey', (key) => this.mediaKeyManager.handleNewKey(key));
+    subscribe('useKey', ({epoch}) => this.mediaKeyManager.handleUseKey(epoch));
+    subscribe('purgeKeys', ({epoch}) => this.mediaKeyManager.handlePurgeBefore(epoch));
 
     subscribe('securityCodeChanged', ({code}) => {
       this.securityCode = code;
@@ -416,6 +457,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
    */
   private cleanupSession(): void {
     this.startAttempt += 1;
+    this.mediaKeyManager.clear();
 
     try {
       this.signaling?.stop();
@@ -484,6 +526,20 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
   }
 
   /**
+   * Updates the SFrame cipher and emits an event when it changes.
+   * @param {string|undefined} sframeCipher
+   * @returns {void}
+   */
+  private setSframeCipher(sframeCipher: string | undefined): void {
+    if (this.sframeCipher === sframeCipher) {
+      return;
+    }
+
+    this.sframeCipher = sframeCipher;
+    this.emitE2eeEvent(EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED, {sframeCipher});
+  }
+
+  /**
    * @returns {string} the self participant's display name, or '' if unavailable.
    */
   private getSelfDisplayName(): string {
@@ -501,6 +557,7 @@ export default class E2eeController extends TypedEventsScope<E2eeControllerEvent
 
     if (state === E2eeState.Failed || state === E2eeState.Evicted || state === E2eeState.Left) {
       this.clearSecurityCode();
+      this.setSframeCipher(undefined);
     }
 
     LoggerProxy.logger.info(
