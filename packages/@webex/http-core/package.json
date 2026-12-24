@@ -3,18 +3,19 @@
   "description": "Core HTTP library for the Cisco Webex",
   "license": "MIT",
   "main": "dist/index.js",
-  "devMain": "src/index.js",
+  "types": "dist/types/index.d.ts",
+  "devMain": "src/index.ts",
   "repository": {
     "type": "git",
     "url": "https://github.com/webex/webex-js-sdk.git",
     "directory": "packages/@webex/http-core"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.0.0"
   },
   "browser": {
-    "./dist/request/request.js": "./dist/request/request.shim.js",
-    "./src/request/request.js": "./src/request/request.shim.js"
+    "./dist/request/platform.js": "./dist/request/platform.browser.js",
+    "./src/request/platform.ts": "./src/request/platform.browser.ts"
   },
   "browserify": {
     "transform": [
@@ -24,40 +25,42 @@
   },
   "devDependencies": {
     "@babel/core": "^7.17.10",
+    "@locker/near-membrane-dom": "0.19.1",
     "@webex/babel-config-legacy": "workspace:*",
+    "@webex/env-config-legacy": "workspace:*",
     "@webex/eslint-config-legacy": "workspace:*",
-    "@webex/jest-config-legacy": "workspace:*",
+    "@webex/internal-plugin-device": "workspace:*",
     "@webex/legacy-tools": "workspace:*",
-    "@webex/test-helper-chai": "workspace:*",
-    "@webex/test-helper-file": "workspace:*",
     "@webex/test-helper-make-local-url": "workspace:*",
-    "@webex/test-helper-mocha": "workspace:*",
-    "@webex/test-helper-mock-webex": "workspace:*",
-    "@webex/test-helper-test-users": "workspace:*",
+    "@webex/test-helper-retry": "workspace:*",
+    "@webex/test-helper-server": "workspace:*",
+    "@webex/test-users": "workspace:*",
+    "@webex/webex-core": "workspace:*",
+    "babel-jest": "30.5.2",
     "eslint": "^8.24.0",
+    "jest": "30.5.2",
+    "playwright-core": "1.65.1",
     "prettier": "^2.7.1",
-    "sinon": "^9.2.4"
+    "webpack": "^5.74.0"
   },
   "dependencies": {
     "@webex/common": "workspace:*",
+    "axios": "1.21.1",
     "file-type": "^16.0.1",
-    "global": "^4.4.0",
-    "is-function": "^1.0.1",
+    "http-cookie-agent": "6.0.8",
     "lodash": "^4.17.21",
-    "parse-headers": "^2.0.2",
-    "qs": "^6.7.3",
-    "request": "^2.88.0",
-    "safe-buffer": "^5.2.0",
-    "xtend": "^4.0.2"
+    "tough-cookie": "5.1.2"
   },
   "scripts": {
     "build": "yarn build:src",
-    "build:src": "webex-legacy-tools build -dest \"./dist\" -src \"./src\" -js -ts -maps",
+    "build:src": "webex-legacy-tools build -dest \"./dist\" -src \"./src\" -js -ts -maps && yarn run -T tsc --declaration --emitDeclarationOnly --declarationDir ./dist/types",
     "deploy:npm": "yarn npm publish",
     "test": "yarn test:style && yarn test:unit && yarn test:integration && yarn test:browser",
-    "test:browser": "webex-legacy-tools test --integration --runner karma",
-    "test:integration": "webex-legacy-tools test --integration --runner mocha",
+    "test:browser": "jest --selectProjects browser --runInBand",
+    "test:declarations": "yarn run -T tsc -p test/declarations/tsconfig.json && yarn run -T tsc -p test/declarations/tsconfig.node.json",
+    "test:integration": "jest --selectProjects integration",
     "test:style": "eslint ./src/**/*.*",
-    "test:unit": "webex-legacy-tools test --unit --runner jest"
+    "test:types": "yarn run -T tsc --noEmit --emitDeclarationOnly false -p . && yarn run -T tsc -p test",
+    "test:unit": "jest --selectProjects unit"
   }
 }

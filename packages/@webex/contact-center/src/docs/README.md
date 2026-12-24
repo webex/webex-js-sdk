@@ -781,7 +781,7 @@ reference. No API report exists.
 The module registers as `cc` through the Webex SDK plugin system and depends on host-provided Webex credentials, configuration, request routing, and lifecycle events. It renders no UI and defines no theme contract.
 
 - Mount or entry contract: `registerPlugin('cc', ContactCenter, {config})` on import; reached as `webex.cc`.
-- Required providers, peers, or host versions: an authorized host with `credentials.getOrgId()`, `request`, `logger`, `internal.mercury`, `internal.device`, and `internal.support`; Node 20 or later per `package.json` engines.
+- Required providers, peers, or host versions: an authorized host with `credentials.getOrgId()`, `request`, `logger`, `internal.mercury`, `internal.device`, and `internal.support`; Node 22 or later (`>=22.0.0`) per `package.json` engines.
 - Theme and design-token contract: none.
 - Accessibility and lifecycle obligations: call `register()` after READY and `deregister()` at teardown.
 

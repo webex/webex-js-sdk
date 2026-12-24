@@ -1,0 +1,18 @@
+{
+  "//": "test:declarations, browser project: the DOM library and no @types packages. Resolves @webex/http-core to the built dist/types.",
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2020",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "lib": ["ES2020", "DOM"],
+    "types": [],
+    "noEmit": true,
+    "skipLibCheck": false,
+    "baseUrl": ".",
+    "paths": {
+      "@webex/http-core": ["../../dist/types/index.d.ts"]
+    }
+  },
+  "files": ["consumer.ts"]
+}

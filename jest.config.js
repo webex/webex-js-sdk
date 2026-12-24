@@ -4,7 +4,7 @@ const packages = [
   '@webex/common-timers',
   '@webex/helper-html',
   '@webex/helper-image',
-  '@webex/http-core',
+  // @webex/http-core runs its own pinned Jest 30 projects (packages/@webex/http-core/jest.config.js).
   '@webex/internal-plugin-ai-assistant',
   '@webex/internal-plugin-avatar',
   '@webex/internal-plugin-board',
