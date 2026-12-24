@@ -345,6 +345,146 @@ describe('plugin-authorization-browser-first-party', () => {
             error
           );
         });
+
+        describe('startup exchange diagnostics', () => {
+          const diagnostics = {
+            correlationId: '7b06d595-465c-4398-a56c-47fa807bb8fd',
+            loginInfo: {loginType: 'web-client', method: 'social', signInSignUpType: 'sign-in'},
+            oauthProvider: 'example',
+            preLoginId: 'test-pre-login-id',
+            telemetryOptOut: 'manual',
+            markAsTestEvent: true,
+          };
+          const config = {credentials: {authorizationCodeGrantDiagnostics: diagnostics}};
+          const expectedOptions = {
+            correlationId: diagnostics.correlationId,
+            diagnosticType: 'auth',
+            preLoginId: diagnostics.preLoginId,
+          };
+          const expectedPayload = {
+            loginInfo: {...diagnostics.loginInfo, grantType: 'authorization-code'},
+            oauthProvider: diagnostics.oauthProvider,
+            telemetryOptOut: diagnostics.telemetryOptOut,
+            eventData: {markAsTestEvent: true},
+          };
+
+          it('reads config after initialization and preserves checkpoint times', async () => {
+            const start = '2026-01-01T00:00:00.000Z';
+            const clock = sinon.useFakeTimers({now: Date.parse(start), toFake: ['Date']});
+            const submitClientEvent = sinon.stub().resolves();
+            const webex = makeWebex(makeAuthorizationCallbackUrl('test-code'), csrfToken);
+            // WebexCore can merge config after the authorization plugin initializes.
+            webex.config.credentials.authorizationCodeGrantDiagnostics = diagnostics;
+            webex.internal.newMetrics = {isReady: false, submitClientEvent};
+            let resolveExchange;
+            const exchange = new Promise((resolve) => {
+              resolveExchange = resolve;
+            });
+
+            sinon.stub(Services.prototype, 'collectPreauthCatalog').resolves();
+            const requestStarted = new Promise((resolve) => {
+              webex.request.callsFake(() => {
+                resolve();
+
+                return exchange;
+              });
+            });
+
+            await requestStarted;
+            clock.tick(250);
+            resolveExchange({body: {access_token: 'AT', token_type: 'Fake', refresh_token: 'RT'}});
+            await webex.authorization.when('change:ready');
+
+            assert.notCalled(submitClientEvent);
+            webex.internal.newMetrics.isReady = true;
+            webex.trigger('ready');
+            await Promise.resolve();
+
+            assert.deepEqual(submitClientEvent.args, [
+              [
+                {
+                  name: 'client.idbroker.exchange-token.request',
+                  options: {...expectedOptions, triggeredTime: start},
+                  payload: expectedPayload,
+                },
+              ],
+              [
+                {
+                  name: 'client.idbroker.exchange-token.response',
+                  options: {...expectedOptions, triggeredTime: '2026-01-01T00:00:00.250Z'},
+                  payload: {...expectedPayload, success: true},
+                },
+              ],
+            ]);
+          });
+
+          it('records the HTTP failure without copying the token response error', async () => {
+            const webex = makeWebex(
+              makeAuthorizationCallbackUrl('test-code'),
+              csrfToken,
+              undefined,
+              config
+            );
+            const submitClientEvent = sinon.stub().rejects(new Error('Metrics unavailable'));
+            const failure = Object.assign(new Error('Token exchange rejected'), {
+              statusCode: 400,
+              body: {error: 'invalid_grant', error_description: 'Example server error'},
+            });
+            webex.internal.newMetrics = {isReady: true, submitClientEvent};
+            sinon.stub(Services.prototype, 'collectPreauthCatalog').resolves();
+            webex.request.rejects(failure);
+
+            await webex.authorization.when('change:ready');
+
+            assert.equal(
+              webex.authorization.initialAuthorizationCodeGrantOutcome,
+              InitialAuthorizationCodeGrantOutcomes.failure
+            );
+            assert.calledTwice(submitClientEvent);
+            assert.isTrue(submitClientEvent.firstCall.calledBefore(webex.request.firstCall));
+            assert.isTrue(webex.request.firstCall.calledBefore(submitClientEvent.secondCall));
+            assert.deepEqual(submitClientEvent.secondCall.args[0].payload, {
+              ...expectedPayload,
+              success: false,
+              canProceed: false,
+              errors: [
+                {
+                  name: 'service-api-error',
+                  category: 'other',
+                  fatal: true,
+                  shownToUser: false,
+                  errorDescription: 'Authorization code exchange failed',
+                  httpCode: 400,
+                },
+              ],
+            });
+          });
+
+          it('does not submit a diagnostic for a manual exchange', async () => {
+            const webex = makeWebex('https://example.com', undefined, undefined, config);
+            const submitClientEvent = sinon.stub().resolves();
+            webex.internal.newMetrics = {isReady: true, submitClientEvent};
+
+            await webex.authorization.requestAuthorizationCodeGrant({code: 'test-code'});
+
+            assert.notCalled(submitClientEvent);
+          });
+
+          it('does not use diagnostic metadata from returned state', async () => {
+            const webex = makeWebex(
+              makeAuthorizationCallbackUrl('test-code', {
+                authorizationCodeGrantDiagnostics: diagnostics,
+              }),
+              csrfToken
+            );
+            const submitClientEvent = sinon.stub().resolves();
+            webex.internal.newMetrics = {isReady: true, submitClientEvent};
+
+            await webex.authorization.when('change:ready');
+
+            assert.notCalled(submitClientEvent);
+          });
+        });
       });
       describe('when the url contains an error', () => {
         it('throws a grant error', () => {

@@ -21,6 +21,7 @@ import uuid from 'uuid';
 import base64url from 'crypto-js/enc-base64url';
 import CryptoJS from 'crypto-js';
 import {getClientAuthenticationOptions} from './config';
+import submitAuthorizationCodeGrantDiagnostic from './authorization-code-grant-diagnostic';
 
 const OAUTH2_CSRF_TOKEN = 'oauth2-csrf-token';
 const OAUTH2_CODE_VERIFIER = 'oauth2-code-verifier';
@@ -277,17 +278,28 @@ const Authorization = WebexPlugin.extend({
 
     // Defer token exchange until next tick in case credentials plugin not ready yet
     process.nextTick(() => {
+      const diagnostics = this.config.authorizationCodeGrantDiagnostics;
+
       this.webex.internal.services
         .collectPreauthCatalog(preauthCatalogParams)
         .catch(() => Promise.resolve()) // Non-fatal if catalog collection fails
-        .then(() => this.requestAuthorizationCodeGrant({code, codeVerifier}))
+        .then(() => {
+          void submitAuthorizationCodeGrantDiagnostic(this.webex, diagnostics);
+
+          return this.requestAuthorizationCodeGrant({code, codeVerifier});
+        })
         .then(() => {
           this._initialAuthorizationCodeGrantOutcome =
             InitialAuthorizationCodeGrantOutcomes.success;
+          void submitAuthorizationCodeGrantDiagnostic(this.webex, diagnostics, {success: true});
         })
         .catch((error) => {
           this._initialAuthorizationCodeGrantOutcome =
             InitialAuthorizationCodeGrantOutcomes.failure;
+          void submitAuthorizationCodeGrantDiagnostic(this.webex, diagnostics, {
+            success: false,
+            statusCode: error?.statusCode ?? error?.res?.statusCode,
+          });
           this.logger.warn('authorization: failed initial authorization code grant request', error);
         })
         .then(() => {
