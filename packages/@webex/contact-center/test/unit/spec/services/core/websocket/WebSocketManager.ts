@@ -146,6 +146,7 @@ describe('WebSocketManager subscription and connection', () => {
       timeout: TIMEOUT_REQ,
     });
     expect(webSocketManager.hasUsableSocket()).toBe(false);
+    expect(webSocketManager.isSocketClosed).toBe(false);
     expect(global.Worker).toHaveBeenCalledTimes(1);
     socket.open();
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({keepalive: 'true'}));
@@ -388,6 +389,17 @@ describe('WebSocketManager subscription and connection', () => {
     oldWorkerMessage({data: {type: 'keepalive'}});
     expect(socket.send).toHaveBeenCalledTimes(1);
     expectReleased(socket);
+  });
+
+  it('closes safely before initialization without creating a socket', () => {
+    expect(webSocketManager.isSocketClosed).toBe(true);
+    expect(() => webSocketManager.close(false)).not.toThrow();
+    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(webSocketManager.hasUsableSocket()).toBe(false);
+    expect(webSocketManager.isSocketClosed).toBe(true);
+    expect(workers[0].onmessage).toBeNull();
+    expect(workers[0].postMessage).toHaveBeenCalledTimes(1);
+    expect(workers[0].postMessage).toHaveBeenCalledWith({type: 'terminate'});
   });
 
   it.each([true, false])('closes once with reconnect choice %s', async (reconnect) => {
