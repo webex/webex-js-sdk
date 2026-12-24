@@ -311,7 +311,7 @@ it is a consumer relationship, not a required contract.
 |---|---|---|---|---|---|---|
 | `MEETING-R-001` | join, acknowledge, leave, and end-for-all lifecycle: `join()` rejects when the device is not registered, returns the pending promise to a concurrent caller, generates a new correlation id on every later join unless one is passed, resets the FSM on `rejoin` or from ENDED, rings unless RINGING, then calls `MeetingUtil.joinMeetingOptions` and moves to JOINED; `acknowledge(INCOMING)` sends the alert and rings; `decline` moves to ENDED; `leave` and `endMeetingForAll` move to ENDED after the Locus request. | The `state.ts` transition comments: a meeting rings before it joins, 1:1 calls stay in RINGING, and leave, end, and decline move to ENDED; one join promise at a time keeps one Locus join per attempt. | `src/meeting/index.ts`, `src/meeting/state.ts`, `src/meeting/util.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
 | `MEETING-R-002` | add/update/stop media and local/remote stream state: `updateMedia`, the transcoded media update, and the share-floor request are queued in `queuedMediaUpdates` and run one at a time while no ROAP exchange is in progress (`canUpdateMedia`). | Media establishment/update and stream teardown must follow lifecycle state so a failed transition does not leak resources; the `canUpdateMedia` comment keeps queuing at the SDK level because of server issues with concurrent updates. | `src/meeting/index.ts`, `src/meeting/request.ts` | `test/unit/spec/meeting/index.js` | queued media update during leave/reconnect needs explicit ordering coverage | PRESENT |
-| `MEETING-R-003` | Typed join/media/control failures remain caller-visible. Successful leave (unless `moveMeeting`), successful end-for-all, and the Meetings-owned destroy path invoke `MeetingUtil.cleanUp()`, which closes remote streams/peer connections and detaches local-stream state. Before leave/end requests, `stopListeningForMeetingEvents()` removes the LLM, bound Mercury `ONLINE`/`OFFLINE`, transcription, and annotation listeners it owns; it does not remove the LocusInfo listener set, which can still process Locus-driven triggers while the request is in flight. FSM `fail(error)` transitions to `ERROR` and supplies the error to `onEnterError`. | Callers must receive the actual failure outcome, and partial pre-request listener teardown must not be described as cleanup of every Meeting listener or attributed to a nonexistent `Meeting.destroy()`/`stopMedia()` method; the method comment records the Locus team recommendation to stop listening before `/leave` and `/end`. | `src/meeting/index.ts`, `src/meeting/util.ts`, `src/meeting/state.ts`, `src/meetings/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/connectionStateHandler.ts` | characterize LocusInfo callbacks that arrive between listener subset teardown and leave/end settlement | PRESENT |
+| `MEETING-R-003` | Typed join/media/control failures remain caller-visible. Successful leave (unless `moveMeeting`), successful end-for-all, and the Meetings-owned destroy path invoke `MeetingUtil.cleanUp()`, which closes remote streams/peer connections and detaches local-stream state. Before leave/end requests, `stopListeningForMeetingEvents()` removes the LLM, bound Mercury `ONLINE`/`OFFLINE`, transcription, and annotation listeners it owns; it leaves the LocusInfo listener set in place. Leave and end cancel both LLM channels before sending the Locus request. The SDK retains their registration state during the request and clears it when departure is confirmed. If all pending departure requests fail and the participant is still joined, it restores the eligible channels using the retained state. FSM `fail(error)` transitions to `ERROR` and supplies the error to `onEnterError`. | Callers must receive the actual failure outcome, and partial pre-request listener teardown must not be described as cleanup of every Meeting listener or attributed to a nonexistent `Meeting.destroy()`/`stopMedia()` method; the method comment records the Locus team recommendation to stop listening before `/leave` and `/end`. | `src/meeting/index.ts`, `src/meeting/util.ts`, `src/meeting/state.ts`, `src/meetings/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/connectionStateHandler.ts` | characterize LocusInfo callbacks that arrive between listener subset teardown and leave/end settlement | PRESENT |
 | `MEETING-R-004` | Join applies returned Locus state and can complete before media is added or ready. | The retained staged lifecycle and current code allow signaling participation without conflating it with WebRTC readiness. | `src/meeting/index.ts`, `src/meeting/request.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/request.js` | none | PRESENT |
 | `MEETING-R-005` | Media setup uses provided local streams, negotiates signaling, and emits media readiness/stopped outcomes by media type. `addMediaInternal` rejects with `MeetingNotActiveError` unless the meeting is active or `allowMediaInLobby` is set, with `UserNotJoinedError` when Locus shows the user LEFT, and with `UserInLobbyError` for an unadmitted user unless wireless share or `allowMediaInLobby`; it publishes local streams in the lobby only with `allowPublishMediaInLobby`, and on `MultistreamNotSupportedError` downgrades to transcoded and retries with forced TURN discovery. | Consumers attach media asynchronously and need local, remote audio/video, and remote-share distinctions; the code comments: publishing in the lobby could expose the user if the admit event is missed, and a downgrade lands on a new confluence that may be on another node. | `src/meeting/index.ts`, `src/media/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/media/index.ts` | none | PRESENT |
 | `MEETING-R-006` | Locus updates refresh members, actions, lock/recording/share/self state, and composed feature controllers before scoped consumer events. | Consumers require one coherent per-meeting projection rather than unrelated raw event payloads. | `src/meeting/index.ts`, `src/locus-info/index.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/locus-info/index.js` | none | PRESENT |
@@ -319,7 +319,7 @@ it is a consumer relationship, not a required contract.
 | `MEETING-R-008` | `MeetingUtil.cleanUp()` tells the device the meeting ended, stops periodic log upload, cleans breakouts, webinar, and interpretation, drops `locusMediaRequest`, stops the stats analyzer, closes remote streams and peer connections, detaches local streams, unsets peer connections, resets reconnection state, stops keepalive, and cleans the LLM connection when `enableAutomaticLLM` is on. Before leave/end, `stopListeningForMeetingEvents()` removes only LLM, the meeting's bound Mercury `ONLINE`/`OFFLINE`, transcription, and annotation listeners; LocusInfo listeners remain until later cleanup. Meetings-owned destroy delegates to `MeetingUtil.cleanUp()` and then calls `locusInfo.cleanUp()`. `closePeerConnections()` resets (unpublishes) every `sendSlotManager` slot before closing `webrtcMediaConnection`; a slot reset after the connection is closed would abandon it still subscribed to its last published stream's track-change events, and that stream object can be reused by a later meeting instance. | Partially initialized or recovered calls otherwise leak resources, while accurately scoping the pre-request subset avoids a false guarantee that no Locus-driven callback can run during leave/end. Unpublishing send slots before the connection closes prevents an abandoned slot's sender (bound to the now-closing connection) from later throwing when a reused stream's track changes; hash-tree parsers survive leave so they can consume Locus's final END message. | `src/meeting/index.ts`, `src/meeting/util.ts`, `src/meetings/index.ts`, `src/multistream/sendSlotManager.ts` | `test/unit/spec/meeting/index.js`, `test/unit/spec/meeting/connectionStateHandler.ts`, `test/unit/spec/multistream/sendSlotManager.ts` | verify integration cleanup for every optional controller and the in-flight LocusInfo-listener window | PRESENT |
 | `MEETING-R-009` | `joinWithMedia()` retries only when the call is not 1-1 and either `retryCount < 1` or the error is a `UserNotJoinedError`/Locus-dropped-us error (status 409 or 403) under `JOIN_WITH_MEDIA_RETRY_MAX_COUNT` (2). Retry is then forced off for definitively non-transient failures: SDP-offer-creation errors, WebRTC-API-not-available errors, browser media errors, and `LOCUS_USER_FULL` (`error.error.body.errorCode === 2423001`, matched by the private `isLocusUserFullError()`). On the terminal path the thrown error is the current `error` when it is `LOCUS_USER_FULL`, otherwise the retained `firstError ?? error`. | Retrying a full Locus consumes attempts and delays the caller for a failure that cannot change, and a capacity error must reach the consumer verbatim, so it deliberately outranks any earlier retryable error that would otherwise be surfaced as `firstError`. | `src/meeting/index.ts`, `src/locus-info/types.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
 | `MEETING-R-010` | `processNewCaptions()` treats a final caption whose `transcriptId` has no recorded interim list as valid: it reads `transcriptData.interimCaptions[transcriptId] ?? []`, so no interim captions are spliced, the key is deleted, `captionData.id` becomes the bare `transcriptId`, and the final caption is appended. | A final-only transcript is a normal upstream case, not corrupt input; indexing the missing interim list directly would throw inside the caption pipeline and drop the caption for the consumer. | `src/meeting/voicea-meeting.ts` | `test/unit/spec/meeting/voicea-meeting.ts` | none | PRESENT |
-| `MEETING-R-011` | `updateLLMConnection()` first runs its existing-channel reuse/cleanup logic: it returns early when the existing `llmChannel` is connected or connecting to the same URLs while joined, and otherwise disconnects it via `cleanupLLMConneciton({preserveVoiceaChannel: true})` regardless of whether the new `locusInfo.url`/`locusInfo.info.datachannelUrl` are populated. Only after that does it require the meeting to be joined and both URLs to be non-empty before creating or registering a *new* `llmChannel`; if not — e.g. a lobby-transition event (`SELF_UNADMITTED_GUEST`/`SELF_ADMITTED_GUEST`) fires before Locus has synced them on rejoin — it resolves `undefined` without creating one. `handleDataChannelUrlChange()` re-invokes `updateLLMConnection()` once `MEETING_INFO_UPDATED` delivers the real `datachannelUrl` and `enableAutomaticLLM` is on. | Registering a new channel with an empty data-channel URL throws inside the request/service-interceptor layer; the un-awaited lobby-event call sites do not catch that rejection, so it previously surfaced as an uncaught error during meeting rejoin. Skipping only the creation step — not the cleanup of a stale channel — avoids that failure while still preventing a left-behind session from continuing to receive events while the user waits in the lobby. | `src/meeting/index.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
+| `MEETING-R-011` | `updateLLMConnection()` first runs its existing-channel reuse/cleanup logic: it returns early while joined and the existing `llmChannel` has the same URLs and is connected, connecting, or has stopped registration retries. Otherwise it disconnects the existing channel via `cleanupLLMConneciton({preserveVoiceaChannel: true})` regardless of whether the new `locusInfo.url`/`locusInfo.info.datachannelUrl` are populated. Only after that does it require the meeting to be joined and both URLs to be non-empty before creating or registering a *new* `llmChannel`; if not — e.g. a lobby-transition event (`SELF_UNADMITTED_GUEST`/`SELF_ADMITTED_GUEST`) fires before Locus has synced them on rejoin — it resolves `undefined` without creating one. `handleDataChannelUrlChange()` re-invokes `updateLLMConnection()` once `MEETING_INFO_UPDATED` delivers the real `datachannelUrl` and `enableAutomaticLLM` is on. | Keeping a stopped channel prevents repeated Locus updates from restarting registration after a terminal response. Requiring both URLs for a new channel avoids a registration error during lobby transitions while allowing cleanup of a stale channel. | `src/meeting/index.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
 | `MEETING-R-012` | When waiting for the media connection fails (ICE then DTLS, each with its own timeout in the media module), the Meeting submits `client.ice.end` before media has ever connected and throws `MediaConnectionTimedOutError` with `iceConnected`. If TURN was not used, `addMedia` retries once with forced TURN discovery, rejoining first when the state is LEFT; otherwise it throws `AddMediaFailed` with the connection type, `iceConnected`, and `iceConnectedAtLeastOnce`. A `joinWithMedia` retry after an `AddMediaFailed` DTLS handshake failure over UDP on a multistream meeting uses `iceTransportPolicy: 'relay'` when any cluster is reachable over TLS. | The `shouldRetryMediaWithOnlyTurnTLS` comment: a single TURN-TLS transport minimizes the chance of the media server sending DTLS on the wrong transport and gets past firewalls that let STUN through but block other UDP. | `src/meeting/index.ts`, `src/media/MediaConnectionAwaiter.ts`, `src/common/errors/webex-errors.ts`, `src/constants.ts` | `test/unit/spec/meeting/index.js` | The VMN case, where TURN discovery returns no URLs and relay is dropped, is covered; ICE-versus-DTLS timeouts are tested in the media module | PRESENT |
 | `MEETING-R-013` | `joinWithMedia()` rejects with `ParameterError` unless `mediaOptions.allowMediaInLobby` is true, throws `WebrtcApiNotAvailableError` before any request when `RTCPeerConnection` is not available, suspends Locus-driven meeting destruction for the whole attempt, and on a retry after a successful join calls only `addMedia` with forced TURN discovery. | The code comments: fail fast when WebRTC is missing, and ignore the Locus drop notification caused by the first failed attempt, which would otherwise clean the meeting up and break the retry. | `src/meeting/index.ts` | `test/unit/spec/meeting/index.js` | none | PRESENT |
 | `MEETING-R-014` | `LocusMediaRequest` sends one Locus `/media` PUT at a time. A local-mute request before the confluence exists only records the latest mute values and resolves; a queued local mute merges into the queued request; a ROAP message removes queued local mutes and carries the latest mute state. The selfUrl is resolved when the request leaves the queue, and a 409 or 403 is retried with the new selfUrl while it keeps rotating, up to a retry limit. | The code comments: a mute before the confluence would fail, ROAP requests already carry the mute state, and Locus rotates selfUrl on breakout end, move-to, and lobby admit, so a captured value can be stale. | `src/meeting/locusMediaRequest.ts` | `test/unit/spec/meeting/locusMediaRequest.ts` | none | PRESENT |
@@ -528,20 +528,43 @@ sequenceDiagram
   participant U as MeetingUtil
   participant L as Locus
   C->>M: leave(options) or endMeetingForAll()
-  M->>M: stopListeningForMeetingEvents()
+  M->>M: Detach listeners and stop both channels, retaining registration state
   M->>U: leaveMeeting or endMeetingForAll
   U->>L: PUT participant leave or POST end
-  alt success
-    U->>U: cleanUp(meeting) (not for moveMeeting)
-    M->>M: FSM leave or end, clearMeetingData, request log upload
-    M-->>C: resolved
-  else failure
+  alt Locus accepts departure
+    opt Cleanup applies
+      U->>U: Begin cleanUp(meeting)
+      U->>M: Confirm departure and release registration state
+    end
+    alt Local cleanup succeeds
+      M->>M: Confirm departure if needed, then clear meeting data
+      M-->>C: resolved
+    else Local cleanup fails
+      M--xC: rejection with recovery still stopped
+    end
+  else Locus rejects departure
     M->>M: FSM fail(error), failure metric, request log upload
     M--xC: rejection
+    opt All departure requests failed and the participant is still joined
+      M->>M: Wait for disconnects and restore eligible channels using retained policy
+    end
   end
 ```
 
 Diagram 7 — the LLM data channel:
+
+The meeting tracks registration recovery state by Locus-provided Data Channel URL.
+If it recreates an LLM channel for the same URL, the replacement observes the outstanding request,
+deadline, and retry limit. Each registration URL has independent state. Leave and end cancel pending
+recovery immediately. Confirmed departure releases the retained state. If departure is rejected and
+the participant remains joined, recovery resumes with the same registration state. The meeting also
+restores active or pending captions using the saved spoken language once the selected channel is ready.
+The acknowledged language survives provisional teardown and repeated recovery attempts in that meeting.
+Voicea announcements refresh the available languages while retaining the acknowledged selection.
+Caption starts are suppressed while departure owns recovery. A rejoin waits for a newer leave or end
+request to settle before applying its response. An accepted departure cancels the superseded join and
+its media setup. Each request has its own outcome, even when several requests share LLM cleanup.
+A rejected departure lets the SDK apply the successful rejoin.
 
 ```mermaid
 sequenceDiagram
@@ -549,7 +572,7 @@ sequenceDiagram
   participant LLM as webex.internal.llm channel
   participant V as voicea channel
   M->>M: updateLLMConnection()
-  alt existing channel on the same URLs and joined
+  alt joined and same URLs, channel connected, connecting, or registration retries stopped
     M-->>M: undefined
   else existing channel otherwise
     M->>LLM: cleanupLLMConneciton({preserveVoiceaChannel: true})
@@ -557,11 +580,20 @@ sequenceDiagram
   alt not joined, or url or datachannelUrl empty
     M-->>M: undefined, wait for MEETING_INFO_UPDATED
   else
-    M->>LLM: createChannel, setRefreshHandler, registerAndConnect(url, datachannelUrl, token)
+    M->>LLM: createChannel({enableFailover: true}), setRefreshHandler, registerAndConnect(url, datachannelUrl, token)
     M->>M: sync LLM hash-tree datasets, add relay and Locus listeners, register annotation and breakouts
     M->>V: switchLLMChannel, then startTranscriptionIfNeeded (not awaited)
   end
 ```
+
+The main meeting channel enables failover and keeps the same channel object when a replacement
+socket authorizes. Meetings syncs LLM-backed datasets on `online`. Voicea listens on its bound
+channel to renew the transcription subscription or restore active captions on a changed binding.
+While the meeting is joined, repeated updates with the same Locus
+and Data Channel URLs retain a channel whose registration retries have stopped, even after Mercury
+finishes its connection attempt. Its refresh handler fetches the main meeting's token even while the
+webinar practice channel is active. The practice channel uses its existing registration and
+connection behavior.
 
 ## Class and component relationships
 
@@ -640,7 +672,7 @@ meeting-scoped.
 | `shareStatus`, `screenShareFloorState` | Meeting | No share, released | Local share and Locus media-share updates | `clearMeetingData` |
 | `queuedMediaUpdates` | Meeting | Empty | `enqueueMediaUpdate` | Emptied by `clearMeetingData` |
 | `llmChannel`, `voiceaChannel` | Meeting | None | Join, URL changes, admit | `cleanupLLMConneciton` (`voiceaChannel` is kept when `preserveVoiceaChannel` is set) |
-| `_pendingDatachannelToken` | Meeting | None | `saveDataChannelToken` on join, and `ensureDefaultDatachannelTokenAfterAdmit` when no channel exists | Cleared only when `updateLLMConnection` hands it to a new `llmChannel`; `cleanupLLMConneciton` does not clear it, so it can outlive leave |
+| `_pendingDatachannelToken` | Meeting | None | `saveDataChannelToken` on join, and `ensureDefaultDatachannelTokenAfterAdmit` when no channel exists | Consumed by `updateLLMConnection` or cleared on confirmed departure. After a failed departure, the held token can be reused for the same Data Channel URL. |
 | `joinWithMediaRetryInfo` | Meeting | Zero retries | Each `joinWithMedia` failure | Reset on success and on the terminal failure |
 | `keepAliveTimerId`, log-upload timer, LLM health-check timer | Meeting | None | `startKeepAlive`, `startPeriodicLogUpload`, LLM connect | `stopKeepAlive`, `stopPeriodicLogUpload`, LLM cleanup |
 | `inMeetingActions` | Meeting | All null | `updateMeetingActions` on Locus and policy changes | Lives with the instance |

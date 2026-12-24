@@ -2,7 +2,7 @@ import * as WebexCore from '@webex/webex-core';
 import LLMPlugin, {config} from './llm-plugin';
 import {DataChannelTokenType} from './llm.types';
 
-export type {RegisterAndConnectTiming} from './llm.types';
+export type {LLMRegistrationRecovery, RegisterAndConnectTiming} from './llm.types';
 
 WebexCore.registerInternalPlugin('llm', LLMPlugin, {
   config,

@@ -145,6 +145,33 @@ describe('plugin-meetings', () => {
               });
             });
 
+            [429, 503].forEach((statusCode) => {
+              it(`passes ${statusCode} to the LLM channel for a Data Channel recovery registration`, async () => {
+                const recoveryOptions = {
+                  ...options,
+                  uri: 'https://proxy.example.com/rewritten/locus/meeting/registrations',
+                  isLlmReassignment: true,
+                  signal: new AbortController().signal,
+                };
+                const reason = new WebexHttpError({statusCode, options: recoveryOptions, body: {}});
+                const retry = sinon.stub(interceptor, 'handleRetryRequestLocusServiceError');
+
+                await assert.isRejected(interceptor.onResponseError(recoveryOptions, reason), reason);
+                assert.notCalled(retry);
+              });
+            });
+
+            it('still retries a Locus request carrying a signal without the reassignment flag', async () => {
+              const signaledOptions = {...options, signal: new AbortController().signal};
+              const retry = sinon.stub(interceptor, 'handleRetryRequestLocusServiceError').resolves();
+
+              const reason = {statusCode: 503, headers: {'retry-after': '1'}};
+
+              await interceptor.onResponseError(signaledOptions, reason);
+
+              assert.calledOnceWithExactly(retry, signaledOptions, 1000);
+            });
+
             [429, 500, 502, 503, 504].forEach((statusCode) => {
               it(`does not retry /hashtree requests on ${statusCode}`, () => {
                 const reason = new WebexHttpError.MethodNotAllowed({

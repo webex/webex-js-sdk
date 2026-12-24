@@ -257,7 +257,11 @@ const MeetingUtil = {
     }
   },
 
-  joinMeeting: async (meeting, options) => {
+  joinMeeting: async (
+    meeting,
+    options,
+    applyJoinIfCurrent?: (apply: () => void) => void | Promise<void>
+  ) => {
     if (!meeting) {
       return Promise.reject(new ParameterError('You need a meeting object.'));
     }
@@ -323,8 +327,12 @@ const MeetingUtil = {
       })
       .then((res) => {
         const parsed = MeetingUtil.parseLocusJoin(res);
-        meeting.setLocus(parsed);
-        meeting.isoLocalClientMeetingJoinTime = res?.headers?.date; // read from header if exist, else fall back to system clock : https://jira-eng-gpk2.cisco.com/jira/browse/SPARK-555657
+        const applyJoin = () => {
+          meeting.setLocus(parsed);
+          meeting.isoLocalClientMeetingJoinTime = res?.headers?.date; // read from header if exist, else fall back to system clock : https://jira-eng-gpk2.cisco.com/jira/browse/SPARK-555657
+        };
+
+        const pendingApplication = applyJoinIfCurrent ? applyJoinIfCurrent(applyJoin) : applyJoin();
         const socketUrlInfo = MeetingUtil.getSocketUrlInfo(webex);
         webex.internal.newMetrics.submitClientEvent({
           name: 'client.locus.join.response',
@@ -343,7 +351,7 @@ const MeetingUtil = {
           },
         });
 
-        return parsed;
+        return pendingApplication ? pendingApplication.then(() => parsed) : parsed;
       })
       .catch((err) => {
         const socketUrlInfo = MeetingUtil.getSocketUrlInfo(webex);
@@ -365,7 +373,14 @@ const MeetingUtil = {
       });
   },
 
-  cleanUp: (meeting, {preserveVoiceaChannel = true}: {preserveVoiceaChannel?: boolean} = {}) => {
+  cleanUp: (
+    meeting,
+    {
+      preserveVoiceaChannel = true,
+      confirmDeparture = () => meeting.confirmLLMDeparture?.(),
+    }: {preserveVoiceaChannel?: boolean; confirmDeparture?: () => void} = {}
+  ) => {
+    confirmDeparture();
     meeting.getWebexObject().internal.device.meetingEnded();
     meeting.stopPeriodicLogUpload();
 
@@ -446,7 +461,9 @@ const MeetingUtil = {
   // if you explicity want it not to leave on resource id, pass
   // {resourceId: null}
   // TODO: chris, you can modify this however you want
-  leaveMeeting: (meeting, options: any = {}) => {
+  leaveMeeting: (meeting, requestedOptions?: any, confirmDeparture?: () => void) => {
+    const options = requestedOptions ?? {};
+
     if (meeting.meetingState === FULL_STATE.INACTIVE) {
       // TODO: clean up if the meeting is already inactive
       return Promise.reject(new MeetingNotActiveError());
@@ -462,10 +479,12 @@ const MeetingUtil = {
       .leaveMeeting(leaveOptions)
       .then(() => {
         if (options.moveMeeting) {
+          confirmDeparture?.();
+
           return Promise.resolve();
         }
 
-        return MeetingUtil.cleanUp(meeting);
+        return MeetingUtil.cleanUp(meeting, {confirmDeparture});
       })
       .catch((err) => {
         // TODO: If the meeting state comes as LEFT or INACTIVE as response then
@@ -495,8 +514,13 @@ const MeetingUtil = {
     currentMediaStatus &&
     (currentMediaStatus.audio || currentMediaStatus.video || currentMediaStatus.share),
 
-  joinMeetingOptions: (meeting, options: any = {}) => {
+  joinMeetingOptions: (
+    meeting,
+    joinOptions?: any,
+    applyJoinIfCurrent?: (apply: () => void) => void | Promise<void>
+  ) => {
     const webex = meeting.getWebexObject();
+    const options = joinOptions ?? {};
 
     meeting.resourceId = meeting.resourceId || options.resourceId;
 
@@ -565,7 +589,7 @@ const MeetingUtil = {
     }
 
     // normal join meeting, scenario A, D
-    return MeetingUtil.joinMeeting(meeting, options).catch((err) => {
+    return MeetingUtil.joinMeeting(meeting, options, applyJoinIfCurrent).catch((err) => {
       // joining a claimed PMR that is not my own, scenario B
       if (MeetingUtil.isPinOrGuest(err)) {
         webex.internal.newMetrics.submitClientEvent({
@@ -729,7 +753,7 @@ const MeetingUtil = {
     }
   },
 
-  endMeetingForAll: (meeting) => {
+  endMeetingForAll: (meeting, confirmDeparture?: () => void) => {
     if (meeting.meetingState === FULL_STATE.INACTIVE) {
       return Promise.reject(new MeetingNotActiveError());
     }
@@ -740,7 +764,7 @@ const MeetingUtil = {
 
     return meeting.meetingRequest
       .endMeetingForAll(endOptions)
-      .then(() => MeetingUtil.cleanUp(meeting))
+      .then(() => MeetingUtil.cleanUp(meeting, {confirmDeparture}))
       .catch((err) => {
         LoggerProxy.logger.error(
           `Meeting:util#endMeetingForAll An error occured while trying to end meeting for all with an id of ${meeting.id}, error: ${err}`
