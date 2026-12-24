@@ -1520,7 +1520,6 @@ export default class Meetings extends WebexPlugin {
    * @throws {ParameterError} (as a rejection) when there is no preferredWebexSite
    * @public
    * @memberof Meetings
-   * @example
    * const {meetingJoinUrl} = await webex.meetings.scheduleInstantMeeting();
    */
   public scheduleInstantMeeting(): Promise<ScheduleInstantMeetingResponse> {
