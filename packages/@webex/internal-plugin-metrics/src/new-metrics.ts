@@ -5,6 +5,7 @@
 // @ts-ignore
 import {WebexPlugin} from '@webex/webex-core';
 
+import AuthAttempt from './auth-attempt';
 import CallDiagnosticMetrics from './call-diagnostic/call-diagnostic-metrics';
 import BehavioralMetrics from './behavioral-metrics';
 import OperationalMetrics from './operational-metrics';
@@ -43,6 +44,8 @@ import {startUnhandledExceptionTelemetry} from './unhandled-exception-telemetry'
 class Metrics extends WebexPlugin {
   // eslint-disable-next-line no-use-before-define
   static instance: Metrics;
+
+  readonly authAttempt = new AuthAttempt();
 
   // Call Diagnostic latencies
   callDiagnosticLatencies: CallDiagnosticLatencies;
