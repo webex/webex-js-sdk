@@ -689,6 +689,7 @@ self.onMessageArrived = async (ev) => {
     self.broadcast(BroadcastLevel.PriorityFocusedConnected, { type: EventType.MessageArrived, data: { payloadString: ev.payloadString } });
 }
 var keepAliveInterval = 10; //keep alive 10 seocnds
+var SECURE_BROKER_PORT = 8884; //MQTT over WSS; the plaintext broker port is not supported
 self.onConnectionRequest = async function (ev) {
     let data = ev.data.detail;
     if (self.connectedWindowClientIds.indexOf(ev.source.id) == -1) {
@@ -717,7 +718,7 @@ self.connect = function (ev) {
     try {
         self.mqttClient = new Paho.MQTT.Client(
             self.connectionData.rtmsdomain,
-            self.connectionData.port,
+            self.connectionData.port || SECURE_BROKER_PORT,
             self.connectionData.connClientId);
         if (!_traceEnabled) {
             _traceEnabled = true;
@@ -736,7 +737,6 @@ self.connect = function (ev) {
             onSuccess: self.onConnect.bind(self),
             timeout: 5,
             cleanSession: false,
-            useSSL: self.connectionData.isSSL !== false,
             onFailure: self.onConnectFailure.bind(self),
             userName: self.connectionData.uniqueClientId,
             password: self.connectionData.password,
