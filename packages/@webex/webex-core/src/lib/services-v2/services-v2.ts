@@ -19,6 +19,7 @@ import {
   ServiceUrl,
   SelectionMeta,
 } from './types';
+import type {PreauthCatalogDiagnostics} from './types';
 
 const trailingSlashes = /(?:^\/)|(?:\/$)/;
 
@@ -693,24 +694,75 @@ const Services = WebexPlugin.extend({
   },
 
   /**
-   * simplified method to update the preauth catalog via email
+   * Update the preauth catalog.
    *
    * @param {object} query
    * @param {string} query.email - A standard format email.
    * @param {string} query.orgId - The user's OrgId.
-   * @param {boolean} forceRefresh - Boolean to bypass u2c cache control header
+   * @param {boolean} forceRefresh - Whether to bypass the U2C cache.
    * @returns {Promise<void>}
    */
   collectPreauthCatalog(query: QueryOptions, forceRefresh = false) {
-    if (!query) {
-      return this.updateServices({
-        from: 'limited',
-        query: {mode: 'DEFAULT_BY_PROXIMITY'},
-        forceRefresh,
-      });
+    return this.updateServices({
+      from: 'limited',
+      query: query || {mode: 'DEFAULT_BY_PROXIMITY'},
+      forceRefresh,
+    });
+  },
+
+  /**
+   * Collect the preauth catalog for an email that a user submitted during authentication.
+   * @param {string} email - The submitted email address.
+   * @param {PreauthCatalogDiagnostics} [authDiagnostics] - Opt in to diagnostics for this lookup.
+   * @returns {Promise<void>}
+   */
+  collectPreauthCatalogForSubmittedEmail(
+    email: string,
+    authDiagnostics?: PreauthCatalogDiagnostics
+  ) {
+    // Use the same attempt ID and login info for both events while the lookup is pending.
+    const authDiagnosticsSnapshot = authDiagnostics && {
+      ...authDiagnostics,
+      loginInfo: {...authDiagnostics.loginInfo},
+    };
+    const report = async (
+      name: 'client.u2c.limited-catalog.request' | 'client.u2c.limited-catalog.response',
+      failure?: {error: unknown}
+    ) => {
+      try {
+        await this.webex.internal?.newMetrics?.submitAuthClientEvent?.({
+          name,
+          authContext: authDiagnosticsSnapshot,
+          ...(failure
+            ? {
+                failure: {
+                  statusCode: (failure.error as {statusCode?: number} | null | undefined)
+                    ?.statusCode,
+                  fatal: false,
+                  errorDescription: 'Limited catalog lookup failed',
+                },
+              }
+            : {}),
+        });
+      } catch {
+        this.logger.warn('Could not submit preauth catalog diagnostics');
+      }
+    };
+
+    if (authDiagnosticsSnapshot) {
+      report('client.u2c.limited-catalog.request');
     }
 
-    return this.updateServices({from: 'limited', query, forceRefresh});
+    const catalog = this.collectPreauthCatalog({email});
+
+    if (authDiagnosticsSnapshot) {
+      catalog.then(
+        () => report('client.u2c.limited-catalog.response'),
+        (error: unknown) => report('client.u2c.limited-catalog.response', {error})
+      );
+    }
+
+    return catalog;
   },
 
   /**

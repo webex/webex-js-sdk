@@ -52,6 +52,7 @@ import PreLoginMetricsBatcher from '../prelogin-metrics-batcher';
 
 import {
   CLIENT_ERROR_CODE_TO_ERROR_PAYLOAD,
+  DEFAULT_CLIENT_EVENT_ERROR,
   CALL_DIAGNOSTIC_EVENT_FAILED_TO_SEND,
   NEW_LOCUS_ERROR_CLIENT_CODE,
   SERVICE_ERROR_CODES_TO_CLIENT_ERROR_CODES_MAP,
@@ -762,7 +763,7 @@ export default class CallDiagnosticMetrics extends StatelessWebexPlugin {
 
       if (partialParsedError) {
         error = merge(
-          {fatal: true, shownToUser: false, name: 'other', category: 'other'}, // default values
+          {...DEFAULT_CLIENT_EVENT_ERROR},
           {errorCode: clientErrorCode},
           serviceErrorName ? {errorData: {errorName: serviceErrorName}} : {},
           {serviceErrorCode},

@@ -4,6 +4,7 @@ import type {
   MediaQualityEvent as RawMediaQualityEvent,
   FeatureEvent as RawFeatureEvent,
 } from '@webex/event-dictionary-ts';
+import type {AuthDiagnosticContext} from '@webex/webex-core/auth-diagnostics';
 
 export type Event = Omit<RawEvent, 'event'> & {
   event: RawClientEvent | RawMediaQualityEvent | RawFeatureEvent;
@@ -317,6 +318,24 @@ export type SubmitClientEventArgs = {
   name: ClientEvent['name'];
   payload?: ClientEventPayload;
   options?: (SubmitClientEventOptions & {diagnosticType?: undefined}) | AuthClientEventOptions;
+};
+
+type AuthLoginInfo = NonNullable<RawClientEvent['loginInfo']>;
+
+export type AuthClientEventContext = AuthDiagnosticContext<
+  AuthLoginInfo & Required<Pick<AuthLoginInfo, 'loginType'>>
+>;
+
+export type AuthClientEventFailure = Partial<
+  Pick<ClientEventError, 'fatal' | 'shownToUser' | 'name' | 'category' | 'errorDescription'>
+> & {
+  statusCode?: ClientEventError['httpCode'];
+};
+
+export type SubmitAuthClientEventArgs = Pick<SubmitClientEventArgs, 'name' | 'payload'> & {
+  authContext?: AuthClientEventContext;
+  failure?: AuthClientEventFailure;
+  triggeredTime?: AuthClientEventOptions['triggeredTime'];
 };
 
 export type LegacyClientEventArgs = Omit<SubmitClientEventArgs, 'options'> & {

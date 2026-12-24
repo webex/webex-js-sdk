@@ -6,6 +6,7 @@
 import {WebexPlugin} from '@webex/webex-core';
 
 import CallDiagnosticMetrics from './call-diagnostic/call-diagnostic-metrics';
+import {DEFAULT_CLIENT_EVENT_ERROR} from './call-diagnostic/config';
 import BehavioralMetrics from './behavioral-metrics';
 import OperationalMetrics from './operational-metrics';
 import BusinessMetrics from './business-metrics';
@@ -16,6 +17,9 @@ import {
   MetricEventProduct,
   MetricEventAgent,
   MetricEventVerb,
+  AuthClientEventFailure,
+  ClientEventError,
+  SubmitAuthClientEventArgs,
   SubmitClientEventArgs,
   LegacyClientEventArgs,
   FeatureEvent,
@@ -34,6 +38,30 @@ import {generateCommonErrorMetadata} from './utils';
 import {isAutomatedUser as detectAutomatedUser} from './automated-user';
 import PrivacyAndSecurityPermissionEnricher from './privacy-and-security-permission-enricher';
 import {startUnhandledExceptionTelemetry} from './unhandled-exception-telemetry';
+
+/**
+ * Format the caller's safe failure details for an auth diagnostic.
+ * @param failure - Status and outcome supplied by the operation.
+ * @returns The structured client event error.
+ */
+function buildAuthClientEventError({
+  statusCode,
+  fatal = DEFAULT_CLIENT_EVENT_ERROR.fatal,
+  shownToUser = DEFAULT_CLIENT_EVENT_ERROR.shownToUser,
+  name = DEFAULT_CLIENT_EVENT_ERROR.name,
+  // Status 0 means the SDK transport received no HTTP response.
+  category = statusCode === 0 ? 'network' : DEFAULT_CLIENT_EVENT_ERROR.category,
+  errorDescription,
+}: AuthClientEventFailure): ClientEventError {
+  return {
+    name,
+    category,
+    fatal,
+    shownToUser,
+    ...(errorDescription === undefined ? {} : {errorDescription}),
+    ...(statusCode !== undefined && statusCode !== 0 ? {httpCode: statusCode} : {}),
+  };
+}
 
 /**
  * Metrics plugin to centralize all types of metrics.
@@ -406,6 +434,57 @@ class Metrics extends WebexPlugin {
       options,
       delaySubmitEvent: this.delaySubmitClientEvents,
     });
+  }
+
+  /**
+   * Submit an authentication diagnostic for a caller that supplied attempt context.
+   * @param args - Event name, attempt context, and optional event data or failure.
+   * @returns A promise that resolves even if telemetry submission fails.
+   */
+  public async submitAuthClientEvent({
+    name,
+    authContext,
+    payload,
+    failure,
+    triggeredTime,
+  }: SubmitAuthClientEventArgs): Promise<void> {
+    if (!authContext) {
+      return;
+    }
+
+    try {
+      const {
+        correlationId,
+        preLoginId,
+        loginInfo,
+        oauthProvider,
+        telemetryOptOut,
+        markAsTestEvent,
+      } = authContext;
+
+      await this.submitClientEvent({
+        name,
+        options: {
+          diagnosticType: 'auth',
+          correlationId,
+          ...(preLoginId ? {preLoginId} : {}),
+          ...(triggeredTime ? {triggeredTime} : {}),
+        },
+        payload: {
+          ...payload,
+          loginInfo: {...payload?.loginInfo, ...loginInfo},
+          ...(failure
+            ? {errors: [...(payload?.errors ?? []), buildAuthClientEventError(failure)]}
+            : {}),
+          ...(oauthProvider ? {oauthProvider} : {}),
+          ...(telemetryOptOut ? {telemetryOptOut} : {}),
+          ...(markAsTestEvent ? {eventData: {...payload?.eventData, markAsTestEvent}} : {}),
+        },
+      });
+    } catch {
+      // @ts-ignore
+      this.webex.logger.warn('NewMetrics: Could not submit auth diagnostic', name);
+    }
   }
 
   /**
