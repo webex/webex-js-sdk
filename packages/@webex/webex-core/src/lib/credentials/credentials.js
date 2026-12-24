@@ -6,7 +6,7 @@ import querystring from 'querystring';
 import url from 'url';
 
 import jwt from 'jsonwebtoken';
-import {base64, encodeState, makeStateDataType, oneFlight, tap, whileInFlight} from '@webex/common';
+import {base64, encodeState, makeStateDataType, oneFlight, whileInFlight} from '@webex/common';
 import {safeSetTimeout} from '@webex/common-timers';
 import {clone, cloneDeep, isObject, isEmpty} from 'lodash';
 
@@ -18,6 +18,45 @@ import {filterScope, diffScopes, sortScope} from './scope';
 import Token from './token';
 import TokenCollection from './token-collection';
 import {METRICS} from '../constants';
+import {
+  CATALOG_REFRESH_CREDENTIAL,
+  CATALOG_REFRESH_DENIAL,
+  invalidatePostauthCatalogContext,
+  REDIRECTED_CATALOG_REFRESH_GUARD,
+} from '../services/postauth-catalog';
+
+const supertokenContexts = new WeakMap();
+const userTokenContexts = new WeakMap();
+let nextSupertokenContext = 1;
+
+/**
+ * Return an opaque identity for token ownership and in-flight selection.
+ * @param {Token} [supertoken]
+ * @returns {number}
+ */
+function getSupertokenContext(supertoken) {
+  if (!supertoken) return 0;
+
+  let context = supertokenContexts.get(supertoken);
+
+  if (!context) {
+    context = nextSupertokenContext;
+    nextSupertokenContext += 1;
+    supertokenContexts.set(supertoken, context);
+  }
+
+  return context;
+}
+
+/**
+ * Remember which credential issued a user token without retaining that credential.
+ * @param {Token} token
+ * @param {Token} supertoken
+ * @returns {void}
+ */
+function recordUserTokenContext(token, supertoken) {
+  userTokenContexts.set(token, getSupertokenContext(supertoken));
+}
 
 /**
  * @class
@@ -351,21 +390,33 @@ const Credentials = WebexPlugin.extend({
    * @returns {Promise<Token>}
    */
   downscope(scope) {
-    return this.supertoken.downscope(scope).catch((reason) => {
-      const failReason = reason?.body ?? reason;
-      this.logger.warn(`credentials: failed to downscope supertoken to "${scope}"`, failReason);
-      this.logger.trace(`credentials: falling back to supertoken for ${scope}`);
-      this.webex.internal.metrics.submitClientMetrics(METRICS.JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED, {
-        fields: {
-          requestedScope: scope,
-          failReason,
-        },
-      });
+    const {supertoken} = this;
 
-      return Promise.resolve(new Token({scope, ...this.supertoken.serialize()}), {
-        parent: this,
+    return supertoken
+      .downscope(scope)
+      .catch((reason) => {
+        const failReason = reason?.body ?? reason;
+        this.logger.warn(`credentials: failed to downscope supertoken to "${scope}"`, failReason);
+        this.logger.trace(`credentials: falling back to supertoken for ${scope}`);
+        this.webex.internal.metrics.submitClientMetrics(
+          METRICS.JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED,
+          {
+            fields: {
+              requestedScope: scope,
+              failReason,
+            },
+          }
+        );
+
+        return Promise.resolve(new Token({scope, ...supertoken.serialize()}), {
+          parent: this,
+        });
+      })
+      .then((token) => {
+        if (token) recordUserTokenContext(token, supertoken);
+
+        return token;
       });
-    });
   },
 
   /**
@@ -410,7 +461,22 @@ const Credentials = WebexPlugin.extend({
       });
   },
 
-  @oneFlight({keyFactory: (scope) => scope})
+  /**
+   * Check that a selected token still belongs to the active credential.
+   * @param {Token} token
+   * @private
+   * @returns {boolean}
+   */
+  isCurrentUserToken(token) {
+    const {supertoken} = this;
+    const context = userTokenContexts.get(token);
+
+    return Boolean(
+      supertoken &&
+        (token === supertoken || (context && context === supertokenContexts.get(supertoken)))
+    );
+  },
+
   @waitForValue('@')
   /**
    * Resolves with a token with the specified scopes. If no scope is specified,
@@ -422,9 +488,9 @@ const Credentials = WebexPlugin.extend({
    * @returns {Promise<Token>}
    */
   getUserToken(scope) {
-    return Promise.resolve(
-      !this.isRefreshing ||
-        new Promise((resolve) => {
+    const selectToken = async () => {
+      if (this.isRefreshing) {
+        await new Promise((resolve) => {
           this.logger.info(
             'credentials: token refresh inflight; delaying getUserToken until refresh completes'
           );
@@ -432,34 +498,80 @@ const Credentials = WebexPlugin.extend({
             this.logger.info('credentials: token refresh complete; reinvoking getUserToken');
             resolve();
           });
-        })
-    ).then(() => {
-      if (!this.canAuthorize) {
-        this.logger.info('credentials: cannot produce an access token from current state');
+        });
 
-        return Promise.reject(new Error('Current state cannot produce an access token'));
+        return selectToken();
       }
 
-      if (!scope) {
-        scope = filterScope('spark:kms', this.supertoken.scope);
+      const {supertoken} = this;
+
+      try {
+        const token = await this._selectUserToken(scope, supertoken);
+
+        return this.supertoken === supertoken ? token : selectToken();
+      } catch (error) {
+        if (this.supertoken !== supertoken) return selectToken();
+
+        throw error;
+      }
+    };
+
+    return selectToken();
+  },
+
+  @oneFlight({keyFactory: (scope, supertoken) => `${getSupertokenContext(supertoken)}:${scope}`})
+  /**
+   * Select a user token without joining a flight started by another credential.
+   * @param {string} scope
+   * @param {Token} [supertoken]
+   * @private
+   * @returns {Promise<Token>}
+   */
+  _selectUserToken(scope, supertoken) {
+    if (!supertoken || !this.canAuthorize) {
+      this.logger.info('credentials: cannot produce an access token from current state');
+
+      return Promise.reject(new Error('Current state cannot produce an access token'));
+    }
+
+    const tokenScope = sortScope(scope || filterScope('spark:kms', supertoken.scope));
+
+    if (tokenScope === sortScope(supertoken.scope)) {
+      return Promise.resolve(supertoken);
+    }
+
+    const token = this.userTokens.get(tokenScope);
+
+    if (token?.access_token) {
+      if (this.isCurrentUserToken(token)) return Promise.resolve(token);
+
+      this.userTokens.remove(token);
+    }
+
+    return this.downscope(tokenScope).then((downscopedToken) => {
+      // A lookup that outlives its credential must not cache its result.
+      if (this.supertoken === supertoken) {
+        this.userTokens.add(downscopedToken);
       }
 
-      scope = sortScope(scope);
-
-      if (scope === sortScope(this.supertoken.scope)) {
-        return Promise.resolve(this.supertoken);
-      }
-
-      const token = this.userTokens.get(scope);
-
-      // we should also check for the token.access_token since token object does
-      // not get cleared on unsetting while logging out.
-      if (!token || !token.access_token) {
-        return this.downscope(scope).then(tap((t) => this.userTokens.add(t)));
-      }
-
-      return Promise.resolve(token);
+      return downscopedToken;
     });
+  },
+
+  /**
+   * Serialize the credential with only the child tokens it owns.
+   * @param {object} [options]
+   * @returns {object}
+   */
+  serialize(options) {
+    const data = Reflect.apply(WebexPlugin.prototype.serialize, this, [options]);
+
+    // A replacement can leave old children in memory until their scopes are requested.
+    data.userTokens = data.userTokens.filter((_, index) =>
+      this.isCurrentUserToken(this.userTokens.at(index))
+    );
+
+    return data;
   },
 
   @persist('@')
@@ -498,6 +610,18 @@ const Credentials = WebexPlugin.extend({
 
     Reflect.apply(WebexPlugin.prototype.initialize, this, [attrs, options]);
 
+    const bindUntrackedToken = (token) => {
+      if (this.supertoken && !userTokenContexts.has(token)) {
+        recordUserTokenContext(token, this.supertoken);
+      }
+    };
+
+    // Record restored tokens as they enter the cache, before a later sign-in
+    // can replace the credential that they were stored with.
+    this.userTokens.forEach(bindUntrackedToken);
+    this.listenTo(this.userTokens, 'add', bindUntrackedToken);
+    this.listenTo(this.userTokens, 'reset', () => this.userTokens.forEach(bindUntrackedToken));
+
     this.listenToOnce(this.parent, 'change:config', () => {
       if (this.config.authorizationString) {
         const parsed = url.parse(this.config.authorizationString, true);
@@ -529,6 +653,7 @@ const Credentials = WebexPlugin.extend({
    */
   invalidate() {
     this.logger.info('credentials: invalidating tokens');
+    invalidatePostauthCatalogContext(this.webex.internal?.services);
 
     // clear refresh timer
     if (this.refreshTimer) {
@@ -567,9 +692,13 @@ const Credentials = WebexPlugin.extend({
    * the correct number of "previous"es.
    * @instance
    * @memberof Credentials
+   * @param {object} [options] Internal refresh options.
    * @returns {Promise}
    */
-  refresh() {
+  refresh(options = {}) {
+    const validateCatalogCredential = options?.[REDIRECTED_CATALOG_REFRESH_GUARD];
+
+    validateCatalogCredential?.();
     this.logger.info('credentials: refresh requested');
 
     const {supertoken} = this;
@@ -606,13 +735,17 @@ const Credentials = WebexPlugin.extend({
       }
     }
 
+    validateCatalogCredential?.();
+
     return supertoken
       .refresh({scope, upgradeScope})
       .catch((error) => {
         if (error instanceof OAuthError) {
           // Error: super token refresh failed with 400 status code.
           // Hence emit an event to the client, an opportunity to logout.
-          this.unset('supertoken');
+          this.unset('supertoken', {
+            [CATALOG_REFRESH_DENIAL]: this.supertoken === supertoken,
+          });
           while (this.userTokens.models.length) {
             try {
               this.userTokens.remove(this.userTokens.models[0]);
@@ -631,7 +764,7 @@ const Credentials = WebexPlugin.extend({
           clearTimeout(this.refreshTimer);
           this.unset('refreshTimer');
         }
-        this.supertoken = st;
+        this.set('supertoken', st, {[CATALOG_REFRESH_CREDENTIAL]: this.supertoken === supertoken});
 
         const invalidScopes = diffScopes(this.config.scope, st.scope);
 

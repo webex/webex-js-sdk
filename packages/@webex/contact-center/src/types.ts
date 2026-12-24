@@ -112,6 +112,8 @@ export type WebexRequestPayload = {
   addAuthHeader?: boolean;
   /** Request timeout in milliseconds */
   timeout?: number;
+  /** Report a terminal postauth catalog failure when resolving a required service. @internal */
+  reportPostauthCatalogAuthFailure?: boolean;
   /** Custom headers to include in request */
   headers?: {
     [key: string]: string | null;
@@ -379,6 +381,10 @@ interface IWebexInternal {
     _services?: DiscoveredService[];
     /** Wait for service catalog to be loaded */
     waitForCatalog: (service: string) => Promise<void>;
+    /** Resolve a service for registration and report terminal postauth discovery failures. */
+    waitForPostauthService?: (service: string) => Promise<string>;
+    /** Report a terminal auth failure from an existing postauth catalog attempt, if available. */
+    getPostauthCatalogAuthError?: () => Promise<Error | undefined>;
     /** Refresh authenticated service routing from U2C. */
     updateServices: (options: {forceRefresh: boolean}) => Promise<unknown>;
     /** Check if current environment is INT (integration) */

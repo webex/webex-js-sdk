@@ -7,6 +7,8 @@
 import {clone} from 'lodash';
 import {Interceptor} from '@webex/http-core';
 
+import {followPostauthCatalogRedirect} from '../lib/services/postauth-catalog';
+
 const requestHeaderName = 'cisco-no-http-redirect';
 const responseHeaderName = 'cisco-location';
 const LOCUS_REDIRECT_ERROR = 2000002;
@@ -65,14 +67,17 @@ export default class RedirectInterceptor extends Interceptor {
   onResponse(options, response) {
     /* eslint-disable no-else-return */
     if (response.headers && response.headers[responseHeaderName]) {
-      options = clone(options);
-      options.uri = response.headers[responseHeaderName];
-      options.$redirectCount += 1;
-      if (options.$redirectCount > this.webex.config.maxAppLevelRedirects) {
+      const redirectedOptions = clone(options);
+
+      redirectedOptions.uri = response.headers[responseHeaderName];
+      redirectedOptions.$redirectCount += 1;
+      if (redirectedOptions.$redirectCount > this.webex.config.maxAppLevelRedirects) {
         return Promise.reject(new Error('Maximum redirects exceeded'));
       }
 
-      return this.webex.request(options);
+      return followPostauthCatalogRedirect(options, redirectedOptions, (requestOptions) =>
+        this.webex.request(requestOptions)
+      );
     } else if (
       response.headers &&
       response.body &&

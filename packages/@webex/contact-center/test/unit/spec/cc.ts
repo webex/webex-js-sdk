@@ -8756,6 +8756,33 @@ describe('regional recovery wiring', () => {
     );
   });
 
+  it('reports a revoked session to the registration caller and allows registration after sign-in', async () => {
+    await withRouting(
+      async ({cc, requests, currentRouting, setSubscribeFailure}) => {
+        const reason = 'invalid_access_token';
+        const error = Object.assign(new Error(reason), {statusCode: 401, reason});
+        const services = cc.$webex.internal.services;
+        services.waitForPostauthService = jest.fn();
+        setSubscribeFailure(error);
+
+        await expect(cc.register()).rejects.toBe(error);
+
+        setSubscribeFailure();
+        const registered = cc.register();
+        await flush();
+        currentRouting().welcome();
+
+        await expect(registered).resolves.toMatchObject({agentId: 'agent'});
+        const subscriptions = requests.filter(({resource}) => resource === SUBSCRIBE_API);
+        expect(
+          subscriptions.map(({reportPostauthCatalogAuthFailure}) => reportPostauthCatalogAuthFailure)
+        ).toEqual([true, true]);
+        expect(services.waitForPostauthService).not.toHaveBeenCalled();
+      },
+      {autoRegister: false}
+    );
+  });
+
   it('rejects registration if the routing socket closes while Mercury is connecting', async () => {
     await withRouting(async ({cc, requests, currentRouting}) => {
       const mercuryConnection = createDeferred<void>();

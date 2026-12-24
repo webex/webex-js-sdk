@@ -3,7 +3,9 @@
  */
 import sinon from 'sinon';
 import {assert} from '@webex/test-helper-chai';
+import MockWebex from '@webex/test-helper-mock-webex';
 import {DeviceUrlInterceptor} from '@webex/internal-plugin-device';
+import {AuthInterceptor, Services, ServicesV2} from '@webex/webex-core';
 
 describe('plugin-device', () => {
   describe('DeviceUrlInterceptor', () => {
@@ -43,6 +45,57 @@ describe('plugin-device', () => {
     });
 
     describe('#onRequest()', () => {
+      it.each([
+        ['v2', ServicesV2],
+        ['v1', Services],
+      ])(
+        'passes through a cached-device request after a postauth catalog 403 in services %s',
+        async (_version, ServicesImplementation) => {
+          const clock = sinon.useFakeTimers();
+
+          try {
+            const webex = new MockWebex({children: {services: ServicesImplementation}});
+            const {device, metrics, services} = webex.internal;
+            const authInterceptor = new AuthInterceptor({webex});
+            const catalogError = Object.assign(new Error('U2C catalog denied access'), {
+              statusCode: 403,
+            });
+            const request = {uri: fixture.uri};
+
+            device.url = 'https://wdm.example.com/devices/cached-device';
+            metrics.submitClientMetrics = sinon.stub();
+            webex.config.services = {servicesNotNeedValidation: []};
+            webex.request.callsFake((requestOptions) =>
+              authInterceptor.onResponseError(requestOptions, catalogError)
+            );
+            interceptor.webex = webex;
+
+            await services.updateCatalog('preauth', {
+              serviceLinks: {},
+              hostCatalog: {},
+              services: [],
+            });
+            await assert.isRejected(services.updateServices(), catalogError.message);
+            assert.calledOnceWithMatch(webex.request, {service: 'u2c', resource: '/catalog'});
+
+            const postauthResult = services
+              .waitForPostauthService('wcc-api-gateway')
+              .catch((error) => error);
+            const [result, postauthError] = await Promise.all([
+              interceptor.onRequest(request),
+              postauthResult,
+              clock.tickAsync(5000),
+            ]);
+
+            assert.strictEqual(result, request);
+            assert.isUndefined(result.headers);
+            assert.include(postauthError, {reason: 'access_denied', statusCode: 403});
+          } finally {
+            clock.restore();
+          }
+        }
+      );
+
       describe('when `cisco-device-url` header is are already set', () => {
         it('should return the options unchanged', () => {
           interceptor.webex.internal.device.url = undefined;

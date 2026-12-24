@@ -174,6 +174,22 @@ Related context: [repository architecture](../../../../docs/architecture.md) ·
 
 ## Requirements
 
+Explicit Contact Center registration uses `waitForPostauthService(name)` to resolve its required service. If the service is unavailable, the lookup can report `401 invalid_access_token` or `403 access_denied` from the authenticated catalog attempt. Ordinary `waitForService` callers keep the existing lookup contract. The [shared unit cases](../../../../test/unit/spec/services/postauth-catalog.js) exercise both Services implementations.
+
+If registration cannot extract an organization ID, `getPostauthCatalogAuthError()` reads the same core-owned error from the current catalog attempt. It can wait for an attempt already in flight within the catalog lookup deadline. It starts no discovery. A U2C 401 can still be attributed to its credential after OAuth denied refresh for that same credential. Explicit invalidation, logout, and replacement end that attribution.
+
+Explicit credential invalidation releases an in-flight postauth collection so the next registration can discover its gateway within the existing lookup deadline. The canceled request cannot publish routing, refresh the replacement credential, or release the next collection's status.
+
+If a replacement sign-in needs a gateway and the tracked postauth collection has already attached the earlier session's credential, the registration starts fresh discovery within the same deadline. Concurrent registrations for the replacement session share that collection.
+
+If the earlier collection owned cold-start catalog initialization, the replacement collection determines when initialization completes and whether it succeeds.
+
+A `cisco-location` redirect in the OAuth postauth flow carries the same catalog attempt through each hop and replay. The SDK rechecks credential ownership after the storage wait and before contacting the OAuth broker. A redirected request from a replaced session stops before it can start a refresh or publish routing for the active session. The original broker error still reaches the request caller, while the scoped registration lookup receives the catalog auth outcome.
+
+A successful redirected response can populate the catalog after an OAuth rotation within the same session. A registration can join that session's pending collection before the first redirect arrives. Authorization headers and auth failures still belong to their specific credential. If a new sign-in occurs before an in-flight request first attaches its header, a queued registration can receive the gateway or auth outcome once the collection binds to that registration's session.
+
+A redirected 401 for an older token in the current session can replay the failing catalog hop with the already-rotated OAuth token. The replay uses the existing authentication replay limit and binds to the new token when it attaches the header.
+
 | ID | WHAT | WHY | Source evidence | Test or example evidence | Assumptions or gaps | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SVC-001` | The plugin is not registered by default (`ServicesV2` is). An app that needs v1 registers it as internal plugin `services` with `replace: true`, passing `ServiceInterceptor` and `ServerErrorInterceptor`; `HostMapInterceptor` is registered by the core, not by this plugin | Request interception must exist whenever a services plugin is loaded, while the host rewrite applies even in cores that do not load the plugin | `src/lib/services/index.js`, `src/lib/services-v2/register.js`, `src/webex-core.js`, `src/lib/webex-core-plugin-mixin.js` | `test/integration/spec/services/services.js` (registers v1 explicitly) | No test asserts the interceptor registration itself | Present |

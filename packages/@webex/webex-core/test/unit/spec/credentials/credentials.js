@@ -755,6 +755,8 @@ describe('webex-core', () => {
           supertoken: st,
         });
 
+        assert.isTrue(credentials.isCurrentUserToken(st));
+
         return credentials.getUserToken('scope1').then((result) => assert.deepEqual(result, st));
       });
 
@@ -866,6 +868,253 @@ describe('webex-core', () => {
 
           return credentials.getUserToken().then((result) => assert.deepEqual(result, t1));
         });
+      });
+
+      describe('when credentials change during downscope', () => {
+        function deferDownscope(token) {
+          let completeDownscope;
+          const pending = new Promise((resolve) => {
+            completeDownscope = resolve;
+          });
+          const downscope = sinon.stub(token, 'downscope').returns(pending);
+
+          return {completeDownscope, downscope};
+        }
+
+        it.each([
+          {
+            description: 'retains the explicitly requested scopes',
+            requestedScope: 'scope2 scope1',
+            expectedScope: 'scope1 scope2',
+          },
+          {
+            description: 'recalculates the default scopes from the replacement token',
+            requestedScope: undefined,
+            expectedScope: 'scope1 scope2 scope3',
+          },
+        ])('$description', async ({requestedScope, expectedScope}) => {
+          const webex = new MockWebex();
+          const credentials = new Credentials(undefined, {parent: webex});
+          const previous = makeToken(webex, {
+            access_token: 'ST1',
+            scope: 'scope1 scope2 spark:kms',
+          });
+          const replacement = makeToken(webex, {
+            access_token: 'ST2',
+            scope: 'scope1 scope2 scope3 spark:kms',
+          });
+          const previousChild = makeToken(webex, {access_token: 'AT1', scope: 'scope1 scope2'});
+          const replacementChild = makeToken(webex, {access_token: 'AT2', scope: expectedScope});
+          const {completeDownscope, downscope} = deferDownscope(previous);
+          const replacementDownscope = sinon
+            .stub(replacement, 'downscope')
+            .resolves(replacementChild);
+
+          credentials.supertoken = previous;
+          const pending = credentials.getUserToken(requestedScope);
+
+          await clock.tickAsync(0);
+          assert.calledOnceWithExactly(downscope, 'scope1 scope2');
+          credentials.supertoken = replacement;
+          completeDownscope(previousChild);
+
+          assert.strictEqual(await pending, replacementChild);
+          assert.strictEqual(await credentials.getUserToken(requestedScope), replacementChild);
+          assert.calledOnceWithExactly(replacementDownscope, expectedScope);
+          assert.deepEqual(credentials.userTokens.models, [replacementChild]);
+        });
+
+        it('selects a token for the replacement without waiting for the previous downscope', async () => {
+          const webex = new MockWebex();
+          const credentials = new Credentials(undefined, {parent: webex});
+          const previous = makeToken(webex, {access_token: 'ST1', scope: 'scope1 spark:kms'});
+          const replacement = makeToken(webex, {access_token: 'ST2', scope: 'scope1 spark:kms'});
+          const previousChild = makeToken(webex, {access_token: 'AT1', scope: 'scope1'});
+          const replacementChild = makeToken(webex, {access_token: 'AT2', scope: 'scope1'});
+          const {completeDownscope, downscope} = deferDownscope(previous);
+          const replacementDownscope = sinon
+            .stub(replacement, 'downscope')
+            .resolves(replacementChild);
+          const selected = sinon.spy();
+
+          credentials.supertoken = previous;
+          const pending = credentials.getUserToken();
+          await clock.tickAsync(0);
+          assert.calledOnceWithExactly(downscope, 'scope1');
+
+          credentials.supertoken = replacement;
+          const next = credentials.getUserToken().then(selected);
+          await clock.tickAsync(0);
+
+          assert.calledOnceWithExactly(selected, replacementChild);
+          completeDownscope(previousChild);
+
+          await next;
+          assert.strictEqual(await pending, replacementChild);
+          assert.calledOnceWithExactly(replacementDownscope, 'scope1');
+          assert.deepEqual(credentials.userTokens.models, [replacementChild]);
+        });
+
+        it('joins the replacement downscope when the previous downscope finishes first', async () => {
+          const webex = new MockWebex();
+          const credentials = new Credentials(undefined, {parent: webex});
+          const previous = makeToken(webex, {access_token: 'ST1', scope: 'scope1 spark:kms'});
+          const replacement = makeToken(webex, {access_token: 'ST2', scope: 'scope1 spark:kms'});
+          const previousChild = makeToken(webex, {access_token: 'AT1', scope: 'scope1'});
+          const replacementChild = makeToken(webex, {access_token: 'AT2', scope: 'scope1'});
+          const previousDownscope = deferDownscope(previous);
+          const replacementDownscope = deferDownscope(replacement);
+
+          credentials.supertoken = previous;
+          const first = credentials.getUserToken();
+          await clock.tickAsync(0);
+
+          credentials.supertoken = replacement;
+          const next = credentials.getUserToken();
+          await clock.tickAsync(0);
+          previousDownscope.completeDownscope(previousChild);
+          await clock.tickAsync(0);
+
+          assert.calledOnceWithExactly(replacementDownscope.downscope, 'scope1');
+          replacementDownscope.completeDownscope(replacementChild);
+
+          assert.deepEqual(await Promise.all([first, next]), [replacementChild, replacementChild]);
+          assert.deepEqual(credentials.userTokens.models, [replacementChild]);
+        });
+
+        it('does not cache an old token after invalidation', async () => {
+          const webex = new MockWebex();
+          const credentials = new Credentials(undefined, {parent: webex});
+          const previous = makeToken(webex, {access_token: 'ST', scope: 'scope1 spark:kms'});
+          const previousChild = makeToken(webex, {access_token: 'AT', scope: 'scope1'});
+          const {completeDownscope, downscope} = deferDownscope(previous);
+
+          credentials.supertoken = previous;
+          const rejected = assert.isRejected(
+            credentials.getUserToken(),
+            'Current state cannot produce an access token'
+          );
+
+          await clock.tickAsync(0);
+          assert.calledOnceWithExactly(downscope, 'scope1');
+          await credentials.invalidate();
+          completeDownscope(previousChild);
+
+          await rejected;
+          assert.isEmpty(credentials.userTokens.models);
+        });
+
+        it('recognizes an already issued child as stale after its supertoken is replaced', async () => {
+          const webex = new MockWebex();
+          const credentials = new Credentials(undefined, {parent: webex});
+          const previous = makeToken(webex, {access_token: 'ST1', scope: 'scope1 spark:kms'});
+          const replacement = makeToken(webex, {access_token: 'ST2', scope: 'scope1 spark:kms'});
+          const previousChild = makeToken(webex, {access_token: 'AT1', scope: 'scope1'});
+          const replacementChild = makeToken(webex, {access_token: 'AT2', scope: 'scope1'});
+
+          sinon.stub(previous, 'downscope').resolves(previousChild);
+          const replacementDownscope = sinon
+            .stub(replacement, 'downscope')
+            .resolves(replacementChild);
+
+          credentials.supertoken = previous;
+          assert.strictEqual(await credentials.getUserToken(), previousChild);
+          assert.isTrue(credentials.isCurrentUserToken(previousChild));
+
+          credentials.supertoken = replacement;
+          assert.isFalse(credentials.isCurrentUserToken(previous));
+          assert.isFalse(credentials.isCurrentUserToken(previousChild));
+          assert.strictEqual(await credentials.getUserToken(), replacementChild);
+          assert.isTrue(credentials.isCurrentUserToken(replacementChild));
+          assert.calledOnceWithExactly(replacementDownscope, 'scope1');
+          assert.deepEqual(credentials.userTokens.models, [replacementChild]);
+        });
+      });
+
+      it.each([false, true])(
+        'only uses a restored child token with its original credential (replaced: %s)',
+        async (replaceCredential) => {
+          const webex = new MockWebex({
+            children: {credentials: Credentials},
+            attrs: {
+              initialBoundedStorage: {
+                Credentials: {
+                  '@': {
+                    supertoken: {access_token: 'ST1', scope: 'scope1 spark:kms'},
+                    userTokens: [{access_token: 'AT1', scope: 'scope1'}],
+                  },
+                },
+              },
+            },
+          });
+          const {credentials} = webex;
+
+          await credentials.boundedStorage.waitFor('@');
+          const restoredChild = credentials.userTokens.get('scope1');
+
+          assert.equal(restoredChild.access_token, 'AT1');
+          assert.isTrue(credentials.isCurrentUserToken(restoredChild));
+
+          if (!replaceCredential) {
+            assert.strictEqual(await credentials.getUserToken(), restoredChild);
+
+            return;
+          }
+
+          const replacement = makeToken(webex, {access_token: 'ST2', scope: 'scope1 spark:kms'});
+          const replacementChild = makeToken(webex, {access_token: 'AT2', scope: 'scope1'});
+          const downscope = sinon.stub(replacement, 'downscope').resolves(replacementChild);
+
+          credentials.supertoken = replacement;
+
+          assert.isFalse(credentials.isCurrentUserToken(restoredChild));
+          assert.strictEqual(await credentials.getUserToken(), replacementChild);
+          assert.calledOnceWithExactly(downscope, 'scope1');
+        }
+      );
+
+      it('persists only children of the current credential before SDK hydration', async () => {
+        const webex = new MockWebex({children: {credentials: Credentials}});
+        const {credentials} = webex;
+        const previous = makeToken(webex, {access_token: 'ST1', scope: 'scope1 spark:kms'});
+        const previousChild = makeToken(webex, {access_token: 'AT1', scope: 'scope1'});
+        const replacement = makeToken(webex, {
+          access_token: 'ST2',
+          scope: 'scope1 scope2 spark:kms',
+        });
+        const replacementChild = makeToken(webex, {access_token: 'AT2', scope: 'scope2'});
+
+        await credentials.boundedStorage.waitFor('@');
+        credentials.set({supertoken: previous, userTokens: [previousChild]});
+        await clock.tickAsync(1);
+        const previousSnapshot = await webex.boundedStorage.get('Credentials', '@');
+
+        assert.deepEqual(previousSnapshot.userTokens, [previousChild.serialize()]);
+
+        credentials.supertoken = replacement;
+        credentials.userTokens.add(replacementChild);
+        await clock.tickAsync(1);
+        const snapshot = await webex.boundedStorage.get('Credentials', '@');
+
+        assert.strictEqual(credentials.userTokens.get('scope1'), previousChild);
+        assert.deepEqual(snapshot.supertoken, replacement.serialize());
+        assert.deepEqual(snapshot.userTokens, [replacementChild.serialize()]);
+
+        const restoredWebex = new MockWebex({
+          children: {credentials: Credentials},
+          attrs: {initialBoundedStorage: {Credentials: {'@': snapshot}}},
+        });
+        const restored = restoredWebex.credentials;
+
+        await restored.boundedStorage.waitFor('@');
+        const restoredChild = restored.userTokens.get('scope2');
+        const freshChild = makeToken(restoredWebex, {access_token: 'AT3', scope: 'scope1'});
+        const downscope = sinon.stub(restored.supertoken, 'downscope').resolves(freshChild);
+
+        assert.isUndefined(restored.userTokens.get('scope1'));
+        assert.strictEqual(await restored.getUserToken('scope2'), restoredChild);
+        assert.strictEqual(await restored.getUserToken('scope1'), freshChild);
+        assert.calledOnceWithExactly(downscope, 'scope1');
       });
 
       describe('when the kms downscope request fails', () => {
