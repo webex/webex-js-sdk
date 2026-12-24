@@ -61,6 +61,7 @@ import {
   FetchSitePreferencesMeViaSiteOptions,
   MEETING_KEY,
   MeetingRegistrationStatus,
+  ScheduleInstantMeetingResponse,
   SitePreferencesResponse,
 } from './meetings.types';
 import MeetingsUtil from './util';
@@ -1507,6 +1508,22 @@ export default class Meetings extends WebexPlugin {
       ...options,
       siteUrl: options.siteUrl || this.preferredWebexSite,
     });
+  }
+
+  /**
+   * Creates a meeting to join when clicking 'Start a Webex meeting' button.
+   * It schedules a standalone (ephemeral) meeting on the preferred Webex site.
+   * The meeting is not tied to a Personal Room or a space, and will not appear in the user's calendar;
+   * join it with the returned meetingJoinUrl.
+   *
+   * @returns {Promise<ScheduleInstantMeetingResponse>} scheduled meeting response body
+   * @throws {ParameterError} (as a rejection) when there is no preferredWebexSite
+   * @public
+   * @memberof Meetings
+   * const {meetingJoinUrl} = await webex.meetings.scheduleInstantMeeting();
+   */
+  public scheduleInstantMeeting(): Promise<ScheduleInstantMeetingResponse> {
+    return this.request.scheduleInstantMeeting(this.preferredWebexSite);
   }
 
   /**

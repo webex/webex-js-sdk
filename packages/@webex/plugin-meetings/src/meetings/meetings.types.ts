@@ -38,3 +38,8 @@ export type SitePreferencesResponse = {
     webinarWebLink?: string;
   };
 };
+
+export type ScheduleInstantMeetingResponse = {
+  meetingJoinUrl?: string;
+  sipUri?: string;
+};
