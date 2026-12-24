@@ -59,6 +59,7 @@ export function getTestUtilsWebex() {
         },
       },
       encryption: {
+        decryptBinaryData: jest.fn(),
         decryptText: jest.fn(),
         encryptText: jest.fn(),
         kms: {
