@@ -8,7 +8,7 @@ import url from 'url';
 import jwt from 'jsonwebtoken';
 import {base64, encodeState, makeStateDataType, oneFlight, tap, whileInFlight} from '@webex/common';
 import {safeSetTimeout} from '@webex/common-timers';
-import {clone, cloneDeep, isObject, isEmpty} from 'lodash';
+import {clone, cloneDeep, isObject, isEmpty, isFunction} from 'lodash';
 
 import WebexPlugin from '../webex-plugin';
 import {persist, waitForValue} from '../storage/decorators';
@@ -582,12 +582,16 @@ const Credentials = WebexPlugin.extend({
     // while I like #2 from a code simplicity standpoint, the third-party DX
     // isn't great
     if (this.config.jwtRefreshCallback) {
-      return (
-        this.config
-          .jwtRefreshCallback(this.webex)
-          // eslint-disable-next-line no-shadow
-          .then((jwt) => this.webex.authorization.requestAccessTokenFromJwt({jwt}))
-      );
+      return this.config.jwtRefreshCallback(this.webex).then((refreshJwt) => {
+        const {authorization} = this.webex;
+
+        // Authenticated catalog requests wait for this refresh to finish.
+        if (isFunction(authorization._exchangeJwtForAccessToken)) {
+          return authorization._exchangeJwtForAccessToken({jwt: refreshJwt});
+        }
+
+        return authorization.requestAccessTokenFromJwt({jwt: refreshJwt});
+      });
     }
 
     if (this.webex.internal.services) {
