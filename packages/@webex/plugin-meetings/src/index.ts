@@ -69,6 +69,7 @@ export {type Reaction} from './reactions/reactions.type';
 export {SitePreferenceSelectOption} from './meetings/meetings.types';
 export type {
   FetchSitePreferencesMeViaSiteOptions,
+  ScheduleInstantMeetingResponse,
   SitePreferencesResponse,
 } from './meetings/meetings.types';
 export type {Interpreter, InterpreterUsingResource} from './interpretation/interpretation.types';

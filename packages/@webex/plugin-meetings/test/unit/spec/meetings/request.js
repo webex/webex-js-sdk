@@ -138,4 +138,42 @@ describe('plugin-meetings/meetings/request', () => {
       );
     });
   });
+
+  describe('#scheduleInstantMeeting', () => {
+    it('rejects with a parameter error when no Webex site is available', async () => {
+      await assert.isRejected(
+        meetingRequest.scheduleInstantMeeting(),
+        ParameterError,
+        'No siteUrl available. Call register() before scheduling an instant meeting.'
+      );
+      assert.notCalled(request);
+    });
+
+    it('posts an instantMeeting request to the site and returns the response body', async () => {
+      const body = {
+        meetingJoinUrl: 'https://go.webex.com/go/j.php?MTID=m1234567890abcdef',
+        sipUri: '25012345678@go.webex.com',
+      };
+
+      request.resolves({body});
+
+      const result = await meetingRequest.scheduleInstantMeeting('go.webex.com');
+
+      assert.deepEqual(result, body);
+      assert.calledOnceWithExactly(request, {
+        method: 'POST',
+        uri: 'https://go.webex.com/wbxappapi/v2/meetings/instantMeeting?from=webexapp',
+        body: {instantMeeting: true},
+      });
+    });
+
+    it('does not suppress request errors', async () => {
+      request.rejects(new Error('instant meeting failed'));
+
+      await assert.isRejected(
+        meetingRequest.scheduleInstantMeeting('go.webex.com'),
+        'instant meeting failed'
+      );
+    });
+  });
 });

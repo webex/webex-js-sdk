@@ -7,6 +7,7 @@ import {HTTP_VERBS, API, RESOURCE} from '../constants';
 import {
   DEFAULT_SITE_PREFERENCE_SELECT_OPTIONS,
   type FetchSitePreferencesMeViaSiteOptions,
+  type ScheduleInstantMeetingResponse,
   type SitePreferencesResponse,
 } from './meetings.types';
 import MeetingsUtil from './util';
@@ -86,6 +87,32 @@ export default class MeetingRequest extends StatelessWebexPlugin {
         selectOptions.join(',')
       )}&siteurl=${encodeURIComponent(siteName)}`,
     }).then((res: any) => res.body);
+  }
+
+  /**
+   * Schedules an instant meeting on the given site. The meeting is not tied to a Personal Room or a space.
+   *
+   * @param {string} siteUrl - Webex site URL, for example "cisco.webex.com".
+   * @returns {Promise<ScheduleInstantMeetingResponse>} scheduled meeting response body
+   * @throws {ParameterError} (as a rejection) when no siteUrl is provided
+   * @public
+   * @memberof MeetingRequest
+   */
+  async scheduleInstantMeeting(siteUrl: string): Promise<ScheduleInstantMeetingResponse> {
+    if (!siteUrl) {
+      throw new ParameterError(
+        'No siteUrl available. Call register() before scheduling an instant meeting.'
+      );
+    }
+
+    // @ts-ignore
+    const res = await this.request({
+      method: HTTP_VERBS.POST,
+      uri: `https://${siteUrl}/wbxappapi/v2/meetings/instantMeeting?from=webexapp`,
+      body: {instantMeeting: true},
+    });
+
+    return res.body;
   }
 
   // locus federation, determines and populate locus if the responseBody has remote URLs to fetch locus details
