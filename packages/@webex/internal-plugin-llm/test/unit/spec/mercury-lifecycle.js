@@ -110,7 +110,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       const oldSocket = await connectLLM();
 
       oldSocket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
 
       assert.isTrue(channel.isConnected());
       assert.notStrictEqual(channel.getSocket(), oldSocket);
@@ -149,7 +149,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       }
 
       channel.getSocket().emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
       assertLLMUrl(socketOpen.lastCall.args[0]);
     });
 
@@ -158,7 +158,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
 
       await primary.connect();
       primary.socket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
       const updatedUrl = 'wss://mercury.example.com/registrations/updated-device';
 
       webex.internal.device.webSocketUrl = updatedUrl;
@@ -179,7 +179,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
 
       socketOpen.onSecondCall().returns(pendingOpen);
       oldSocket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
 
       try {
         assert.isTrue(channel.connecting, 'Mercury is attempting to open a replacement socket');
@@ -194,9 +194,11 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       assert.isFalse(channel.isConnecting());
     });
 
-    it('clears connection progress when device registration fails', async () => {
+    it('clears connection progress when a nonretryable device registration fails', async () => {
       webex.internal.device.registered = false;
-      webex.internal.device.register.rejects(new Error('device registration failed'));
+      webex.internal.device.register.rejects(
+        Object.assign(new Error('device registration failed'), {statusCode: 403})
+      );
 
       await assert.isRejected(channel.registerAndConnect(locusUrl, datachannelUrl));
 
@@ -366,7 +368,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
         })
       );
       oldSocket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
       channel.request.resolves({
         body: {webSocketUrl: nextSocketUrl, binding: 'unexpected-binding'},
       });
@@ -423,7 +425,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       await channel.refreshDataChannelToken();
       assert.calledOnce(refresh);
       channel.getSocket().emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
       assert.equal(new URL(channel.getSocket().url).pathname, new URL(nextSocketUrl).pathname);
     });
 
@@ -494,7 +496,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
         })
       );
       oldSocket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
       await registerNext();
       const newSocket = channel.getSocket();
 
@@ -629,7 +631,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       assert.notCalled(Socket.prototype.close);
     });
 
-    it('finishes an in-flight primary replacement after the server closes the old socket with 4001', async () => {
+    it('restarts recovery when the active socket closes with 4001 before replacement authorizes', async () => {
       const primary = webex.internal.mercury;
       let finishOpen;
 
@@ -643,6 +645,8 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       );
       await primary._mercury._onmessage({data: {type: 'shutdown'}});
       await clock.tickAsync(0);
+      const candidate = socketOpen.secondCall.thisValue;
+
       oldSocket.emit('close', {code: 4001, reason: 'replaced during shutdown'});
       assert.isFalse(primary.connected);
       mercuryStatus.resetHistory();
@@ -650,7 +654,11 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
       finishOpen();
       await clock.tickAsync(0);
 
+      assert.isFalse(primary.connected);
+      assert.calledOn(Socket.prototype.close, candidate);
+      await clock.tickAsync(webex.config.mercury.backoffTimeMax);
       assert.isTrue(primary.connected);
+      assert.notStrictEqual(primary.socket, candidate);
       assert.notStrictEqual(primary.socket, oldSocket);
       assert.calledOnceWithExactly(mercuryStatus, true);
     });
@@ -661,7 +669,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
 
       channel.on('online', restoreSubscriptions);
       oldSocket.emit('close', {code: 1006, reason: ''});
-      await clock.tickAsync(0);
+      await clock.tickAsync(channel.config.backoffTimeMax);
 
       assert.calledOnce(restoreSubscriptions);
     });
@@ -783,7 +791,7 @@ describe('LLMChannel inherited Mercury lifecycle', () => {
           await channel.disconnect(permanentClose);
         } else {
           oldSocket.emit('close', {code: 1006, reason: ''});
-          await clock.tickAsync(0);
+          await clock.tickAsync(channel.config.backoffTimeMax);
         }
         const candidate = socketOpen.secondCall.thisValue;
         assert.calledOn(Socket.prototype.close, candidate);
