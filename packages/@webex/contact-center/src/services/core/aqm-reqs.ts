@@ -2,7 +2,7 @@ import {Msg} from './GlobalTypes';
 import * as Err from './Err';
 import {HTTP_METHODS, WebexRequestPayload} from '../../types';
 import LoggerProxy from '../../logger-proxy';
-import {CbRes, Conf, ConfEmpty, Pending, Req, Res, ResEmpty} from './types';
+import {AqmTimeoutResponse, CbRes, Conf, ConfEmpty, Pending, Req, Res, ResEmpty} from './types';
 import {TIMEOUT_REQ, METHODS} from './constants';
 import {AQM_REQS_FILE} from '../../constants';
 import WebexRequest from './WebexRequest';
@@ -120,7 +120,7 @@ export default class AqmReqs {
               const error = new Err.Details(notifFail.errId, msg as any);
 
               // The raw routing-failure payload/error is never logged verbatim; only a
-              // redacted, non-sensitive diagnostic is emitted regardless of redactSensitiveLogs.
+              // redacted, non-sensitive diagnostic is emitted unconditionally.
               LoggerProxy.log('Routing request failed (sensitive details redacted)', {
                 module: AQM_REQS_FILE,
                 method: METHODS.CREATE_PROMISE,
@@ -172,27 +172,21 @@ export default class AqmReqs {
               return;
             }
             clear();
-            if (response?.headers) {
-              response.headers.Authorization = '*';
-            }
-            if (c.redactSensitiveLogs) {
-              LoggerProxy.error('Routing request timeout (sensitive details redacted)', {
-                module: AQM_REQS_FILE,
-                method: METHODS.CREATE_PROMISE,
-              });
-            } else {
-              LoggerProxy.error(
-                `Routing request timeout${keySuccess}${JSON.stringify(response)}${c.url}`,
-                {
-                  module: AQM_REQS_FILE,
-                  method: METHODS.CREATE_PROMISE,
-                }
-              );
-            }
+            const timeoutDiagnostics: AqmTimeoutResponse = {
+              statusCode: response?.statusCode,
+              trackingId: response?.headers?.trackingid || response?.headers?.TrackingID,
+            };
+
+            LoggerProxy.error('Routing request timeout (sensitive details redacted)', {
+              module: AQM_REQS_FILE,
+              method: METHODS.CREATE_PROMISE,
+              trackingId: timeoutDiagnostics.trackingId,
+              data: {statusCode: timeoutDiagnostics.statusCode},
+            });
             reject(
               new Err.Details('Service.aqm.reqs.Timeout', {
                 key: keySuccess,
-                response: response!,
+                response: timeoutDiagnostics,
               })
             );
           },

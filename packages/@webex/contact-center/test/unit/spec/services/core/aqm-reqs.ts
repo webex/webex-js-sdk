@@ -340,7 +340,6 @@ describe('AqmReqs', () => {
       url: `/v1/tasks/interaction/conference/participants/${participantId}/drop`,
       data: {},
       timeout,
-      redactSensitiveLogs: true,
       err: (error: any) => error,
       notifSuccess: {
         bind: {
@@ -617,12 +616,11 @@ describe('AqmReqs', () => {
       expect(aqm['pendingRequests']).toEqual({});
     });
 
-    it('never logs the raw routing-failure payload even when redactSensitiveLogs is not set', async () => {
+    it('never logs the raw routing-failure payload', async () => {
       const participantId = '+1/plain-failure-secret';
       webexRequestInstance.request.mockResolvedValueOnce(mockWebexRequestResolvedValue);
       const conf = {
         ...participantDropConfig(participantId, 'disabled'),
-        redactSensitiveLogs: false,
       };
       const promise = aqm['createPromise'](conf);
 
@@ -711,6 +709,84 @@ describe('AqmReqs', () => {
         jest.useRealTimers();
         (global.window as any).setTimeout = global.setTimeout;
       }
+    });
+
+    describe('request timeout with sensitive response data', () => {
+      const participantId = '+1/timeout-plain-secret';
+      // Non-credential probe value used only to assert the Authorization header never reaches
+      // logs or the surfaced error; it is not a token and carries no secret.
+      const sensitiveAuthHeader = 'redaction-probe-authorization-value';
+      const timeoutResponse = () => ({
+        statusCode: 202,
+        headers: {trackingid: 'track-123', Authorization: sensitiveAuthHeader},
+        body: {customerNumber: '+15550001111'},
+      });
+
+      const triggerTimeout = async () => {
+        webexRequestInstance.request.mockResolvedValueOnce(timeoutResponse());
+        const promise = aqm['createPromise']({
+          ...participantDropConfig(participantId),
+        });
+        const rejection = promise.then(
+          () => {
+            throw new Error('expected timeout rejection');
+          },
+          (error: any) => error
+        );
+
+        // Flush the request resolution so the response is captured before the timer fires
+        await Promise.resolve();
+        await Promise.resolve();
+        jest.advanceTimersByTime(20000);
+
+        return rejection;
+      };
+
+      beforeEach(() => {
+        jest.useFakeTimers();
+        (global.window as any).setTimeout = global.setTimeout;
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+        (global.window as any).setTimeout = global.setTimeout;
+      });
+
+      it('logs only redacted timeout metadata', async () => {
+        await triggerTimeout();
+
+        expect(LoggerProxy.error).toHaveBeenCalledTimes(1);
+        expect(LoggerProxy.error).toHaveBeenCalledWith(
+          'Routing request timeout (sensitive details redacted)',
+          {
+            module: AQM_REQS_FILE,
+            method: 'createPromise',
+            trackingId: 'track-123',
+            data: {statusCode: 202},
+          }
+        );
+        const logged = JSON.stringify([
+          (LoggerProxy.log as jest.Mock).mock.calls,
+          (LoggerProxy.error as jest.Mock).mock.calls,
+        ]);
+
+        expect(logged).not.toContain(participantId);
+        expect(logged).not.toContain('+15550001111');
+        expect(logged).not.toContain(sensitiveAuthHeader);
+        expect(aqm['pendingRequests']).toEqual({});
+      });
+
+      it('rejects timeout with sanitized response details only', async () => {
+        const error = await triggerTimeout();
+
+        expect(error.id).toBe('Service.aqm.reqs.Timeout');
+        expect(error.details).toEqual({
+          key: aqm['bindPrint'](participantDropConfig(participantId).notifSuccess.bind),
+          response: {statusCode: 202, trackingId: 'track-123'},
+        });
+        expect(JSON.stringify(error.details)).not.toContain('+15550001111');
+        expect(JSON.stringify(error.details)).not.toContain(sensitiveAuthHeader);
+      });
     });
   });
 
