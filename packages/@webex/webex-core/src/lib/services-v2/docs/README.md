@@ -657,6 +657,8 @@ stateDiagram-v2
 
 ## Caller-visible failure modes
 
+Explicit Contact Center registration uses the shared [`ensurePostauthService`](../../services/docs/README.md#caller-visible-failure-modes) contract to await the postauth discovery that supplies its gateway. Ordinary routing uses `waitForService`.
+
 | Condition | Signal or result | Caller behavior | Retry or recovery | Evidence |
 | --- | --- | --- | --- | --- |
 | Preauth query missing or first key unsupported | Rejection `a query param of email, emailhash, userId, orgId, or mode is required` | Fix the query | Subsequent calls join a stuck wait (see Pitfalls) | `src/lib/services-v2/services-v2.ts` |

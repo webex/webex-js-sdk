@@ -379,6 +379,8 @@ interface IWebexInternal {
     _services?: DiscoveredService[];
     /** Wait for service catalog to be loaded */
     waitForCatalog: (service: string) => Promise<void>;
+    /** Discover a required service and preserve the outcome of the current discovery. */
+    ensurePostauthService?: (service: string) => Promise<void>;
     /** Refresh authenticated service routing from U2C. */
     updateServices: (options: {forceRefresh: boolean}) => Promise<unknown>;
     /** Check if current environment is INT (integration) */

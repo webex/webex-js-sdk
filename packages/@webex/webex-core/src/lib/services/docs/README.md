@@ -629,6 +629,8 @@ and never becomes true for an unauthenticated user whose cache is cold.
 
 ## Caller-visible failure modes
 
+Explicit Contact Center registration calls the internal `ensurePostauthService(name)` before subscribing. A cached route is sufficient. Otherwise the call joins an in-flight postauth update for the current credentials or starts one, with a five-second wait. The call reports that update's error, or reports an unknown service after a successful update without the required route. Missing credentials report `invalid_access_token`. Ordinary routing uses `waitForService`.
+
 | Condition | Signal or result | Caller behavior | Retry or recovery | Evidence |
 | --- | --- | --- | --- | --- |
 | Preauth query missing or unsupported key | Rejection `a query param of email, emailhash, userId, orgId, or mode is required` | Fix the query | Calling again does not help until the group's wait times out (see Pitfalls) | `src/lib/services/services.js` |

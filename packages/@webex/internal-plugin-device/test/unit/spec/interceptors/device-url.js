@@ -3,7 +3,9 @@
  */
 import sinon from 'sinon';
 import {assert} from '@webex/test-helper-chai';
+import MockWebex from '@webex/test-helper-mock-webex';
 import {DeviceUrlInterceptor} from '@webex/internal-plugin-device';
+import {Services, ServicesV2} from '@webex/webex-core';
 
 describe('plugin-device', () => {
   describe('DeviceUrlInterceptor', () => {
@@ -43,6 +45,43 @@ describe('plugin-device', () => {
     });
 
     describe('#onRequest()', () => {
+      it.each([
+        ['v1', Services],
+        ['v2', ServicesV2],
+      ])(
+        'passes through a cached-device request after a catalog 403 in Services %s',
+        async (_version, Implementation) => {
+          const clock = sinon.useFakeTimers();
+
+          try {
+            const webex = new MockWebex({children: {services: Implementation}});
+            const {device, metrics, services} = webex.internal;
+            const denial = Object.assign(new Error('U2C denied access'), {statusCode: 403});
+            const request = {uri: fixture.uri};
+
+            device.url = 'https://wdm.example.com/devices/cached-device';
+            metrics.submitClientMetrics = sinon.stub();
+            webex.config.services = {servicesNotNeedValidation: []};
+            webex.request.rejects(denial);
+            interceptor.webex = webex;
+
+            await services.updateCatalog('preauth', {
+              serviceLinks: {},
+              hostCatalog: {},
+              services: [],
+            });
+            assert.strictEqual(await assert.isRejected(services.updateServices()), denial);
+            const passthrough = interceptor.onRequest(request);
+
+            await clock.tickAsync(5000);
+            assert.strictEqual(await passthrough, request);
+            assert.isUndefined(request.headers);
+          } finally {
+            clock.restore();
+          }
+        }
+      );
+
       describe('when `cisco-device-url` header is are already set', () => {
         it('should return the options unchanged', () => {
           interceptor.webex.internal.device.url = undefined;

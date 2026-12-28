@@ -854,6 +854,49 @@ describe('webex.cc', () => {
       );
     });
 
+    it('rejects with the gateway discovery error before subscribing', async () => {
+      const error = Object.assign(new Error('invalid_access_token'), {
+        statusCode: 401,
+        reason: 'invalid_access_token',
+      });
+      const ensurePostauthService = jest.fn().mockRejectedValue(error);
+      webex.internal.services = {...webex.internal.services, ensurePostauthService};
+
+      await expect(webex.cc.register()).rejects.toBe(error);
+
+      expect(ensurePostauthService).toHaveBeenCalledWith(WCC_API_GATEWAY);
+      expect(webex.cc.services.connectionService.connect).not.toHaveBeenCalled();
+    });
+
+    it.each(['succeeds', 'fails'])(
+      'leaves the replacement registration active when superseded discovery %s',
+      async (outcome) => {
+        const discovery = createDeferred<void>();
+        const ensurePostauthService = jest
+          .fn()
+          .mockReturnValueOnce(discovery.promise)
+          .mockResolvedValueOnce(undefined);
+        webex.internal.services = {...webex.internal.services, ensurePostauthService};
+        const connect = jest
+          .spyOn(webex.cc, 'connectWebsocket')
+          .mockResolvedValue(mockAgentProfile);
+
+        const original = webex.cc.register();
+        const interrupted = expect(original).rejects.toMatchObject({
+          data: {reason: 'RECOVERY_INTERRUPTED'},
+        });
+        expect(connect).not.toHaveBeenCalled();
+
+        await expect(webex.cc.register()).resolves.toBe(mockAgentProfile);
+        if (outcome === 'succeeds') discovery.resolve(undefined);
+        else discovery.reject(new Error('previous discovery failed'));
+        await interrupted;
+
+        expect(connect).toHaveBeenCalledTimes(1);
+        expect(mockWebSocketManager.close).not.toHaveBeenCalledWith(false, 'registrationFailed');
+      }
+    );
+
     it('clears wellness session context when registration fails after relogin', async () => {
       const mockError = new Error('Error after silent relogin');
       webex.cc.$config = {...webex.cc.$config, allowAutomatedRelogin: true};
