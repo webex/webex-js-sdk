@@ -1333,6 +1333,8 @@ describe('parseMediaQualityStatistics tests', () => {
   const stats = getSampleRawAndParsedMediaStats();
   const {statsWithVoOneWayDelayAndNw} = stats;
   const {statsWithoutVoOneWayDelayAndNw} = stats;
+  const {statsWithoutCodecs} = stats;
+  const {statsWithOutboundPcmuAndNoInboundRtp} = stats;
 
   /**
    * TestCase inputs
@@ -1362,6 +1364,20 @@ describe('parseMediaQualityStatistics tests', () => {
       parsed: statsWithoutVoOneWayDelayAndNw.parsed,
       logSpy: logSpyObj,
       logMsg: JSON.stringify(statsWithoutVoOneWayDelayAndNw.parsed),
+    },
+    {
+      name: 'Valid RTP stats without codec entries keep the RTP measurements and use unknown codecs',
+      original: statsWithoutCodecs.raw,
+      parsed: statsWithoutCodecs.parsed,
+      logSpy: logSpyObj,
+      logMsg: JSON.stringify(statsWithoutCodecs.parsed),
+    },
+    {
+      name: 'Stats with outbound PCMU and no inbound RTP keep the TX codec and report RX codec as unknown',
+      original: statsWithOutboundPcmuAndNoInboundRtp.raw,
+      parsed: statsWithOutboundPcmuAndNoInboundRtp.parsed,
+      logSpy: logSpyObj,
+      logMsg: JSON.stringify(statsWithOutboundPcmuAndNoInboundRtp.parsed),
     },
     {
       name: 'undefined stats passed to parse function',

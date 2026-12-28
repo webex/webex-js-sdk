@@ -1250,12 +1250,12 @@ export function parseMediaQualityStatistics(stats: RTCStatsReport): CallRtpStats
 
     /* Update codec */
     // eslint-disable-next-line prefer-destructuring
-    vqPayload.VoRxCodec = codecList[inboundCodec].split('/')[1];
+    vqPayload.VoRxCodec = codecList[inboundCodec]?.split('/')[1] ?? 'unknown';
 
     const txVqPayload = {} as TransmitterVqPayload;
 
     // eslint-disable-next-line prefer-destructuring
-    txVqPayload.VoTxCodec = codecList[outboundCodec].split('/')[1];
+    txVqPayload.VoTxCodec = codecList[outboundCodec]?.split('/')[1] ?? 'unknown';
     txVqPayload.rtpBitRate = bitRate;
 
     const byeStats = {};

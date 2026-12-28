@@ -336,9 +336,11 @@ export const getSamplePeopleListResponse = () => {
  * Returns webrtc stats in raw and parsed format
  * statsWithVoOneWayDelayAndNw: raw & parsed,
  * statsWithoutVoOneWayDelayAndNw: raw & parsed.
+ * statsWithoutCodecs: raw & parsed (populated RTP stats with the codec entries removed),
+ * statsWithOutboundPcmuAndNoInboundRtp: raw & parsed (Chrome report taken before any RTP flowed).
  */
 export const getSampleRawAndParsedMediaStats = () => {
-  return {
+  const samples = {
     statsWithVoOneWayDelayAndNw: {
       raw: [
         {
@@ -1032,6 +1034,135 @@ export const getSampleRawAndParsedMediaStats = () => {
           Oct: 79294,
           Dur: 26.650000000001366,
           VQMetrics: {VoTxCodec: 'opus', rtpBitRate: 32000},
+        },
+      },
+    },
+  };
+  const {statsWithVoOneWayDelayAndNw: populated} = samples;
+  const rxStat = populated.parsed['rtp-rxstat'];
+  const txStat = populated.parsed['rtp-txstat'];
+
+  const reportTimestamp = 1797428034139.75;
+
+  return {
+    ...samples,
+    statsWithOutboundPcmuAndNoInboundRtp: {
+      raw: [
+        {
+          id: 'AP',
+          timestamp: reportTimestamp,
+          type: 'media-playout',
+          kind: 'audio',
+          synthesizedSamplesDuration: 0,
+          synthesizedSamplesEvents: 0,
+          totalPlayoutDelay: 0,
+          totalSamplesCount: 0,
+          totalSamplesDuration: 0,
+        },
+        {
+          id: 'CF41:05:C1:83:0C:A3:1A:3C:E0:33:62:5C:B0:6E:EB:16:47:5D:68:EA:1A:D2:0C:0D:53:DF:C4:F6:5E:06:0E:57',
+          timestamp: reportTimestamp,
+          type: 'certificate',
+          fingerprint:
+            '41:05:C1:83:0C:A3:1A:3C:E0:33:62:5C:B0:6E:EB:16:47:5D:68:EA:1A:D2:0C:0D:53:DF:C4:F6:5E:06:0E:57',
+          fingerprintAlgorithm: 'sha-256',
+        },
+        {
+          id: 'COT01_0',
+          timestamp: reportTimestamp,
+          type: 'codec',
+          channels: 1,
+          clockRate: 8000,
+          mimeType: 'audio/PCMU',
+          payloadType: 0,
+          transportId: 'T01',
+        },
+        {
+          id: 'OT01A178824721',
+          timestamp: reportTimestamp,
+          type: 'outbound-rtp',
+          codecId: 'COT01_0',
+          kind: 'audio',
+          mediaType: 'audio',
+          ssrc: 178824721,
+          transportId: 'T01',
+          bytesSent: 0,
+          packetsSent: 0,
+          active: true,
+          headerBytesSent: 0,
+          mediaSourceId: 'SA1',
+          mid: '0',
+          nackCount: 0,
+          retransmittedBytesSent: 0,
+          retransmittedPacketsSent: 0,
+          totalPacketSendDelay: 0,
+        },
+        {
+          id: 'P',
+          timestamp: reportTimestamp,
+          type: 'peer-connection',
+          dataChannelsClosed: 0,
+          dataChannelsOpened: 0,
+        },
+        {
+          id: 'SA1',
+          timestamp: reportTimestamp,
+          type: 'media-source',
+          kind: 'audio',
+          trackIdentifier: 'c9089a9a-9c67-41f5-a2b7-499ec624336f',
+          audioLevel: 0,
+          totalAudioEnergy: 0,
+          totalSamplesDuration: 0,
+        },
+        {
+          id: 'T01',
+          timestamp: reportTimestamp,
+          type: 'transport',
+          bytesReceived: 0,
+          bytesSent: 0,
+          dtlsRole: 'client',
+          dtlsState: 'new',
+          iceLocalUsernameFragment: 'W1lN',
+          iceRole: 'controlling',
+          iceState: 'new',
+          localCertificateId:
+            'CF41:05:C1:83:0C:A3:1A:3C:E0:33:62:5C:B0:6E:EB:16:47:5D:68:EA:1A:D2:0C:0D:53:DF:C4:F6:5E:06:0E:57',
+          packetsReceived: 0,
+          packetsSent: 0,
+          selectedCandidatePairChanges: 0,
+        },
+      ],
+      parsed: {
+        'rtp-rxstat': {
+          Dur: 0,
+          AvgJit: NaN,
+          VQMetrics: {
+            maxJitter: 0,
+            VoPktSizeMs: 20,
+            VoOneWayDelayMs: 0,
+            hwType: `${platform.os}/${platform.name}-${platform.version}`,
+            networkType: undefined,
+            VoRxCodec: 'unknown',
+          },
+        },
+        'rtp-txstat': {
+          Oct: 0,
+          Pkt: 0,
+          Dur: 0,
+          VQMetrics: {VoTxCodec: 'PCMU', rtpBitRate: 0},
+        },
+      },
+    },
+    statsWithoutCodecs: {
+      raw: populated.raw.filter((report) => report.type !== 'codec'),
+      parsed: {
+        'rtp-rxstat': {
+          ...rxStat,
+          VQMetrics: {...rxStat.VQMetrics, VoRxCodec: 'unknown'},
+        },
+        'rtp-txstat': {
+          ...txStat,
+          VQMetrics: {...txStat.VQMetrics, VoTxCodec: 'unknown'},
         },
       },
     },
