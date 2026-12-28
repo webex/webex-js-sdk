@@ -32,6 +32,8 @@ import {ReceiveSlotManager} from '../multistream/receiveSlotManager';
 import {MediaRequestManager} from '../multistream/mediaRequestManager';
 import {ServerRoleShape} from './types';
 import {Invitee} from '../meeting/type';
+import {getStageRelevantChanges} from './stageChanges';
+import type {Participant} from '../member/types';
 
 /**
  * Members Update Event
@@ -430,8 +432,15 @@ export default class Members extends StatelessWebexPlugin {
     participants: object;
     isReplace?: boolean;
     removedParticipantIds?: Array<string>;
+    isSessionSwitched?: boolean;
   }) {
     if (payload) {
+      const previous = new Map<string, Participant>(
+        Object.entries(this.membersCollection.getAll()).map(([id, member]) => [
+          id,
+          member.participant,
+        ])
+      );
       if (payload.isReplace) {
         this.clearMembers();
       }
@@ -446,6 +455,13 @@ export default class Members extends StatelessWebexPlugin {
       // the event is emitted, so it is present in this members:update.
       this.membersUpdateProcessor?.({delta, isReplace: !!payload.isReplace});
 
+      const stageRelevantChanges = getStageRelevantChanges(
+        previous,
+        new Map<string, Participant>(
+          Object.entries(full).map(([id, member]) => [id, member.participant])
+        )
+      );
+
       Trigger.trigger(
         this,
         {
@@ -457,6 +473,11 @@ export default class Members extends StatelessWebexPlugin {
           delta,
           full,
           isReplace: !!payload.isReplace,
+          ...(stageRelevantChanges.participantIds.length ||
+          stageRelevantChanges.panelistDemotedIds.length
+            ? {stageRelevantChanges}
+            : {}),
+          ...(payload.isSessionSwitched ? {isSessionSwitched: true} : {}),
         }
       );
     }
@@ -1264,6 +1285,40 @@ export default class Members extends StatelessWebexPlugin {
         'Members:index#sendDialPadKey --> cannot send DTMF, meeting does not have a connection to the "locus" call control service.'
       )
     );
+  }
+
+  /**
+   * Resolves a CSI using only the current participant-level status CSIs.
+   * Unlike findMemberByCsi, this does not use device CSIs or historical mappings.
+   * @param {number} csi
+   * @returns {Member | undefined}
+   */
+  findMemberByCurrentCsi(csi: number): Member | undefined {
+    if (!Number.isInteger(csi) || csi <= 0 || csi > 0xffffffff) {
+      throw new ParameterError('CSI must be a nonzero unsigned 32-bit integer');
+    }
+
+    const members = Object.values(this.membersCollection.getAll());
+    /* eslint-disable no-bitwise -- CSI view and media types are encoded as protocol bits. */
+    const viewType = (csi >>> 1) & 0b0111;
+    const isSpeakerView = (csi & 1) !== 0 && viewType >= 1 && viewType <= 3;
+    const lookupCsi = isSpeakerView ? (csi & 0xffffffe1) >>> 0 : csi;
+    const exactMatch = members.find((member) =>
+      member.participant?.status?.csis?.includes(lookupCsi)
+    );
+
+    if (exactMatch) {
+      return exactMatch;
+    }
+
+    const audioCsi = (csi & 0xfffffffe) >>> 0;
+
+    return members.find((member) =>
+      member.participant?.status?.csis?.some(
+        (participantCsi: number) => (participantCsi & 0xfffffffe) >>> 0 === audioCsi
+      )
+    );
+    /* eslint-enable no-bitwise */
   }
 
   /** Finds a member that has any device with a csi matching provided value.

@@ -200,6 +200,10 @@ and request definitions stay in their native source and owning module specificat
 | `personal-meeting-room-api` | SDK, published | `src/personal-meeting-room` | Applications through the package | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `reactions-catalog` | SDK, published | `src/reactions` | Applications through the package | Semver-sensitive; prefer additive changes (Release and versioning) | `package.json` |
 | `locus-http` | HTTP client, internal | `src/meeting` | `src/locus-info`, `src/hashTree`, `src/members`, `src/roap`, `src/breakouts`, `src/interpretation`, `src/annotation`, `src/recording-controller`, `src/controls-options-manager` | Internal; changes land with every consuming module in one change | `src/meeting/request.ts` |
+
+The `members-api` includes `meeting.members.findMemberByCurrentCsi(csi)` for current
+participant-status resolution without historical mappings. Its input, fallback order, and
+failure behavior are defined in the [Members specification](../src/members/docs/README.md#public-surface).
 | `site-preferences-http` | HTTP client, internal | `src/meetings` | `src/meetings` only (its own requests) | Internal; changes land with every consuming module in one change | `src/meetings/request.ts` |
 | `meeting-info-http` | HTTP client, internal | `src/meeting-info` | `src/meeting-info` only (its own requests) | Internal; changes land with every consuming module in one change | `src/meeting-info/meeting-info-v2.ts` |
 | `roap-signaling` | HTTP client, internal | `src/roap` | `src/meeting` | Internal; changes land with every consuming module in one change | `src/roap/request.ts` |
