@@ -447,6 +447,81 @@ describe('webex-core', () => {
         );
       });
 
+      it.each([
+        ['preauth', 401],
+        ['postauth', 401],
+        ['postauth', 403],
+      ])(
+        'exposes the %s catalog HTTP %s before ready without request details',
+        async (stage, statusCode) => {
+          services.listenToOnce = sinon.stub();
+          services.webex.credentials = {
+            canAuthorize: true,
+            getOrgId: sinon.stub().returns('org-id'),
+            supertoken: {access_token: 'token'},
+          };
+          const error = Object.assign(new Error('U2C request failed'), {
+            statusCode,
+            options: {headers: {authorization: 'Bearer example'}},
+          });
+          services.collectPreauthCatalog =
+            stage === 'preauth' ? sinon.stub().rejects(error) : sinon.stub().resolves();
+          services.updateServices = sinon.stub().rejects(error);
+          services.logger.error = sinon.stub();
+          const onReady = sinon.spy(() => services.catalogInitError);
+          services.once('change:ready', onReady);
+
+          services.initialize();
+          services.listenToOnce.getCall(0).args[2]();
+          await services.listenToOnce.getCall(1).args[2]();
+
+          assert.isTrue(services.initFailed);
+          assert.isTrue(services.ready);
+          assert.deepEqual(onReady.returnValues, [{stage, statusCode}]);
+        }
+      );
+
+      it.each(['timeout', 'credential replacement'])(
+        'does not publish a late catalog 401 after %s',
+        async (reason) => {
+          services.listenToOnce = sinon.stub();
+          const credentials = {
+            canAuthorize: true,
+            getOrgId: sinon.stub().returns('org-id'),
+            supertoken: {access_token: 'token'},
+          };
+          services.webex.credentials = credentials;
+          services.collectPreauthCatalog = sinon.stub().resolves();
+
+          let rejectCatalog: (error: Error) => void;
+          services.updateServices = sinon.stub().returns(
+            new Promise((_, reject) => {
+              rejectCatalog = reject;
+            })
+          );
+          services.logger.error = sinon.stub();
+
+          services.initialize();
+          services.listenToOnce.getCall(0).args[2]();
+          const startup = services.listenToOnce.getCall(1).args[2]();
+          await waitForAsync();
+
+          if (reason === 'timeout') {
+            await clock.tickAsync(15_001);
+          } else {
+            credentials.supertoken = {access_token: 'replacement'};
+          }
+
+          rejectCatalog(Object.assign(new Error('Late rejection'), {statusCode: 401}));
+          await startup;
+          await waitForAsync();
+
+          const expected = reason === 'timeout' ? {stage: 'startup', code: 'timeout'} : undefined;
+          assert.isTrue(services.ready);
+          assert.deepEqual(services.catalogInitError, expected);
+        }
+      );
+
       it('awaits an in-flight credentials refresh before flipping services.ready=true', async () => {
         services.listenToOnce = sinon.stub();
         services.initServiceCatalogs = sinon.stub().returns(Promise.resolve());
