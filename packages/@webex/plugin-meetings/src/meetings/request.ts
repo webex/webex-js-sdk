@@ -93,8 +93,9 @@ export default class MeetingRequest extends StatelessWebexPlugin {
    * Schedules an instant meeting on the given site. The meeting is not tied to a Personal Room or a space.
    *
    * @param {string} siteUrl - Webex site URL, for example "cisco.webex.com".
-   * @returns {Promise<ScheduleInstantMeetingResponse>} scheduled meeting response body
+   * @returns {Promise<ScheduleInstantMeetingResponse>} the join URL and SIP URI of the scheduled meeting
    * @throws {ParameterError} (as a rejection) when no siteUrl is provided
+   * @throws {Error} (as a rejection) when the response has no meetingJoinUrl
    * @public
    * @memberof MeetingRequest
    */
@@ -111,8 +112,13 @@ export default class MeetingRequest extends StatelessWebexPlugin {
       uri: `https://${siteUrl}/wbxappapi/v2/meetings/instantMeeting?from=webexapp`,
       body: {instantMeeting: true},
     });
+    const {meetingJoinUrl, sipUri} = res?.body || {};
 
-    return res.body;
+    if (!meetingJoinUrl) {
+      throw new Error('Scheduled instant meeting response has no meetingJoinUrl');
+    }
+
+    return {meetingJoinUrl, sipUri};
   }
 
   // locus federation, determines and populate locus if the responseBody has remote URLs to fetch locus details

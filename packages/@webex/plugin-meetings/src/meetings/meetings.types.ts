@@ -40,6 +40,6 @@ export type SitePreferencesResponse = {
 };
 
 export type ScheduleInstantMeetingResponse = {
-  meetingJoinUrl?: string;
+  meetingJoinUrl: string;
   sipUri?: string;
 };
