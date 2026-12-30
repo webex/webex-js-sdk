@@ -869,7 +869,7 @@ describe('webex-core', () => {
       });
 
       describe('when the kms downscope request fails', () => {
-        it('falls back to the supertoken', () => {
+        it('caches the supertoken fallback under the requested scope', async () => {
           const webex = new MockWebex({
             children: {
               logger: Logger,
@@ -885,6 +885,7 @@ describe('webex-core', () => {
 
           credentials.supertoken = makeToken(webex, {
             access_token: 'ST',
+            scope: 'scope1 scope2 spark:kms',
           });
 
           const failReason = 'downscope failed';
@@ -902,18 +903,23 @@ describe('webex-core', () => {
             userTokens: [t1],
           });
 
-          return credentials.getUserToken('scope2').then((t) => {
-            assert.equal(t.access_token, credentials.supertoken.access_token);
-            assert.calledWith(
-              credentials.logger.warn,
-              'credentials: failed to downscope supertoken to "scope2"'
-            );
-            assert.calledWith(
-              webex.internal.metrics.submitClientMetrics,
-              'JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED',
-              {fields: {failReason, requestedScope: 'scope2'}}
-            );
-          });
+          const token = await credentials.getUserToken('scope2');
+          const cachedToken = await credentials.getUserToken('scope2');
+
+          assert.equal(token.access_token, credentials.supertoken.access_token);
+          assert.equal(token.scope, 'scope2');
+          assert.equal(cachedToken, token);
+          assert.calledOnceWithExactly(credentials.supertoken.downscope, 'scope2');
+          assert.calledOnceWithExactly(
+            credentials.logger.warn,
+            'credentials: failed to downscope supertoken to "scope2"',
+            failReason
+          );
+          assert.calledOnceWithExactly(
+            webex.internal.metrics.submitClientMetrics,
+            'JS_SDK_CREDENTIALS_DOWNSCOPE_FAILED',
+            {fields: {failReason, requestedScope: 'scope2'}}
+          );
         });
       });
 

@@ -220,7 +220,7 @@ are no feature flags.
 | `MOD-030` | `getUserToken` defaults its scope to the supertoken's scope minus `spark:kms`, sorts the scope, returns the supertoken when the scope equals its own, otherwise the cached user token, otherwise downscopes and caches | Not stated in code or tests; the unit test asserts that the default scope omits `spark:kms` | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | WHY for omitting `spark:kms` not stated in code or tests | Weak |
 | `MOD-031` | `getUserToken` rejects with `Current state cannot produce an access token` when `canAuthorize` is false | After logout no token may be returned | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | none | Present |
 | `MOD-032` | `getUserToken` waits for the storage restore attempt and, while `isRefreshing` is true, for the next `change:isRefreshing` before choosing a token; concurrent calls for one scope share a flight | A caller must not receive a token a refresh is about to supersede | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | Gap: the wait on storage restore has no test here | Present |
-| `MOD-033` | When downscoping fails, `Credentials.downscope` logs a warning, submits the downscope-failed metric with the requested scope and reason, and resolves a token copied from the supertoken | The SDK stays usable when the scope-reduction endpoint is unavailable, at the cost of broader privileges | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | The fallback ignores the requested scope when the supertoken has its own; see Pitfalls | Present |
+| `MOD-033` | When downscoping fails, `Credentials.downscope` logs a warning, submits the downscope-failed metric with the requested scope and reason, and resolves a token copied from the supertoken with the requested scope so it can be cached under that scope | The SDK stays usable when the scope-reduction endpoint is unavailable, at the cost of broader privileges | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | none | Present |
 | `MOD-034` | `refresh` is serialized per instance, sets `isRefreshing` for its duration, delegates to `jwtRefreshCallback` then the authorization plugin in JWT mode, and otherwise refreshes the supertoken. Outside JWT mode, when `canUpgradeScope` is true, it requests the full configured scope through `upgrade_scope` if any configured scopes are absent from the supertoken, otherwise through `scope`, intentionally narrowing a broader token. When disabled, neither field is requested; JWT refresh bypasses this selection | One refresh at a time prevents refresh-token races and concurrent mint storms. Configured-scope selection is opt-in and retries still-missing configured scopes on later refreshes | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | Gap: the JWT branch is untested here, and `isRefreshing` toggling is asserted only indirectly | Present |
 | `MOD-035` | After a supertoken refresh, `refresh` stores the new supertoken, clears the old timer, warns and submits a metric when configured scopes are missing from the supertoken, downscopes each existing user token to its still-valid scope, revokes the old one, swaps it in, and reschedules | Child tokens must be re-derived from the new supertoken so none outlive the old grant | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | The reschedule assertion compares against an undefined `expires`, so it does not prove the argument | Present |
 | `MOD-036` | An `OAuthError` from the supertoken refresh removes the supertoken and all user tokens, triggers `client:InvalidRequestError` on the SDK object, and rethrows | An invalid refresh token is unrecoverable and the application needs the chance to log the user out | `src/lib/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | The test stubs `unset` and asserts only inside `catch`; user-token removal is unasserted | Present |
@@ -332,7 +332,7 @@ sequenceDiagram
     else failure
       T-->>C: rejection
       C->>C: warn and submit downscope-failed metric
-      C->>C: copy supertoken into a Token
+      C->>C: copy supertoken into a Token with requested scope
     end
     C-->>I: token
   end
@@ -710,9 +710,7 @@ service contract.
   `redirect_uri`, and `scope` onto the object passed in before cloning it, discarding any `scope` the
   caller supplied. The `public` client type applies only when no options object is passed: an options
   object without `clientType` yields `response_type: code`.
-- **The downscope fallback may ignore the requested scope.** `Credentials.downscope` builds the
-  fallback as `{scope, ...supertoken.serialize()}`, so a supertoken with its own scope overrides the
-  requested one, and the cached child is then keyed under the supertoken's scope. It also passes
+- **The downscope fallback Token is initially unparented.** `Credentials.downscope` passes
   `{parent: this}` to `Promise.resolve` instead of to the `Token` constructor, where it has no effect;
   the token gets its SDK object only once it joins `userTokens` (inferred from the `webex` resolution
   in `src/lib/webex-plugin.js`, not exercised).
@@ -816,7 +814,7 @@ No API report or type declaration exists for this module; the sources above are 
 | `MOD-030` | Unit | `test/unit/spec/credentials/credentials.js` | none found | none |
 | `MOD-031`, `INV-008` | Unit | `test/unit/spec/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | none |
 | `MOD-032`, `INV-009` | Unit | `test/unit/spec/credentials/credentials.js` | none found | Storage-restore wait untested |
-| `MOD-033` | Unit | `test/unit/spec/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | Effect of the supertoken scope on the fallback is unasserted |
+| `MOD-033` | Unit | `test/unit/spec/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | none |
 | `MOD-034` | Unit | `test/unit/spec/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` | JWT branch and flag toggling untested |
 | `MOD-035` | Unit | `test/unit/spec/credentials/credentials.js` | `test/unit/spec/credentials/credentials.js` (revoke rejects, scope mismatch) | Reschedule argument not proven |
 | `MOD-036` | Unit | `test/unit/spec/credentials/credentials.js` | none found | Weak: `unset` stubbed, assertions inside `catch` |
