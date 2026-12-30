@@ -66,6 +66,38 @@ const Encryption = WebexPlugin.extend({
   },
 
   /**
+   * Decrypt text and return the values from its protected JWE header.
+   *
+   * @param {string} key - The uri of a key stored in KMS
+   * @param {string} ciphertext - Compact JWE containing encrypted text
+   * @param {Object} [options]
+   * @param {string} options.onBehalfOf - Fetch the KMS key on behalf of another user (using the user's UUID), active user requires the 'spark.kms_orgagent' role
+   * @returns {{plaintext: string, protectedHeaders: Object}} Decrypted plaintext and protected JWE header values
+   */
+  decryptTextWithHeaders(key, ciphertext, options) {
+    let parsedJwe;
+
+    try {
+      parsedJwe = jose.parse(ciphertext);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    if (parsedJwe.type !== 'JWE' || parsedJwe.format !== 'compact') {
+      return Promise.reject(new TypeError('ciphertext must be a compact JWE'));
+    }
+
+    return this.getKey(key, options).then((k) =>
+      jose.JWE.createDecrypt(k.jwk)
+        .decrypt(ciphertext)
+        .then((result) => ({
+          plaintext: result.plaintext.toString(),
+          protectedHeaders: parsedJwe.header,
+        }))
+    );
+  },
+
+  /**
    * Decrypt binary data using the supplied key uri.
    *
    * @param {string} kmsKeyUri - The uri of a key stored in KMS
@@ -233,6 +265,42 @@ const Encryption = WebexPlugin.extend({
       jose.JWE.createEncrypt(this.config.joseOptions, {
         key: k.jwk,
         header: {
+          alg: 'dir',
+        },
+        reference: null,
+      }).final(plaintext, 'utf8')
+    );
+  },
+
+  /**
+   * Encrypt plaintext using the supplied key uri and protected JWE headers.
+   *
+   * @param {string} key - The uri of a key stored in KMS
+   * @param {string} plaintext
+   * @param {Object} [protectedHeaders={}] - Additional protected JWE header values
+   * @param {Object} [options]
+   * @param {string} options.onBehalfOf - Fetch the KMS key on behalf of another user (using the user's UUID), active user requires the 'spark.kms_orgagent' role
+   * @returns {string} Encrypted text
+   */
+  encryptTextWithHeaders(key, plaintext, protectedHeaders, options) {
+    const headers = protectedHeaders === undefined ? {} : protectedHeaders;
+
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+      return Promise.reject(new TypeError('protectedHeaders must be an object'));
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(headers, 'alg') ||
+      Object.prototype.hasOwnProperty.call(headers, 'enc')
+    ) {
+      return Promise.reject(new Error('protectedHeaders cannot override alg or enc'));
+    }
+
+    return this.getKey(key, options).then((k) =>
+      jose.JWE.createEncrypt(this.config.joseOptions, {
+        key: k.jwk,
+        header: {
+          ...headers,
           alg: 'dir',
         },
         reference: null,
