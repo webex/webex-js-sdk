@@ -193,6 +193,10 @@ things: normalize two option aliases, attach the emitters, and run the intercept
 side of a single dispatch call. Everything genuinely difficult lives either in `utils.ts` or in the
 transports.
 
+The optional internal `onRequestDispatch` callback runs synchronously after request interceptors
+and immediately before either transport adapter. It runs again for each replay through
+`request(options)`. A callback that throws rejects the request before the transport starts.
+
 **The fold is the whole interceptor mechanism.** `intercept()` in `src/request/utils.ts` reduces the
 interceptor array into a promise chain, attaching both a success and a failure handler at each step.
 That single structure produces the behavior callers rely on: handlers run in sequence, each one sees

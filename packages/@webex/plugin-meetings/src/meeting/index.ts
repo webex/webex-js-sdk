@@ -33,7 +33,11 @@ import {
   MediaCodecMimeType,
 } from '@webex/internal-media-core';
 
-import {DataChannelTokenType, type RegisterAndConnectTiming} from '@webex/internal-plugin-llm';
+import {
+  DataChannelTokenType,
+  type LLMRegistrationRecovery,
+  type RegisterAndConnectTiming,
+} from '@webex/internal-plugin-llm';
 import type LLMChannel from '@webex/internal-plugin-llm';
 
 import {
@@ -223,6 +227,32 @@ export type CaptionData = {
   currentCaptionLanguage: string;
   timestamp: string;
   speaker: string;
+};
+
+/**
+ * Signals that a newer departure was accepted while a join was in progress.
+ */
+class JoinSupersededError extends Error {
+  // eslint-disable-next-line require-jsdoc
+  constructor() {
+    super('Meeting join was cancelled by a newer leave or end request');
+    this.name = 'JoinSupersededError';
+  }
+}
+
+type LLMDeparture = {
+  // Public departure operations may still be completing local cleanup.
+  pending: number;
+  // Only requests whose Locus outcome is still pending can block a newer join.
+  pendingRequests: Map<number, Defer>;
+  confirmed: boolean;
+  recoveryReleased: boolean;
+  cleanup?: Promise<void>;
+  restoreMercuryListener: boolean;
+  restoreAnnotationListener: boolean;
+  datachannelUrl?: string;
+  datachannelToken?: string;
+  transcription?: {spokenLanguage?: string};
 };
 
 export type Transcription = {
@@ -750,15 +780,16 @@ export default class Meeting extends StatelessWebexPlugin {
   /**
    * Returns the initial transcription object shape.
    * Used by constructor and reset paths to ensure consistent initialization.
+   * @param {string} [currentSpokenLanguage] The acknowledged language to keep during temporary teardown.
    * @private
    * @returns {Transcription}
    */
-  private getInitialTranscription(): Transcription {
+  private getInitialTranscription(currentSpokenLanguage = 'en'): Transcription {
     return {
       captions: [],
       isListening: false,
       commandText: '',
-      languageOptions: {currentSpokenLanguage: 'en'},
+      languageOptions: {currentSpokenLanguage},
       showCaptionBox: false,
       transcribingRequestStatus: 'INACTIVE',
       isCaptioning: false,
@@ -775,8 +806,13 @@ export default class Meeting extends StatelessWebexPlugin {
 
   voiceaListenerCallbacks: object = {
     [VOICEAEVENTS.VOICEA_ANNOUNCEMENT]: (payload: Transcription['languageOptions']) => {
-      this.transcription.languageOptions = payload;
-      const eventPayload = {...payload};
+      this.transcription.languageOptions = {
+        ...payload,
+        currentSpokenLanguage:
+          this.transcription.languageOptions?.currentSpokenLanguage ??
+          payload.currentSpokenLanguage,
+      };
+      const eventPayload = {...this.transcription.languageOptions};
 
       LoggerProxy.logger.debug(
         `${EventsUtil.getScopeLog({
@@ -850,6 +886,16 @@ export default class Meeting extends StatelessWebexPlugin {
    * Created in updateLLMConnection, cleaned up in cleanupLLMConneciton.
    */
   private llmChannel?: LLMChannel;
+  private llmChannelDisconnecting?: LLMChannel;
+  private llmRegistrationRecoveries = new Map<string, LLMRegistrationRecovery>();
+
+  private llmDeparture?: LLMDeparture;
+
+  private llmDepartureSequence = 0;
+
+  private lastAcceptedLLMDeparture = 0;
+
+  private pendingDepartureTranscription?: LLMDeparture['transcription'];
 
   /**
    * The Voicea channel for transcription/captions, bound to this meeting's LLM channel.
@@ -5954,6 +6000,14 @@ export default class Meeting extends StatelessWebexPlugin {
   ) {
     const {mediaOptions, joinOptions = {}} = options;
     const {retryCount, prevJoinResponse, prevError} = this.joinWithMediaRetryInfo;
+    const departureSequenceAtJoinStart = this.llmDepartureSequence;
+    const acceptedDepartureAtJoinStart = this.lastAcceptedLLMDeparture;
+    const waitForDeparture = () =>
+      this.waitForNewerLLMDeparture(departureSequenceAtJoinStart, acceptedDepartureAtJoinStart);
+    const isJoinSuperseded = () => this.lastAcceptedLLMDeparture !== acceptedDepartureAtJoinStart;
+    const assertJoinCurrent = () => {
+      if (isJoinSuperseded()) throw new JoinSupersededError();
+    };
 
     if (!mediaOptions?.allowMediaInLobby) {
       return Promise.reject(
@@ -6013,7 +6067,11 @@ export default class Meeting extends StatelessWebexPlugin {
           joinOptions
         );
 
+        const pendingDeparture = waitForDeparture();
+        if (pendingDeparture) await pendingDeparture;
+        assertJoinCurrent();
         joinResponse = await this.join(joinOptions);
+        assertJoinCurrent();
 
         joined = true;
 
@@ -6037,6 +6095,9 @@ export default class Meeting extends StatelessWebexPlugin {
       }
 
       const shouldRetryMediaWithOnlyTurnTLS = await this.shouldRetryMediaWithOnlyTurnTLS(prevError);
+      const pendingDeparture = waitForDeparture();
+      if (pendingDeparture) await pendingDeparture;
+      assertJoinCurrent();
 
       const mediaResponse = await this.addMediaInternal(
         () => {
@@ -6060,7 +6121,16 @@ export default class Meeting extends StatelessWebexPlugin {
         media: mediaResponse,
         multistreamEnabled: this.isMultistream,
       };
-    } catch (error) {
+    } catch (failure) {
+      const pendingDeparture = waitForDeparture();
+      if (pendingDeparture) await pendingDeparture.catch(() => {});
+
+      const joinSuperseded = failure instanceof JoinSupersededError || isJoinSuperseded();
+      let error =
+        joinSuperseded && !(failure instanceof JoinSupersededError)
+          ? new JoinSupersededError()
+          : failure;
+
       LoggerProxy.logger.error('Meeting:index#joinWithMedia --> ', error);
 
       let leaveError;
@@ -6069,6 +6139,7 @@ export default class Meeting extends StatelessWebexPlugin {
 
       // let's do a retry (but not on 1-1 calls, because the flow would get too complicated)
       let shouldRetry =
+        !joinSuperseded &&
         !MeetingsUtil.isOneOnOneCall(this.locusInfo.parsedLocus) &&
         (retryCount < 1 ||
           ((error instanceof UserNotJoinedError || this.isErrorMeaningLocusDroppedUs(error)) &&
@@ -6087,7 +6158,6 @@ export default class Meeting extends StatelessWebexPlugin {
 
       if (CallDiagnosticUtils.isBrowserMediaError(error)) {
         shouldRetry = false;
-        // eslint-disable-next-line no-ex-assign
         error = merge({
           error: {
             body: {
@@ -6100,7 +6170,7 @@ export default class Meeting extends StatelessWebexPlugin {
       }
 
       // we only want to call leave if join was successful, and we won't be doing any more retries
-      if (joined && !shouldRetry) {
+      if (joined && !shouldRetry && !joinSuperseded) {
         try {
           await this.leave({resourceId: joinOptions?.resourceId, reason: 'joinWithMedia failure'});
         } catch (e) {
@@ -6147,9 +6217,8 @@ export default class Meeting extends StatelessWebexPlugin {
 
       this.locusInfo.suspendDestroyMeeting(false);
 
-      // LOCUS_USER_FULL is a definitive capacity error the client must surface, so it takes
-      // precedence over any earlier retryable error stored in firstError.
-      throw this.isLocusUserFullError(error) ? error : firstError ?? error;
+      // Surface a superseded join or definitive capacity error even after an earlier retry.
+      throw joinSuperseded || this.isLocusUserFullError(error) ? error : firstError ?? error;
     }
   }
 
@@ -6341,6 +6410,8 @@ export default class Meeting extends StatelessWebexPlugin {
    */
   public async startTranscription(options?: {spokenLanguage?: string}) {
     if (this.isJoined()) {
+      if (this.isLLMRecoveryStopped) return;
+
       LoggerProxy.logger.info(
         'Meeting:index#startTranscription --> Attempting to enable transcription!'
       );
@@ -6357,6 +6428,7 @@ export default class Meeting extends StatelessWebexPlugin {
         if (!this.areVoiceaEventsSetup) {
           this.setUpVoiceaListeners();
         }
+        this.pendingDepartureTranscription = undefined;
         await this.voiceaChannel.turnOnCaptions(options?.spokenLanguage);
       } catch (error) {
         LoggerProxy.logger.error(`Meeting:index#startTranscription --> ${error}`);
@@ -6375,18 +6447,22 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Starts transcription when requested by the current Locus controls and an
-   * active LLM channel is ready.
+   * Starts transcription on a ready LLM channel when requested by Locus or
+   * when restoring the caption request from a failed departure.
    * @internal
    * @returns {void}
    */
   public startTranscriptionIfNeeded(): void {
     if (
-      this.locusInfo.controls?.transcribe?.transcribing &&
+      (this.pendingDepartureTranscription || this.locusInfo.controls?.transcribe?.transcribing) &&
       !this.areVoiceaEventsSetup &&
       this.voiceaChannel?.isLLMConnected()
     ) {
-      this.startTranscription();
+      if (this.pendingDepartureTranscription) {
+        this.startTranscription(this.pendingDepartureTranscription);
+      } else {
+        this.startTranscription();
+      }
     }
   }
 
@@ -6506,6 +6582,7 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {void}
    */
   stopTranscription() {
+    this.pendingDepartureTranscription = undefined;
     this.voiceaChannel?.off(
       VOICEAEVENTS.VOICEA_ANNOUNCEMENT,
       this.voiceaListenerCallbacks[VOICEAEVENTS.VOICEA_ANNOUNCEMENT]
@@ -6554,28 +6631,6 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Restores LLM subchannel subscriptions after reconnect when captions are active.
-   * @returns {void}
-   */
-  private restoreLLMSubscriptionsIfNeeded(): void {
-    try {
-      const keepTranscriptionSubscribed = this.voiceaChannel?.getKeepTranscriptionSubscribed();
-
-      if (!keepTranscriptionSubscribed) {
-        return;
-      }
-
-      this.voiceaChannel?.updateSubchannelSubscriptions({subscribe: ['transcription']});
-    } catch (error) {
-      const msg = error?.message || String(error);
-
-      LoggerProxy.logger.warn(
-        `Meeting:index#restoreLLMSubscriptionsIfNeeded --> failed to restore subscriptions after LLM online: ${msg}`
-      );
-    }
-  }
-
-  /**
    * This is a callback for the LLM event that is triggered when it comes online
    * This method in turn will trigger an event to the developers that the LLM is connected
    * @private
@@ -6583,7 +6638,6 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {null}
    */
   private handleLLMOnline = (): void => {
-    this.restoreLLMSubscriptionsIfNeeded();
     this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
     Trigger.trigger(
@@ -6596,6 +6650,58 @@ export default class Meeting extends StatelessWebexPlugin {
       undefined
     );
   };
+
+  /**
+   * Complete any deferred practice-to-main handoff after main reauthorizes.
+   * @returns {void}
+   */
+  private handleMainLLMOnline = (): void => {
+    this.webinar.restoreMainLLMConsumersAfterReconnect().catch((error) => {
+      LoggerProxy.logger.warn('Meeting:index#handleMainLLMOnline --> LLM handoff failed', error);
+    });
+    this.handleLLMOnline();
+  };
+
+  /**
+   * Wait for requests that started after this join attempt, even when they share cleanup.
+   * @param {number} departureSequenceAtJoinStart Latest requested departure when joining started.
+   * @param {number} acceptedDepartureAtJoinStart Latest accepted departure at that point.
+   * @param {LLMDeparture} [settled] Departure cleanup already observed by this wait.
+   * @returns {void | Promise<void>} The pending departure, when one affects this join.
+   */
+  private waitForNewerLLMDeparture(
+    departureSequenceAtJoinStart: number,
+    acceptedDepartureAtJoinStart: number,
+    settled?: LLMDeparture
+  ): void | Promise<void> {
+    if (this.lastAcceptedLLMDeparture !== acceptedDepartureAtJoinStart) return undefined;
+
+    const departure = this.llmDeparture;
+
+    if (!departure || this.llmDepartureSequence === departureSequenceAtJoinStart) return undefined;
+
+    const pending = [...departure.pendingRequests];
+    if (pending.some(([sequence]) => sequence > departureSequenceAtJoinStart)) {
+      // An older overlapping request can also settle while this join is waiting.
+      return Promise.race(pending.map(([, outcome]) => outcome.promise)).then(() =>
+        this.waitForNewerLLMDeparture(
+          departureSequenceAtJoinStart,
+          acceptedDepartureAtJoinStart,
+          settled
+        )
+      );
+    }
+
+    if (departure === settled) return undefined;
+
+    return Promise.resolve(departure.cleanup).then(() =>
+      this.waitForNewerLLMDeparture(
+        departureSequenceAtJoinStart,
+        acceptedDepartureAtJoinStart,
+        departure
+      )
+    );
+  }
 
   /**
    * Specify joining via audio (option: pstn), video, screenshare
@@ -6625,6 +6731,26 @@ export default class Meeting extends StatelessWebexPlugin {
       return this.deferJoin;
     }
 
+    const departureAtJoinStart = this.llmDeparture;
+    const previousLLMDeparture =
+      departureAtJoinStart?.pending === 0 ? departureAtJoinStart : undefined;
+    const departureSequenceAtJoinStart = this.llmDepartureSequence;
+    const acceptedDepartureAtJoinStart = this.lastAcceptedLLMDeparture;
+    const isJoinSuperseded = () => this.lastAcceptedLLMDeparture !== acceptedDepartureAtJoinStart;
+    const canFailJoin = () =>
+      !isJoinSuperseded() && (!this.llmDeparture || this.llmDeparture === departureAtJoinStart);
+    const applyJoinIfCurrent = (apply: () => void): void | Promise<void> => {
+      const wait = this.waitForNewerLLMDeparture(
+        departureSequenceAtJoinStart,
+        acceptedDepartureAtJoinStart
+      );
+      const applyIfCurrent = () => {
+        if (!isJoinSuperseded()) apply();
+      };
+
+      return wait ? wait.then(applyIfCurrent) : applyIfCurrent();
+    };
+
     // Scope-up the resolve/reject methods for handling within join().
     let joinFailed;
     let joinSuccess;
@@ -6635,6 +6761,15 @@ export default class Meeting extends StatelessWebexPlugin {
       joinFailed = reject;
       joinSuccess = resolve;
     });
+    // If no other caller joined this request, only the initiating caller receives a rejection.
+    this.deferJoin.catch(() => {});
+
+    const rejectJoin = (error: Error): never => {
+      joinFailed(error);
+      this.deferJoin = undefined;
+
+      throw error;
+    };
 
     if (options.correlationId) {
       this.setCorrelationId(options.correlationId);
@@ -6729,11 +6864,14 @@ export default class Meeting extends StatelessWebexPlugin {
 
     try {
       // refresh the permission token if its about to expire in 10sec
+      if (previousLLMDeparture) await previousLLMDeparture.cleanup;
       await this.checkAndRefreshPermissionToken(
         MEETING_PERMISSION_TOKEN_REFRESH_THRESHOLD_IN_SEC,
         MEETING_PERMISSION_TOKEN_REFRESH_REASON
       );
     } catch (error) {
+      if (isJoinSuperseded()) return rejectJoin(new JoinSupersededError());
+
       LoggerProxy.logger.error('Meeting:index#join --> Failed to refresh permission token:', error);
 
       if (
@@ -6741,7 +6879,7 @@ export default class Meeting extends StatelessWebexPlugin {
         error instanceof PasswordError ||
         error instanceof PermissionError
       ) {
-        this.meetingFiniteStateMachine.fail(error);
+        if (canFailJoin()) this.meetingFiniteStateMachine.fail(error);
 
         // Upload logs on refreshpermissionToken refresh Failure
         Trigger.trigger(
@@ -6764,79 +6902,114 @@ export default class Meeting extends StatelessWebexPlugin {
       }
     }
 
-    return MeetingUtil.joinMeetingOptions(this, options)
+    if (isJoinSuperseded()) return rejectJoin(new JoinSupersededError());
+
+    return MeetingUtil.joinMeetingOptions(this, options, applyJoinIfCurrent)
       .then((join) => {
-        this.meetingFiniteStateMachine.join();
-        this.setupLocusMediaRequest();
+        const pendingApplication = applyJoinIfCurrent(() => {
+          const departure = this.llmDeparture;
 
-        // @ts-ignore
-        this.webex.internal.device.meetingStarted();
+          this.meetingFiniteStateMachine.join();
+          this.setupLocusMediaRequest();
 
-        LoggerProxy.logger.log('Meeting:index#join --> Success');
+          // @ts-ignore
+          this.webex.internal.device.meetingStarted();
 
-        Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.JOIN_SUCCESS, {
-          correlation_id: this.correlationId,
+          LoggerProxy.logger.log('Meeting:index#join --> Success');
+
+          Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.JOIN_SUCCESS, {
+            correlation_id: this.correlationId,
+          });
+
+          const resumedAfterDeparture =
+            departure &&
+            this.llmDeparture === departure &&
+            departure.pending === 0 &&
+            (departure === previousLLMDeparture ||
+              this.llmDepartureSequence > departureSequenceAtJoinStart);
+
+          if (resumedAfterDeparture) this.llmDeparture = undefined;
+          if (this.isLLMRecoveryStopped) return;
+
+          this.saveDataChannelToken(join);
+          // @ts-ignore - config coming from registerPlugin
+          if (this.config.enableAutomaticLLM) {
+            this.updateLLMConnection({isInitialJoinPhase: true})
+              .catch((error) => {
+                LoggerProxy.logger.error(
+                  'Meeting:index#join --> Transcription Socket Connection Failed',
+                  error
+                );
+
+                Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.LLM_CONNECTION_AFTER_JOIN_FAILURE, {
+                  correlation_id: this.correlationId,
+                  reason: error?.message,
+                  stack: error.stack,
+                });
+              })
+              .then(() => {
+                LoggerProxy.logger.info(
+                  'Meeting:index#join --> Transcription Socket Connection Success'
+                );
+              });
+
+            // The departure guard may have skipped practice updates from this join response.
+            if (resumedAfterDeparture && this.webinar.isJoinPracticeSessionDataChannel()) {
+              this.webinar.updatePSDataChannel().catch((error) => {
+                LoggerProxy.logger.warn(
+                  'Meeting:index#join --> Practice-session LLM connection failed',
+                  error
+                );
+              });
+            }
+          }
         });
 
-        joinSuccess(join);
+        const finishJoin = () => {
+          if (isJoinSuperseded()) throw new JoinSupersededError();
 
-        this.deferJoin = undefined;
+          joinSuccess(join);
 
-        return join;
+          this.deferJoin = undefined;
+
+          return join;
+        };
+
+        return pendingApplication ? pendingApplication.then(finishJoin) : finishJoin();
       })
       .catch((error) => {
-        this.meetingFiniteStateMachine.fail(error);
-        LoggerProxy.logger.error('Meeting:index#join --> Failed', error);
+        const pendingApplication = applyJoinIfCurrent(() => {
+          if (canFailJoin()) this.meetingFiniteStateMachine.fail(error);
+          LoggerProxy.logger.error('Meeting:index#join --> Failed', error);
 
-        // TODO:  change this to error codes and pre defined dictionary
-        Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.JOIN_FAILURE, {
-          correlation_id: this.correlationId,
-          reason: error.error?.message,
-          stack: error.stack,
+          // TODO:  change this to error codes and pre defined dictionary
+          Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.JOIN_FAILURE, {
+            correlation_id: this.correlationId,
+            reason: error.error?.message,
+            stack: error.stack,
+          });
+
+          // Upload logs on join Failure
+          Trigger.trigger(
+            this,
+            {
+              file: 'meeting/index',
+              function: 'join',
+            },
+            EVENTS.REQUEST_UPLOAD_LOGS,
+            this
+          );
         });
+        const finishFailure = () =>
+          rejectJoin(
+            isJoinSuperseded() && !(error instanceof JoinSupersededError)
+              ? new JoinSupersededError()
+              : error
+          );
 
-        // Upload logs on join Failure
-        Trigger.trigger(
-          this,
-          {
-            file: 'meeting/index',
-            function: 'join',
-          },
-          EVENTS.REQUEST_UPLOAD_LOGS,
-          this
-        );
-
-        joinFailed(error);
-
-        this.deferJoin = undefined;
-
-        return Promise.reject(error);
-      })
-      .then((join) => {
-        this.saveDataChannelToken(join);
-        // @ts-ignore - config coming from registerPlugin
-        if (this.config.enableAutomaticLLM) {
-          this.updateLLMConnection({isInitialJoinPhase: true})
-            .catch((error) => {
-              LoggerProxy.logger.error(
-                'Meeting:index#join --> Transcription Socket Connection Failed',
-                error
-              );
-
-              Metrics.sendBehavioralMetric(BEHAVIORAL_METRICS.LLM_CONNECTION_AFTER_JOIN_FAILURE, {
-                correlation_id: this.correlationId,
-                reason: error?.message,
-                stack: error.stack,
-              });
-            })
-            .then(() => {
-              LoggerProxy.logger.info(
-                'Meeting:index#join --> Transcription Socket Connection Success'
-              );
-            });
-        }
-
-        return join;
+        return pendingApplication
+          ? pendingApplication.then(finishFailure, finishFailure)
+          : finishFailure();
       });
   }
 
@@ -6890,7 +7063,7 @@ export default class Meeting extends StatelessWebexPlugin {
   private stopListeningForLLMEvents() {
     this.llmChannel?.off('event:relay.event', this.processRelayEvent);
     this.llmChannel?.off(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
-    this.llmChannel?.off('online', this.handleLLMOnline);
+    this.llmChannel?.off('online', this.handleMainLLMOnline);
     this.breakouts?.unregisterLLMChannel();
     // voiceaChannel persists across LLM reconnects; switchLLMChannel() handles re-subscribing
     this.clearLLMHealthCheckTimer();
@@ -6917,10 +7090,231 @@ export default class Meeting extends StatelessWebexPlugin {
     this.stopListeningForMercuryEvents();
     if (this.areVoiceaEventsSetup) {
       this.stopTranscription();
+    } else {
+      this.voiceaChannel?.deregisterEvents();
     }
-    // Reset to initial shape instead of null - transcription is always a valid object
-    this.transcription = this.getInitialTranscription();
+    this.transcription = this.getInitialTranscription(
+      this.transcription?.languageOptions?.currentSpokenLanguage
+    );
     this.annotation.deregisterEvents();
+  }
+
+  /**
+   * Locus updates can still arrive while a leave or end request is pending.
+   * @internal
+   * @returns {boolean} Whether this meeting has started LLM teardown.
+   */
+  public get isLLMRecoveryStopped(): boolean {
+    return Boolean(this.llmDeparture);
+  }
+
+  /**
+   * @internal
+   * @returns {LLMChannel | undefined} The main LLM channel only while it is authorized and current.
+   */
+  public getActiveMainLLMChannel(): LLMChannel | undefined {
+    const channel = this.llmChannel;
+
+    if (
+      !this.isLLMRecoveryStopped &&
+      channel !== this.llmChannelDisconnecting &&
+      channel?.isConnected() &&
+      !channel.isRegistrationRetryStopped() &&
+      channel.getLocusUrl() === this.locusInfo?.url &&
+      channel.getDatachannelUrl() === this.locusInfo?.info?.datachannelUrl
+    ) {
+      return channel;
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Track a Locus departure request independently from the LLM cleanup it shares with other requests.
+   * @returns {object} Callbacks for acceptance, request completion, and supersession.
+   */
+  private startLLMDepartureRequest() {
+    this.llmDepartureSequence += 1;
+    const sequence = this.llmDepartureSequence;
+    const outcome = new Defer();
+    const departure = this.stopLLMForDeparture(sequence, outcome);
+
+    return {
+      confirm: () => {
+        if (!departure.pendingRequests.delete(sequence)) return;
+
+        departure.confirmed = true;
+        this.lastAcceptedLLMDeparture = Math.max(this.lastAcceptedLLMDeparture, sequence);
+        outcome.resolve();
+        this.releaseLLMDepartureRecovery(departure);
+      },
+      finish: () => {
+        if (departure.pendingRequests.delete(sequence)) outcome.resolve();
+        this.finishLLMDeparture(departure);
+      },
+      isSuperseded: () => this.lastAcceptedLLMDeparture > sequence,
+    };
+  }
+
+  /**
+   * Stop both LLM channels before sending Locus the departure request.
+   * @param {number} sequence Request order within the meeting.
+   * @param {Defer} outcome Settles when Locus accepts the request or the request finishes.
+   * @returns {LLMDeparture} The departure shared by concurrent leave or end requests.
+   */
+  private stopLLMForDeparture(sequence: number, outcome: Defer): LLMDeparture {
+    const previous = this.llmDeparture;
+
+    if (previous?.pending) {
+      previous.pending += 1;
+      previous.pendingRequests.set(sequence, outcome);
+
+      return previous;
+    }
+
+    // A join may have captured the settled departure before this new request started.
+    if (previous) {
+      this.llmDeparture = {
+        ...previous,
+        pending: 1,
+        pendingRequests: new Map([[sequence, outcome]]),
+        confirmed: false,
+      };
+
+      return this.llmDeparture;
+    }
+
+    const datachannelUrl = this.locusInfo?.info?.datachannelUrl;
+    const channel = this.llmChannel;
+    const channelUrl = channel?.getDatachannelUrl?.();
+    const datachannelToken =
+      !channelUrl || channelUrl === datachannelUrl
+        ? channel?.getDatachannelToken?.() ?? this._pendingDatachannelToken
+        : undefined;
+    const captionRestore = this.voiceaChannel?.getCaptionRestoreOptions?.(
+      this.transcription?.languageOptions?.currentSpokenLanguage
+    );
+    const departure: LLMDeparture = {
+      pending: 1,
+      pendingRequests: new Map([[sequence, outcome]]),
+      confirmed: false,
+      recoveryReleased: false,
+      restoreMercuryListener: Boolean(this.mercuryOnlineHandler),
+      restoreAnnotationListener: Boolean(this.annotation.hasSubscribedToEvents),
+      datachannelUrl,
+      datachannelToken,
+      transcription: captionRestore
+        ? {spokenLanguage: captionRestore.languageCode}
+        : this.pendingDepartureTranscription,
+    };
+
+    this.llmDeparture = departure;
+    this.pendingDepartureTranscription = undefined;
+    this.stopListeningForMeetingEvents();
+    const mainCleanup = this.cleanupLLMConneciton({
+      throwOnError: false,
+      preserveVoiceaChannel: true,
+    }).catch((error) => {
+      LoggerProxy.logger.warn('Meeting:index#stopLLMForDeparture --> LLM cleanup failed', error);
+    });
+    const practiceCleanup = this.webinar.cleanUp({preserveRegistrationRecovery: true});
+
+    departure.cleanup = Promise.all([mainCleanup, practiceCleanup]).then(() => undefined);
+
+    return departure;
+  }
+
+  /**
+   * Release the retained recovery state once Locus accepts departure, even if local cleanup fails.
+   * @internal
+   * @returns {void}
+   */
+  public confirmLLMDeparture(): void {
+    const departure = this.llmDeparture;
+
+    if (!departure || departure.confirmed) return;
+
+    departure.confirmed = true;
+    this.llmDepartureSequence += 1;
+    this.lastAcceptedLLMDeparture = this.llmDepartureSequence;
+    departure.pendingRequests.forEach((outcome) => outcome.resolve());
+    departure.pendingRequests.clear();
+    this.releaseLLMDepartureRecovery(departure);
+  }
+
+  /**
+   * Release recovery that can no longer be used, without claiming that a request succeeded.
+   * @param {LLMDeparture} departure The departure that owns the recovery state.
+   * @returns {void}
+   */
+  private releaseLLMDepartureRecovery(departure: LLMDeparture): void {
+    if (departure.recoveryReleased) return;
+
+    departure.recoveryReleased = true;
+    departure.datachannelToken = undefined;
+    departure.transcription = undefined;
+    this._pendingDatachannelToken = undefined;
+    this.pendingDepartureTranscription = undefined;
+    this.llmRegistrationRecoveries.clear();
+    this.webinar.clearRegistrationRecovery();
+    this.voiceaChannel = undefined;
+    this.transcription = this.getInitialTranscription();
+  }
+
+  /**
+   * Restore connections after all pending departure requests reject while still joined.
+   * @param {LLMDeparture} departure The departure shared by those requests.
+   * @returns {void}
+   */
+  private finishLLMDeparture(departure: LLMDeparture): void {
+    departure.pending -= 1;
+
+    if (departure.pending) return;
+
+    if (departure.recoveryReleased) return;
+
+    departure.cleanup
+      ?.then(async () => {
+        if (this.llmDeparture !== departure || departure.pending || departure.recoveryReleased)
+          return;
+        if (
+          !this.isJoined() ||
+          this.meetingState === FULL_STATE.INACTIVE ||
+          MeetingUtil.isUserInLeftState(this.locusInfo)
+        ) {
+          this.releaseLLMDepartureRecovery(departure);
+
+          return;
+        }
+
+        this.llmDeparture = undefined;
+        if (departure.restoreMercuryListener && !this.mercuryOnlineHandler) {
+          this.setMercuryListener();
+        }
+        if (departure.restoreAnnotationListener) this.annotation.locusUrlUpdate(this.locusUrl);
+
+        // @ts-ignore - config coming from registerPlugin
+        if (this.config.enableAutomaticLLM) {
+          this._pendingDatachannelToken =
+            this.locusInfo?.info?.datachannelUrl === departure.datachannelUrl
+              ? departure.datachannelToken
+              : undefined;
+          this.pendingDepartureTranscription = departure.transcription;
+
+          const mainRecovery = this.updateLLMConnection();
+          const needsPracticeUpdate =
+            this.webinar.isJoinPracticeSessionDataChannel() ||
+            this.webinar.isPracticeSessionLLMChannelSelected();
+
+          await Promise.all([
+            mainRecovery,
+            needsPracticeUpdate ? this.webinar.updatePSDataChannel() : undefined,
+          ]);
+        }
+      })
+      .catch((error) => {
+        LoggerProxy.logger.warn('Meeting:index#finishLLMDeparture --> LLM recovery failed', error);
+      });
   }
 
   /**
@@ -6938,6 +7332,12 @@ export default class Meeting extends StatelessWebexPlugin {
     throwOnError?: boolean;
     preserveVoiceaChannel?: boolean;
   } = {}): Promise<void> => {
+    if (this.llmDeparture?.cleanup) {
+      await this.llmDeparture.cleanup;
+
+      return;
+    }
+
     // Always clear the timer, even if there's no channel
     this.clearLLMHealthCheckTimer();
 
@@ -6945,16 +7345,20 @@ export default class Meeting extends StatelessWebexPlugin {
     // When a transient reconnect fails (LLM registration error), llmChannel is undefined
     // but voiceaChannel may still exist with listeners attached to the old emitter.
     if (!preserveVoiceaChannel) {
+      this.llmRegistrationRecoveries.clear();
       this.voiceaChannel?.deregisterEvents();
       this.voiceaChannel = undefined;
     }
 
-    if (!this.llmChannel) {
+    const channel = this.llmChannel;
+
+    if (!channel) {
       return;
     }
 
+    this.llmChannelDisconnecting = channel;
     try {
-      await this.llmChannel.disconnect({
+      await channel.disconnect({
         code: 3050,
         reason: 'done (permanent)',
       });
@@ -6968,9 +7372,12 @@ export default class Meeting extends StatelessWebexPlugin {
         throw error;
       }
     } finally {
-      this.stopListeningForLLMEvents();
-      this.llmChannel = undefined;
-      this.e2ee?.llmChannelChanged();
+      if (this.llmChannelDisconnecting === channel) this.llmChannelDisconnecting = undefined;
+      if (this.llmChannel === channel) {
+        this.stopListeningForLLMEvents();
+        this.llmChannel = undefined;
+        this.e2ee?.llmChannelChanged();
+      }
     }
   };
 
@@ -7066,11 +7473,14 @@ export default class Meeting extends StatelessWebexPlugin {
    * @returns {Promise}
    */
   async updateLLMConnection({isInitialJoinPhase = false}: {isInitialJoinPhase?: boolean} = {}) {
+    if (this.isLLMRecoveryStopped) return undefined;
+
     // @ts-ignore - Fix type
     const {url = undefined, info: {datachannelUrl = undefined} = {}} = this.locusInfo || {};
 
     const isJoined = this.isJoined();
     const dataChannelUrl = datachannelUrl;
+    let previousToken: string | undefined;
 
     // If we have an existing channel, check if we should reuse it or clean it up
     if (this.llmChannel) {
@@ -7078,18 +7488,31 @@ export default class Meeting extends StatelessWebexPlugin {
         url === this.llmChannel.getLocusUrl() &&
         dataChannelUrl === this.llmChannel.getDatachannelUrl();
 
-      // If already connected to same URLs, skip reconnect
-      if (this.llmChannel.isConnected() && isSameUrls && isJoined) {
+      // Repeated updates must not reopen registration after a terminal response.
+      if (
+        isSameUrls &&
+        isJoined &&
+        (this.llmChannel.isConnected() ||
+          this.llmChannel.isConnecting() ||
+          this.llmChannel.isRegistrationRetryStopped())
+      ) {
         return undefined;
       }
 
-      // If currently connecting to same URLs, wait for that to complete
-      if (this.llmChannel.isConnecting() && isSameUrls && isJoined) {
-        return undefined;
+      // Replace a channel that no longer serves the joined meeting.
+      if (isJoined && isSameUrls) {
+        previousToken = this.llmChannel.getDatachannelToken();
       }
-
-      // URLs changed or not joined, disconnect existing channel
       await this.cleanupLLMConneciton({preserveVoiceaChannel: true});
+      if (
+        this.isLLMRecoveryStopped ||
+        this.llmChannel ||
+        !this.isJoined() ||
+        url !== this.locusInfo?.url ||
+        dataChannelUrl !== this.locusInfo?.info?.datachannelUrl
+      ) {
+        return undefined;
+      }
     }
 
     if (!isJoined || !url || !dataChannelUrl) {
@@ -7101,70 +7524,87 @@ export default class Meeting extends StatelessWebexPlugin {
       return undefined;
     }
 
-    // Create a new LLM channel for this meeting
+    let registrationRecovery = this.llmRegistrationRecoveries.get(dataChannelUrl);
+
+    if (!registrationRecovery) {
+      registrationRecovery = {
+        datachannelUrl: dataChannelUrl,
+        lookupNotBefore: 0,
+        registrationRetry: 'available',
+      };
+      this.llmRegistrationRecoveries.set(dataChannelUrl, registrationRecovery);
+    }
+
     // @ts-ignore - Fix type
-    this.llmChannel = this.webex.internal.llm.createChannel();
+    const channel: LLMChannel = this.webex.internal.llm.createChannel({
+      enableFailover: true,
+      registrationRecovery,
+    });
+    const ownsChannel = () =>
+      !this.isLLMRecoveryStopped &&
+      this.llmChannel === channel &&
+      this.llmChannelDisconnecting !== channel;
+
+    this.llmChannel = channel;
     this.e2ee?.llmChannelChanged();
 
-    // Get token from pending (saved from join response) or channel
-    const datachannelToken = this._pendingDatachannelToken ?? this.llmChannel.getDatachannelToken();
+    const datachannelToken =
+      this._pendingDatachannelToken ?? previousToken ?? channel.getDatachannelToken();
 
-    // Set up refresh handler before registration so interceptor-triggered token
-    // refresh during register POST can resolve a valid handler.
-    this.llmChannel.setRefreshHandler(() => this.refreshDataChannelToken());
+    // The main channel may recover while the webinar practice channel is active.
+    channel.setRefreshHandler(() => this.refreshDataChannelToken(DataChannelTokenType.Default));
 
     // If we have a pending token, store it on the channel
     if (this._pendingDatachannelToken) {
-      this.llmChannel.setDatachannelToken(this._pendingDatachannelToken);
+      channel.setDatachannelToken(this._pendingDatachannelToken);
       this._pendingDatachannelToken = undefined;
     }
 
-    return this.llmChannel
+    return channel
       .registerAndConnect(url, dataChannelUrl, datachannelToken)
       .then((registerAndConnectResult) => {
+        if (!ownsChannel() || channel.isRegistrationRetryStopped()) return undefined;
+
         this.locusInfo.syncAllHashTreeDatasets({onlyLLM: true});
 
         // Register event listeners on the channel
-        this.llmChannel.off('event:relay.event', this.processRelayEvent);
-        this.llmChannel.on('event:relay.event', this.processRelayEvent);
-        this.llmChannel.off(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
-        this.llmChannel.on(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
-        this.llmChannel.off('online', this.handleLLMOnline);
-        this.llmChannel.on('online', this.handleLLMOnline);
+        channel.off('event:relay.event', this.processRelayEvent);
+        channel.on('event:relay.event', this.processRelayEvent);
+        channel.off(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
+        channel.on(LOCUS_LLM_EVENT, this.processLocusLLMEvent);
+        channel.off('online', this.handleMainLLMOnline);
+        channel.on('online', this.handleMainLLMOnline);
 
-        // Register annotation channel only if not in practice session
-        // (practice session manages its own annotation channel via updatePSDataChannel)
-        if (!this.webinar?.isJoinPracticeSessionDataChannel()) {
-          this.annotation.registerChannel(this.llmChannel);
+        // Practice keeps both consumers while its channel is selected, including during replacement.
+        const isPracticeSessionSelected =
+          this.webinar?.isPracticeSessionLLMChannelSelected() ?? false;
+
+        if (!isPracticeSessionSelected) {
+          this.webinar.clearPendingMainLLMConsumerHandoff();
+          this.annotation.registerChannel(channel);
         }
 
         // Register breakouts channel
-        this.breakouts.registerLLMChannel(this.llmChannel);
+        this.breakouts.registerLLMChannel(channel);
 
         LoggerProxy.logger.info(
           'Meeting:index#updateLLMConnection --> enabled to receive relay events!'
         );
         this.startLLMHealthCheckTimer();
 
-        // Switch voiceaChannel to use the new LLM channel (preserves transcription state).
-        // Skip if practice session is active - practice session manages its own voicea binding
-        // via updatePSDataChannel, and switching here would break practice session captions.
-        const isPracticeSessionActive =
-          this.webinar?.isPracticeSessionLLMChannelConnected() ?? false;
-
         if (!this.voiceaChannel) {
           // @ts-ignore - Fix type
           this.voiceaChannel = this.webex.internal.voicea.createChannel();
         }
 
-        if (!isPracticeSessionActive) {
+        if (!isPracticeSessionSelected) {
           // Fire-and-forget: caption restoration shouldn't block LLM connection result.
           // transcription is always initialized (reset to initial shape, never null),
           // so no re-init needed here.
           this.voiceaChannel
-            .switchLLMChannel(this.llmChannel)
+            .switchLLMChannel(channel)
             .then(() => {
-              this.startTranscriptionIfNeeded();
+              if (ownsChannel()) this.startTranscriptionIfNeeded();
             })
             .catch((error) => {
               LoggerProxy.logger.warn(
@@ -7188,6 +7628,8 @@ export default class Meeting extends StatelessWebexPlugin {
         return Promise.resolve(registerAndConnectResult);
       })
       .catch((error) => {
+        if (!ownsChannel()) return undefined;
+
         // Prefer the partial timing registerAndConnect attaches when register succeeded but the
         // websocket connect() failed, so a ws failure isn't misreported as register never completing.
         const llmLatency = {
@@ -9782,15 +10224,20 @@ export default class Meeting extends StatelessWebexPlugin {
         options: {meetingId: this.id},
       });
     LoggerProxy.logger.log('Meeting:index#leave --> Leaving a meeting');
-    this.stopListeningForMeetingEvents();
+    const departure = this.startLLMDepartureRequest();
 
-    return MeetingUtil.leaveMeeting(this, options)
+    return MeetingUtil.leaveMeeting(this, options, departure.confirm)
       .then(async (leave) => {
+        departure.confirm();
         // CA team recommends submitting this *after* locus /leave
         submitLeaveMetric();
 
+        if (departure.isSuperseded()) return leave;
+
         this.meetingFiniteStateMachine.leave();
         await this.clearMeetingData();
+
+        if (departure.isSuperseded()) return leave;
 
         // upload logs on leave irrespective of meeting delete
         Trigger.trigger(
@@ -9838,7 +10285,7 @@ export default class Meeting extends StatelessWebexPlugin {
           ],
         });
 
-        this.meetingFiniteStateMachine.fail(error);
+        if (!departure.isSuperseded()) this.meetingFiniteStateMachine.fail(error);
         LoggerProxy.logger.error('Meeting:index#leave --> Failed to leave ', error);
         // upload logs on leave irrespective of meeting delete
         Trigger.trigger(
@@ -9859,7 +10306,8 @@ export default class Meeting extends StatelessWebexPlugin {
         });
 
         return Promise.reject(error);
-      });
+      })
+      .finally(departure.finish);
   }
 
   /**
@@ -10648,10 +11096,13 @@ export default class Meeting extends StatelessWebexPlugin {
       locus_id: this.locusId,
     });
 
-    this.stopListeningForMeetingEvents();
+    const departure = this.startLLMDepartureRequest();
 
-    return MeetingUtil.endMeetingForAll(this)
+    return MeetingUtil.endMeetingForAll(this, departure.confirm)
       .then(async (end) => {
+        departure.confirm();
+        if (departure.isSuperseded()) return end;
+
         this.meetingFiniteStateMachine.end();
 
         await this.clearMeetingData();
@@ -10669,7 +11120,7 @@ export default class Meeting extends StatelessWebexPlugin {
         return end;
       })
       .catch((error) => {
-        this.meetingFiniteStateMachine.fail(error);
+        if (!departure.isSuperseded()) this.meetingFiniteStateMachine.fail(error);
         LoggerProxy.logger.error(
           'Meeting:index#endMeetingForAll --> Failed to end meeting ',
           error
@@ -10693,7 +11144,8 @@ export default class Meeting extends StatelessWebexPlugin {
         });
 
         return Promise.reject(error);
-      });
+      })
+      .finally(departure.finish);
   }
 
   /**
@@ -11422,18 +11874,16 @@ export default class Meeting extends StatelessWebexPlugin {
   }
 
   /**
-   * Method to get new data
-   * @returns {Promise}
+   * Fetch a Data Channel token for a specific channel.
+   * @param {DataChannelTokenType} [dataChannelTokenType] - The channel requesting the token.
+   * @returns {Promise} The refreshed channel token.
    */
-  public async refreshDataChannelToken() {
-    const isPracticeSession = this.webinar.isJoinPracticeSessionDataChannel();
-    const dataChannelTokenType = this.getDataChannelTokenType();
-
+  public async refreshDataChannelToken(dataChannelTokenType = this.getDataChannelTokenType()) {
     try {
       const res = await this.meetingRequest.fetchDatachannelToken({
         locusUrl: this.locusUrl,
         requestingParticipantId: this.members.selfId,
-        isPracticeSession,
+        isPracticeSession: dataChannelTokenType === DataChannelTokenType.PracticeSession,
       });
 
       return {

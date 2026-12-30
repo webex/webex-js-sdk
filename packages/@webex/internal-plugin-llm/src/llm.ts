@@ -7,7 +7,47 @@ import {
   AWARE_DATA_CHANNEL,
   SUBSCRIPTION_AWARE_SUBCHANNELS_PARAM,
 } from './constants';
-import {ILLMChannel, DataChannelTokenType, RegisterAndConnectTiming} from './llm.types';
+import {
+  getRegistrationFailure,
+  isBrowserOffline,
+  isQualifyingSetupFailure,
+  REASSIGNMENT_COOLDOWN,
+  REASSIGNMENT_REQUEST_TIMEOUT,
+  REGISTRATION_NOT_FOUND,
+  SETUP_FAILURE_THRESHOLD,
+  waitForRecovery,
+} from './llm-recovery';
+import {
+  ILLMChannel,
+  DataChannelTokenType,
+  LLMChannelOptions,
+  LLMRegistrationRecovery,
+  RegisterAndConnectTiming,
+} from './llm.types';
+
+type Assignment = {webSocketUrl: string; binding: string};
+type PendingAssignment = Assignment & {connectUrl: string; attemptId?: number};
+type Recovery = {
+  locusUrl: string;
+  registration: LLMRegistrationRecovery;
+  failures: number;
+  lookupRequired: boolean;
+  resumeTiming?: {registrationMs?: number; connectStartedAt?: number};
+  reconnectScheduled?: boolean;
+  activeUrl?: string;
+  pending?: PendingAssignment;
+};
+
+type AttemptKind = 'initial' | 'reconnect' | 'shutdown';
+type UrlSelectionContext = {attemptId: number; kind: AttemptKind; signal: AbortSignal};
+type AttemptOutcome = {
+  attemptId: number;
+  kind: AttemptKind;
+  phase: 'preparation' | 'setup' | 'authorized';
+  status: 'authorized' | 'failed' | 'cancelled' | 'superseded';
+  code?: number;
+  destinationRejected?: boolean;
+};
 
 export const config = {
   llm: {
@@ -50,6 +90,9 @@ export const config = {
 export default class LLMChannel extends (Mercury as any) implements ILLMChannel {
   namespace = LLM;
 
+  private readonly enableFailover: boolean;
+  private readonly retainedRegistration?: LLMRegistrationRecovery;
+  private recovery?: Recovery;
   private webSocketUrl?: string;
   private binding?: string;
   private locusUrl?: string;
@@ -63,45 +106,419 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
   private connectingPromise?: Promise<RegisterAndConnectTiming | void>;
 
   /**
+   * @param {object} [attributes] - Mercury model attributes.
+   * @param {LLMChannelOptions} [options] - Settings for this LLM channel.
+   */
+  constructor(attributes?: object, options?: LLMChannelOptions) {
+    super(attributes, options);
+    this.enableFailover = options?.enableFailover === true;
+    this.retainedRegistration = options?.registrationRecovery;
+  }
+
+  /**
    * Check if a connection is currently in progress.
    * @returns {boolean} True if connecting
    */
   public isConnecting(): boolean {
-    return !!(this.connectingPromise || (this.connecting && this.webSocketUrl));
+    return !!(
+      this.connectingPromise ||
+      this.recovery?.reconnectScheduled ||
+      (this.connecting && this.webSocketUrl)
+    );
+  }
+
+  /**
+   * Check whether the current registration stopped automatic retries.
+   * @returns {boolean} True after a terminal response, even if Mercury has finished reconnecting.
+   */
+  public isRegistrationRetryStopped(): boolean {
+    return this.activeRecovery?.registration.registrationRetry === 'stopped';
   }
 
   /**
    * Register to the websocket
    * @param {string} llmSocketUrl
    * @param {string} datachannelToken
+   * @param {object} [recoveryRequest]
    * @returns {Promise<object>} Promise resolving to {webSocketUrl, binding}
    */
   private register = async (
     llmSocketUrl: string,
-    datachannelToken?: string
-  ): Promise<{webSocketUrl: string; binding: string}> => {
+    datachannelToken?: string,
+    recoveryRequest?: {signal: AbortSignal; onDispatch: () => void}
+  ): Promise<Assignment> => {
     const isDataChannelTokenEnabled = await this.isDataChannelTokenEnabled();
+    const token = recoveryRequest ? this.datachannelToken : datachannelToken;
 
     return this.request({
       method: 'POST',
       url: llmSocketUrl,
       body: {deviceUrl: this.webex.internal.device.url},
-      headers:
-        isDataChannelTokenEnabled && datachannelToken
-          ? {'Data-Channel-Auth-Token': datachannelToken}
-          : {},
+      headers: isDataChannelTokenEnabled && token ? {'Data-Channel-Auth-Token': token} : {},
+      ...(recoveryRequest && {
+        isLlmReassignment: true,
+        signal: recoveryRequest.signal,
+        onRequestDispatch: recoveryRequest.onDispatch,
+        // The browser request transport uses its own timeout to abort a stalled POST.
+        timeout: REASSIGNMENT_REQUEST_TIMEOUT,
+      }),
     })
-      .then((res: {body: {webSocketUrl: string; binding: string}}) => res.body)
+      .then((res: {body: Assignment}) => res.body)
       .catch((error: any) => {
-        this.logger.error(`Error connecting to websocket for : ${error}`);
+        if (!recoveryRequest) {
+          this.logger.error(`Error connecting to websocket for : ${error}`);
+        }
         throw error;
       });
   };
 
   /**
+   * @returns {Recovery | undefined} Policy state for the current registration endpoints.
+   */
+  private get activeRecovery(): Recovery | undefined {
+    const {recovery} = this;
+
+    if (
+      recovery?.registration.datachannelUrl === this.datachannelUrl &&
+      recovery?.locusUrl === this.locusUrl
+    ) {
+      return recovery;
+    }
+
+    return undefined;
+  }
+
+  /**
+   * @param {LLMRegistrationRecovery} registration - The affected Data Channel.
+   * @param {AbortSignal} signal - The current Mercury attempt's signal.
+   * @returns {Promise<void>} Readiness to start a lookup.
+   */
+  private waitForReassignment(
+    registration: LLMRegistrationRecovery,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (signal.aborted || registration.registrationRetry === 'stopped') return Promise.resolve();
+
+    // A timed-out request can still be settling in the HTTP pipeline.
+    let wait = registration.lookupInFlight;
+    const delay = registration.lookupNotBefore - Date.now();
+
+    if (!wait && isBrowserOffline()) wait = waitForRecovery(signal, 'online');
+    if (!wait && delay > 0) wait = waitForRecovery(signal, delay);
+
+    return wait
+      ? wait.then(() => this.waitForReassignment(registration, signal))
+      : Promise.resolve();
+  }
+
+  /**
+   * @param {Recovery} recovery - The affected Data Channel.
+   * @param {AbortSignal} signal - The current Mercury attempt's signal.
+   * @returns {Promise<PendingAssignment>} The prepared assignment.
+   */
+  private async lookupAssignment(
+    recovery: Recovery,
+    signal: AbortSignal
+  ): Promise<PendingAssignment> {
+    const {registration, resumeTiming} = recovery;
+    let requestStartedAt: number | undefined;
+    let dispatched404Retry = false;
+
+    const assignment = await this.register(registration.datachannelUrl, undefined, {
+      signal,
+      onDispatch: () => {
+        if (signal.aborted || this.activeRecovery !== recovery || isBrowserOffline()) {
+          throw new Error('LLM reassignment is no longer ready');
+        }
+        requestStartedAt = performance.now();
+        // Auth replays can dispatch again within the same lookup.
+        registration.lookupNotBefore = Math.max(
+          registration.lookupNotBefore,
+          Date.now() + REASSIGNMENT_COOLDOWN
+        );
+        dispatched404Retry ||= registration.registrationRetry === 'retrying404';
+        this.logger.info('llm#lookupAssignment --> Requesting a fresh LLM assignment');
+      },
+    })
+      .then((response) => {
+        if (
+          typeof response?.webSocketUrl !== 'string' ||
+          !response.webSocketUrl.trim() ||
+          typeof response.binding !== 'string'
+        ) {
+          throw new Error('LLM reassignment response is incomplete');
+        }
+
+        return response;
+      })
+      .catch((error) => {
+        // Keep the outcome of a dispatched POST even if its channel was retired
+        // while the HTTP pipeline was settling.
+        if (requestStartedAt !== undefined) {
+          const {retryAt, statusCode} = getRegistrationFailure(error);
+
+          registration.lookupNotBefore = Math.max(registration.lookupNotBefore, retryAt);
+          if (dispatched404Retry || statusCode === 403 || statusCode === 410) {
+            registration.registrationRetry = 'stopped';
+            this.logger.info('llm#lookupAssignment --> Stopped automatic registration retries');
+          } else if (statusCode === 404) {
+            registration.registrationRetry = 'retrying404';
+          }
+        }
+        throw error;
+      });
+    const registrationFinishedAt = performance.now();
+
+    registration.registrationRetry = 'available';
+    const aware = await this.isDataChannelTokenEnabled();
+
+    if (signal.aborted || this.activeRecovery !== recovery) {
+      throw new Error('LLM reassignment cancelled');
+    }
+    const {webSocketUrl, binding} = assignment;
+    const pending: PendingAssignment = {
+      webSocketUrl,
+      binding,
+      connectUrl: aware
+        ? LLMChannel.buildUrlWithAwareSubchannels(webSocketUrl, AWARE_DATA_CHANNEL)
+        : webSocketUrl,
+    };
+    recovery.pending = pending;
+    recovery.lookupRequired = false;
+    if (resumeTiming && requestStartedAt !== undefined) {
+      resumeTiming.registrationMs = Math.round(registrationFinishedAt - requestStartedAt);
+      resumeTiming.connectStartedAt = performance.now();
+    }
+
+    return pending;
+  }
+
+  /**
+   * @param {UrlSelectionContext} context - The current Mercury attempt.
+   * @returns {object|string|undefined} A selection, optionally deferred until a lookup is allowed.
+   */
+  protected _resolveConnectionAttemptUrl({attemptId, kind, signal}: UrlSelectionContext) {
+    const recovery = this.activeRecovery;
+
+    if (!recovery) return undefined;
+    if (kind === 'shutdown' && this.connected) return recovery.activeUrl;
+    if (!recovery.lookupRequired) {
+      if (recovery.pending) {
+        recovery.pending.attemptId = attemptId;
+
+        return recovery.pending.connectUrl;
+      }
+
+      return recovery.activeUrl;
+    }
+
+    const {registration} = recovery;
+
+    return {
+      ready: this.waitForReassignment(registration, signal).then(() => {
+        if (registration.registrationRetry === 'stopped' && !recovery.resumeTiming) {
+          return waitForRecovery(signal, 'cancel');
+        }
+      }),
+      resolveUrl: () => {
+        // A synchronous URL hook failure ends the replacement's pending connect.
+        if (registration.registrationRetry === 'stopped') {
+          throw new Error('LLM automatic registration retries stopped');
+        }
+
+        return this.resolveReassignment(recovery, attemptId, signal);
+      },
+    };
+  }
+
+  /**
+   * Reserve the registration until the HTTP pipeline settles, including across channel replacement.
+   * @param {Recovery} recovery - The current recovery.
+   * @param {number} attemptId - The Mercury attempt that will use the returned assignment.
+   * @param {AbortSignal} signal - The current Mercury attempt's signal.
+   * @returns {Promise<string>} The prepared socket URL.
+   */
+  private async resolveReassignment(
+    recovery: Recovery,
+    attemptId: number,
+    signal: AbortSignal
+  ): Promise<string> {
+    const {registration} = recovery;
+
+    if (
+      signal.aborted ||
+      this.activeRecovery !== recovery ||
+      registration.lookupInFlight ||
+      registration.lookupNotBefore > Date.now() ||
+      isBrowserOffline()
+    ) {
+      throw new Error('LLM reassignment is no longer ready');
+    }
+
+    const lookup = this.lookupAssignment(recovery, signal);
+    const settled = lookup.then(
+      () => undefined,
+      () => undefined
+    );
+
+    registration.lookupInFlight = settled;
+    try {
+      const pending = await lookup;
+      if (signal.aborted || this.activeRecovery !== recovery) {
+        throw new Error('LLM reassignment cancelled');
+      }
+      pending.attemptId = attemptId;
+
+      return pending.connectUrl;
+    } finally {
+      if (registration.lookupInFlight === settled) registration.lookupInFlight = undefined;
+    }
+  }
+
+  /**
+   * @param {AttemptOutcome} outcome - Mercury's terminal outcome for one attempt.
+   * @returns {boolean} Whether to retry after discarding a rejected assignment.
+   */
+  protected _onConnectionAttemptOutcome({
+    attemptId,
+    kind,
+    phase,
+    status,
+    code,
+    destinationRejected,
+  }: AttemptOutcome) {
+    const recovery = this.activeRecovery;
+
+    if (!recovery) return false;
+    if (status === 'authorized') {
+      recovery.failures = 0;
+      const {pending} = recovery;
+
+      if (pending?.attemptId === attemptId) {
+        this.webSocketUrl = pending.webSocketUrl;
+        this.binding = pending.binding;
+        recovery.activeUrl = pending.connectUrl;
+        recovery.pending = undefined;
+        this.logger.info(
+          'llm#onConnectionAttemptOutcome --> Authorized the returned LLM assignment'
+        );
+      }
+
+      return false;
+    }
+    const isReconnectingToActiveAssignment =
+      kind === 'reconnect' && !recovery.pending && Boolean(recovery.activeUrl);
+
+    if (
+      destinationRejected &&
+      (recovery.pending?.attemptId === attemptId || isReconnectingToActiveAssignment)
+    ) {
+      recovery.pending = undefined;
+      recovery.lookupRequired = true;
+
+      return true;
+    }
+    // Healthy active sockets are left alone while Mercury tries a speculative replacement.
+    if (status !== 'failed' || phase !== 'setup' || (kind === 'shutdown' && this.connected)) {
+      return false;
+    }
+
+    recovery.failures = isQualifyingSetupFailure(code) ? recovery.failures + 1 : 0;
+    if (code === REGISTRATION_NOT_FOUND || recovery.failures >= SETUP_FAILURE_THRESHOLD) {
+      recovery.lookupRequired = true;
+    }
+
+    return false;
+  }
+
+  /**
+   * @param {object} event - An established socket's close details.
+   * @param {number} [event.code] - The close code seen by Mercury.
+   * @param {string} [event.webSocketUrl] - The current Mercury route.
+   * @returns {boolean} Whether this channel takes over reconnecting.
+   */
+  protected _onEstablishedSocketClose({
+    code,
+    webSocketUrl,
+  }: {
+    code?: number;
+    webSocketUrl?: string;
+  }) {
+    const recovery = this.activeRecovery;
+
+    if (!recovery || code !== REGISTRATION_NOT_FOUND) return false;
+
+    recovery.lookupRequired = true;
+    recovery.reconnectScheduled = true;
+
+    // Let Mercury finish processing the old socket before starting a new attempt.
+    Promise.resolve()
+      .then(() => {
+        if (this.activeRecovery !== recovery) return;
+        recovery.reconnectScheduled = false;
+
+        return this._reconnect(webSocketUrl);
+      })
+      .catch(() => this.logger.warn('llm: could not start LLM reassignment'));
+
+    return true;
+  }
+
+  /**
+   * Resume a Data Channel recovery on a replacement channel using Mercury's existing scheduler.
+   * @param {string} locusUrl - The meeting's Locus URL.
+   * @param {LLMRegistrationRecovery} registration - The meeting's retained registration state.
+   * @returns {Promise<RegisterAndConnectTiming | void>} The replacement connection timing.
+   */
+  private resumeRegistration(
+    locusUrl: string,
+    registration: LLMRegistrationRecovery
+  ): Promise<RegisterAndConnectTiming | void> {
+    const timing: NonNullable<Recovery['resumeTiming']> = {};
+    const recovery: Recovery = {
+      locusUrl,
+      registration,
+      failures: 0,
+      lookupRequired: true,
+      resumeTiming: timing,
+    };
+
+    this.recovery = recovery;
+    if (registration.registrationRetry === 'stopped') return Promise.resolve();
+
+    const connection: Promise<RegisterAndConnectTiming | void> = this._connect(undefined, true)
+      .then(() => {
+        if (this.activeRecovery !== recovery || timing.connectStartedAt === undefined) return;
+
+        return {
+          clientLLMDatachannelResponseTime: timing.registrationMs,
+          clientLLMWebSocketConnectTime: Math.round(performance.now() - timing.connectStartedAt),
+        };
+      })
+      .catch((error: unknown) => {
+        if (this.activeRecovery === recovery && registration.registrationRetry === 'stopped') {
+          return;
+        }
+        if (timing.registrationMs !== undefined && error instanceof Error) {
+          Object.assign(error, {timing: {clientLLMDatachannelResponseTime: timing.registrationMs}});
+        }
+
+        throw error;
+      })
+      .finally(() => {
+        recovery.resumeTiming = undefined;
+        if (this.connectingPromise === connection) this.connectingPromise = undefined;
+      });
+
+    this.connectingPromise = connection;
+
+    return connection;
+  }
+
+  /**
    * Register and connect to the websocket.
-   * Handles deduplication: returns existing promise if connection in progress,
-   * or resolves immediately if already connected to the same URLs.
+   * Reuses an in-progress connection. For the same URLs, it resolves immediately if the
+   * channel is connected or its registration retries have stopped.
    * @param {string} locusUrl
    * @param {string} datachannelUrl
    * @param {string} datachannelToken
@@ -117,10 +534,9 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
       return this.connectingPromise;
     }
 
-    // If already connected to the exact same datachannel URL, avoid triggering
-    // a reconnect that would cause the server to replace with 4000 Replaced
+    // Reuse the current registration while connected or after its retry policy stopped it.
     if (this.datachannelUrl === datachannelUrl && this.locusUrl === locusUrl) {
-      if (this.isConnected()) {
+      if (this.isConnected() || this.isRegistrationRetryStopped()) {
         return Promise.resolve();
       }
       if (this._connectPromise) {
@@ -130,11 +546,27 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
 
     const previousLocusUrl = this.locusUrl;
     const previousDatachannelUrl = this.datachannelUrl;
+    const tokenBeforeRegistration = this.datachannelToken;
     const urlsChanged = previousLocusUrl !== locusUrl || previousDatachannelUrl !== datachannelUrl;
     let registrationPrepared = false;
 
     this.locusUrl = locusUrl;
     this.datachannelUrl = datachannelUrl;
+    const registration: LLMRegistrationRecovery =
+      this.retainedRegistration?.datachannelUrl === datachannelUrl
+        ? this.retainedRegistration
+        : {datachannelUrl, lookupNotBefore: 0, registrationRetry: 'available'};
+    if (
+      this.enableFailover &&
+      !previousDatachannelUrl &&
+      (registration.lookupInFlight ||
+        registration.lookupNotBefore > Date.now() ||
+        registration.registrationRetry !== 'available')
+    ) {
+      this.datachannelToken ??= datachannelToken;
+
+      return this.resumeRegistration(locusUrl, registration);
+    }
     const registerStart = performance.now();
 
     const connectionPromise: Promise<RegisterAndConnectTiming | void> = this.register(
@@ -186,6 +618,17 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
           registrationPrepared = true;
           this.webSocketUrl = webSocketUrl;
           this.binding = binding;
+          if (this.enableFailover) {
+            if (datachannelToken && this.datachannelToken === tokenBeforeRegistration) {
+              this.datachannelToken = datachannelToken;
+            }
+            this.recovery = {
+              locusUrl,
+              registration,
+              failures: 0,
+              lookupRequired: false,
+            };
+          }
           await this._connect(connectUrl, false, {preparedUrl});
         } catch (error) {
           // Registration succeeded; connection preparation or connect failed. Attach its time so
@@ -323,6 +766,7 @@ export default class LLMChannel extends (Mercury as any) implements ILLMChannel 
     // Clear connectingPromise first to invalidate any in-flight operations.
     // Their promise identity checks will detect they've been superseded.
     this.connectingPromise = undefined;
+    this.recovery = undefined;
 
     // Clear LLM-specific state before Mercury emits 'disconnected'
     this.webSocketUrl = undefined;
