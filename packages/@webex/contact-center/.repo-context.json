@@ -463,7 +463,7 @@
     },
     {
       "rule": "Do not log tokens, dial numbers, or raw routing payloads.",
-      "why": "Sensitive AQM operations set redactSensitiveLogs; credentials are host-owned (docs/architecture.md Security architecture)."
+      "why": "AQM routing-failure and timeout logging is unconditionally redacted; credentials are host-owned (docs/architecture.md Security architecture)."
     },
     {
       "rule": "Do not sort or filter consult and transfer lists in the SDK after the response.",

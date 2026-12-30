@@ -1,5 +1,6 @@
 import ApiAIAssistant from '../../../../src/services/ApiAiAssistant';
 import MetricsManager from '../../../../src/metrics/MetricsManager';
+import {METRIC_EVENT_NAMES} from '../../../../src/metrics/constants';
 import LoggerProxy from '../../../../src/logger-proxy';
 import WebexRequest from '../../../../src/services/core/WebexRequest';
 import {
@@ -205,6 +206,40 @@ describe('ApiAIAssistant', () => {
   });
 
 
+  it('sendEvent does not include eventMetaData in the INFO log to avoid leaking sensitive context', async () => {
+    (mockWebex.request as jest.Mock).mockResolvedValue({body: {ok: true}});
+
+    await apiAIAssistant.sendEvent(
+      'test-agent-id',
+      'interaction-1',
+      'CUSTOM_EVENT' as any,
+      'GET_SUGGESTIONS' as any,
+      {context: 'sensitive patient information'}
+    );
+
+    const infoCalls = (LoggerProxy.info as jest.Mock).mock.calls;
+    const sendEventLog = infoCalls.find(([msg]: [string]) => msg === 'Sending event');
+    expect(sendEventLog).toBeDefined();
+    const loggedData = sendEventLog![1].data;
+    expect(loggedData).not.toHaveProperty('eventMetaData');
+  });
+
+  it('getRealTimeAssistance truncates context to 500 characters before forwarding to the AI backend', async () => {
+    apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+    const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+    const longContext = 'x'.repeat(600);
+
+    await apiAIAssistant.getRealTimeAssistance({
+      agentId: 'test-agent-id',
+      interactionId: 'interaction-1',
+      context: longContext,
+    });
+
+    const eventMetaData = sendEventSpy.mock.calls[0][4] as {context: string} | undefined;
+    expect(eventMetaData).toBeDefined();
+    expect(eventMetaData!.context).toHaveLength(500);
+  });
+
   it('should send transcript start event successfully', async () => {
     (mockWebex.request as jest.Mock).mockResolvedValue({body: {ok: true}});
 
@@ -313,6 +348,32 @@ describe('ApiAIAssistant', () => {
     expect(typeof trackingId).toBe('string');
     expect(trackingId.startsWith('WX_CC_SDK_')).toBe(true);
     expect(result).toEqual({ok: true});
+  });
+
+  it('should not include free-text context in the real-time assistance success metric', async () => {
+    const context = 'Need assistance with credit card payment due date';
+    const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+    apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+
+    await apiAIAssistant.getRealTimeAssistance({
+      agentId: 'test-agent-id',
+      interactionId: 'interaction-1',
+      context,
+    });
+
+    expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
+      METRIC_EVENT_NAMES.AI_ASSISTANT_GET_REAL_TIME_ASSISTANCE_SUCCESS,
+      {
+        agentId: 'test-agent-id',
+        orgId: 'test-org-id',
+        interactionId: 'interaction-1',
+        eventName: 'ADD_SUGGESTIONS_EXTRA_CONTEXT',
+        trackingId: expect.stringMatching(/^WX_CC_SDK_/),
+      },
+      ['operational']
+    );
+    expect(JSON.stringify(mockMetricsManager.trackEvent.mock.calls)).not.toContain('credit card');
+    expect(sendEventSpy.mock.calls[0][4]).toEqual({context});
   });
 
   it('should treat whitespace-only context as GET_SUGGESTIONS', async () => {

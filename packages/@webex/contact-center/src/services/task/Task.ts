@@ -58,7 +58,7 @@ import {
 import AutoWrapup from './AutoWrapup';
 import type {WrapupData} from '../config/types';
 import {AIAssistantEventName, AIAssistantEventType} from '../../types';
-import {createSummaryError} from './TaskUtils';
+import {createSummaryError, getDestinationMetricField} from './TaskUtils';
 import type ApiAIAssistant from '../ApiAiAssistant';
 
 type UIControlConfigInput = Omit<UIControlConfig, 'channelType'> & {
@@ -1068,7 +1068,7 @@ export default abstract class Task extends EventEmitter implements ITask {
         METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
         {
           taskId: this.data.interactionId,
-          destination: transferPayload.to,
+          ...getDestinationMetricField(transferPayload.destinationType, transferPayload.to),
           destinationType: transferPayload.destinationType,
           isConsultTransfer: false,
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
@@ -1083,7 +1083,7 @@ export default abstract class Task extends EventEmitter implements ITask {
         METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
         {
           taskId: this.data.interactionId,
-          destination: transferPayload.to,
+          ...getDestinationMetricField(transferPayload.destinationType, transferPayload.to),
           destinationType: transferPayload.destinationType,
           isConsultTransfer: false,
           error: error.toString(),

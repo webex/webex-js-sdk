@@ -229,14 +229,19 @@ jest.mock('../../../../../src/services/task/AutoWrapup', () => ({
   })),
 }));
 
-jest.mock('../../../../../src/services/task/TaskUtils', () => ({
-  createSummaryError: jest.fn((errorCode) => {
-    const error = new Error(errorCode) as Error & {data?: Record<string, unknown>};
-    error.data = {errorCode};
+jest.mock('../../../../../src/services/task/TaskUtils', () => {
+  const actual = jest.requireActual('../../../../../src/services/task/TaskUtils');
 
-    return error;
-  }),
-}));
+  return {
+    ...actual,
+    createSummaryError: jest.fn((errorCode) => {
+      const error = new Error(errorCode) as Error & {data?: Record<string, unknown>};
+      error.data = {errorCode};
+
+      return error;
+    }),
+  };
+});
 
 jest.mock('../../../../../src/services/core/Utils', () => ({
   getErrorDetails: jest.fn((_error, method) => ({
@@ -890,6 +895,77 @@ describe('Task common methods', () => {
     expect(contact.blindTransfer).not.toHaveBeenCalled();
     expect(result).toEqual({result: 'vt'});
   });
+
+  it.each([
+    {
+      label: 'agent (non-PII) exposes destination ID in metric',
+      to: 'agent-uuid-abc',
+      destinationType: DESTINATION_TYPE.AGENT,
+      expectedContains: {destination: 'agent-uuid-abc'},
+      forbiddenProp: 'hasDestination',
+    },
+    {
+      label: 'dialNumber (PII) uses hasDestination boolean',
+      to: '+15551234567',
+      destinationType: DESTINATION_TYPE.DIALNUMBER,
+      expectedContains: {hasDestination: true},
+      forbiddenProp: 'destination',
+    },
+  ])(
+    'transfer TASK_TRANSFER_SUCCESS metric: $label',
+    async ({to, destinationType, expectedContains, forbiddenProp}) => {
+      const metricsManager = (task as any).metricsManager;
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+
+      await task.transfer({to, destinationType} as any);
+
+      expect(trackEventSpy).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS,
+        expect.objectContaining(expectedContains),
+        expect.any(Array)
+      );
+      const successCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_SUCCESS
+      );
+      expect(successCall![1]).not.toHaveProperty(forbiddenProp);
+    }
+  );
+
+  it.each([
+    {
+      label: 'agent (non-PII) exposes destination ID in metric',
+      to: 'agent-uuid-abc',
+      destinationType: DESTINATION_TYPE.AGENT,
+      expectedContains: {destination: 'agent-uuid-abc'},
+      forbiddenProp: 'hasDestination',
+    },
+    {
+      label: 'dialNumber (PII) uses hasDestination boolean',
+      to: '+15551234567',
+      destinationType: DESTINATION_TYPE.DIALNUMBER,
+      expectedContains: {hasDestination: true},
+      forbiddenProp: 'destination',
+    },
+  ])(
+    'transfer TASK_TRANSFER_FAILED metric: $label',
+    async ({to, destinationType, expectedContains, forbiddenProp}) => {
+      contact.blindTransfer.mockRejectedValueOnce(new Error('transfer error'));
+      const metricsManager = (task as any).metricsManager;
+      const trackEventSpy = jest.spyOn(metricsManager, 'trackEvent');
+
+      await task.transfer({to, destinationType} as any).catch(() => {});
+
+      expect(trackEventSpy).toHaveBeenCalledWith(
+        METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED,
+        expect.objectContaining(expectedContains),
+        expect.any(Array)
+      );
+      const failCall = trackEventSpy.mock.calls.find(
+        ([name]) => name === METRIC_EVENT_NAMES.TASK_TRANSFER_FAILED
+      );
+      expect(failCall![1]).not.toHaveProperty(forbiddenProp);
+    }
+  );
 
   it('end invokes contact.end and returns its response', async () => {
     const result = await task.end();
