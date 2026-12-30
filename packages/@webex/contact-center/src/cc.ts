@@ -3271,6 +3271,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.TASK_OUTDIAL_SUCCESS,
         {
           ...MetricsManager.getCommonTrackingFieldForAQMResponse(result),
+          hasDestination: Boolean(destination),
           hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
         },
@@ -3291,6 +3292,7 @@ export default class ContactCenter extends WebexPlugin implements IContactCenter
         METRIC_EVENT_NAMES.TASK_OUTDIAL_FAILED,
         {
           ...MetricsManager.getCommonTrackingFieldForAQMResponseFailed(failure),
+          hasDestination: Boolean(destination),
           hasOrigin: Boolean(origin),
           mediaType: OUTDIAL_MEDIA_TYPE,
         },

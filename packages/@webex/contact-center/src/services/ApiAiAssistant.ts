@@ -28,6 +28,8 @@ import {
 } from './constants';
 import {AIFeatureFlags} from './config/types';
 
+const MAX_CONTEXT_LENGTH = 500;
+
 type WellnessBreakContextProvider = () => {
   isWellnessBreakEnabled: boolean;
   agentId?: string;
@@ -369,7 +371,7 @@ export class ApiAIAssistant {
       module: CC_FILE,
       method: METHODS.SEND_EVENT,
       interactionId,
-      data: {eventType, eventName, eventMetaData},
+      data: {eventType, eventName},
     });
     this.metricsManager.timeEvent([
       METRIC_EVENT_NAMES.AI_ASSISTANT_SEND_EVENT_SUCCESS,
@@ -436,7 +438,7 @@ export class ApiAIAssistant {
    */
   public async getRealTimeAssistance(params: RealTimeAssistanceParams) {
     const {agentId, interactionId, context} = params;
-    const trimmedContext = context?.trim();
+    const trimmedContext = context?.trim().slice(0, MAX_CONTEXT_LENGTH);
     const languageCode = params.languageCode ?? 'en';
     const trackingId = `WX_CC_SDK_${uuidv4()}`;
     const eventName = trimmedContext

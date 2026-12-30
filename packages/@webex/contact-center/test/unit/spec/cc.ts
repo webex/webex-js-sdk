@@ -4472,7 +4472,7 @@ describe('webex.cc', () => {
 
         expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
           METRIC_EVENT_NAMES.TASK_OUTDIAL_SUCCESS,
-          {...commonSuccessFields, hasOrigin, mediaType: OUTDIAL_MEDIA_TYPE},
+          {...commonSuccessFields, hasDestination: true, hasOrigin, mediaType: OUTDIAL_MEDIA_TYPE},
           types
         );
         expect(trackedCalls()).not.toContain(destination);
@@ -4495,7 +4495,7 @@ describe('webex.cc', () => {
 
         expect(mockMetricsManager.trackEvent).toHaveBeenCalledWith(
           METRIC_EVENT_NAMES.TASK_OUTDIAL_FAILED,
-          {...commonFailureFields, hasOrigin: true, mediaType: OUTDIAL_MEDIA_TYPE},
+          {...commonFailureFields, hasDestination: true, hasOrigin: true, mediaType: OUTDIAL_MEDIA_TYPE},
           types
         );
         expect(trackedCalls()).not.toContain('12345');

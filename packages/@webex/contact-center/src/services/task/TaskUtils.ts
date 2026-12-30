@@ -30,6 +30,10 @@ const NON_PII_DESTINATION_TYPES: ReadonlySet<string> = new Set([
  * Returns metric field for a destination: `{destination}` for known non-PII types
  * (agent, entryPoint, queue) and `{hasDestination}` for everything else (dial numbers,
  * non-canonical spellings such as 'DN', 'DialNumber', or unknown values).
+ *
+ * An allowlist is used rather than an inline dial-number check so that new non-PII types
+ * are added explicitly here; a denylist would silently expose any type not yet enumerated,
+ * including non-canonical strings like 'DN' or future values.
  */
 export const getDestinationMetricField = (
   destinationType: string,

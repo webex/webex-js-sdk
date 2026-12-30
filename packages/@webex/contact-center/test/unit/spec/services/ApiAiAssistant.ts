@@ -206,6 +206,40 @@ describe('ApiAIAssistant', () => {
   });
 
 
+  it('sendEvent does not include eventMetaData in the INFO log to avoid leaking sensitive context', async () => {
+    (mockWebex.request as jest.Mock).mockResolvedValue({body: {ok: true}});
+
+    await apiAIAssistant.sendEvent(
+      'test-agent-id',
+      'interaction-1',
+      'CUSTOM_EVENT' as any,
+      'GET_SUGGESTIONS' as any,
+      {context: 'sensitive patient information'}
+    );
+
+    const infoCalls = (LoggerProxy.info as jest.Mock).mock.calls;
+    const sendEventLog = infoCalls.find(([msg]: [string]) => msg === 'Sending event');
+    expect(sendEventLog).toBeDefined();
+    const loggedData = sendEventLog![1].data;
+    expect(loggedData).not.toHaveProperty('eventMetaData');
+  });
+
+  it('getRealTimeAssistance truncates context to 500 characters before forwarding to the AI backend', async () => {
+    apiAIAssistant.setAIFeatureFlags({suggestedResponses: {enable: true}} as any);
+    const sendEventSpy = jest.spyOn(apiAIAssistant, 'sendEvent').mockResolvedValue({ok: true});
+    const longContext = 'x'.repeat(600);
+
+    await apiAIAssistant.getRealTimeAssistance({
+      agentId: 'test-agent-id',
+      interactionId: 'interaction-1',
+      context: longContext,
+    });
+
+    const eventMetaData = sendEventSpy.mock.calls[0][4] as {context: string} | undefined;
+    expect(eventMetaData).toBeDefined();
+    expect(eventMetaData!.context).toHaveLength(500);
+  });
+
   it('should send transcript start event successfully', async () => {
     (mockWebex.request as jest.Mock).mockResolvedValue({body: {ok: true}});
 
