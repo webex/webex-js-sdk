@@ -427,7 +427,7 @@ The arrows identify ownership and delegation inside `src/meetings/`; files that 
 | Mercury (`UC-1`, `UC-2`, `UC-6`) | WebSocket events delivered one at a time to the four listeners | Locus envelopes other than ROAP and approval requests go to `handleLocusEvent` | Disconnect uses code 3050 so Mercury does not reconnect during unregister |
 | Locus `loci` (`UC-2`) | GET through `api: 'locus'`, then one GET per `remoteLocusClusterUrls` entry with `runWhitelistedDomains`, merged into `loci` and `locusUrls` | Response body shape owned by Locus | A failure is logged and rethrown as `Error`; the Locus retry interceptor applies (`src/interceptors/locusRetry.ts`) |
 | Webex site API (`UC-4`) | GET `https://<siteUrl>/wbxappapi/v1/users/me/preference?select=<options>&siteurl=<siteName>` | `select` defaults to `scheduling`; the site name is derived with `multipartSitePrefixList` | No retry |
-| Webex site API (`UC-7`) | POST `https://<preferredWebexSite>/wbxappapi/v2/meetings/instantMeeting?from=webexapp` with body `{instantMeeting: true}` | Only `meetingJoinUrl` (required) and `sipUri` are read from the response body; other fields are not exposed | No retry; each call schedules a new meeting |
+| Webex site API (`UC-7`) | POST `https://<preferredWebexSite>/wbxappapi/v2/meetings/instantMeeting?from=webexwebapp` with body `{instantMeeting: true}` | Only `meetingJoinUrl` (required) and `sipUri` are read from the response body; other fields are not exposed | No retry; each call schedules a new meeting |
 | Services, people, and user plugins (`UC-1`, `UC-4`) | `fetchClientRegionInfo`, `getMeetingPreferences`, `_getMe`, `user.get` | The preferred site is added to the catalog's allowed domains | Site lookup failures are logged and absorbed |
 
 ## Client state model

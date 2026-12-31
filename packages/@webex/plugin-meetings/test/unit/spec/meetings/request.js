@@ -167,7 +167,7 @@ describe('plugin-meetings/meetings/request', () => {
       });
       assert.calledOnceWithExactly(request, {
         method: 'POST',
-        uri: 'https://go.webex.com/wbxappapi/v2/meetings/instantMeeting?from=webexapp',
+        uri: 'https://go.webex.com/wbxappapi/v2/meetings/instantMeeting?from=webexwebapp',
         body: {instantMeeting: true},
       });
     });

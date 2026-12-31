@@ -1511,7 +1511,6 @@ export default class Meetings extends WebexPlugin {
   }
 
   /**
-   * Creates a meeting to join when clicking 'Start a Webex meeting' button.
    * It schedules a standalone (ephemeral) meeting on the preferred Webex site.
    * The meeting is not tied to a Personal Room or a space, and will not appear in the user's calendar;
    * join it with the returned meetingJoinUrl.

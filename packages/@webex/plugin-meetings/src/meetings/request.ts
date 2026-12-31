@@ -109,7 +109,7 @@ export default class MeetingRequest extends StatelessWebexPlugin {
     // @ts-ignore
     const res = await this.request({
       method: HTTP_VERBS.POST,
-      uri: `https://${siteUrl}/wbxappapi/v2/meetings/instantMeeting?from=webexapp`,
+      uri: `https://${siteUrl}/wbxappapi/v2/meetings/instantMeeting?from=webexwebapp`,
       body: {instantMeeting: true},
     });
     const {meetingJoinUrl, sipUri} = res?.body || {};

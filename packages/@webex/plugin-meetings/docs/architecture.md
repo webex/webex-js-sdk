@@ -233,7 +233,7 @@ and request definitions stay in their native source and owning module specificat
 | `plugin-meetings-sdk`, `meeting-info-api` | join, intent-to-join, join-webinar, captcha, password, permission, reclaim-host, SDP timeout errors | actionable consumer failure branches | preserve class identity and relevant fields |
 | `plugin-meetings-sdk`, `meeting-info-api`, `remote-media-api`, `ai-enable-request-api` | `MeetingInfoUtil`, `MeetingInfoV2`, `RemoteMedia`, `TriggerProxy`, `getAIEnablementApprover` | selected advanced integration helpers | semver-sensitive |
 | `meetings-collection-api` | `Meetings.fetchSitePreferencesMeViaSite(options?)` | fetch the selected preference sections from a site's `/wbxappapi/v1/users/me/preference` resource, using an explicit site or the preferred site established during registration | semver-sensitive method, option, and response shape |
-| `meetings-collection-api` | `Meetings.scheduleInstantMeeting()` | schedule a one-off instant meeting on the preferred site established during registration through POST `/wbxappapi/v2/meetings/instantMeeting?from=webexapp`, returning only `meetingJoinUrl` and `sipUri` | semver-sensitive method and response shape |
+| `meetings-collection-api` | `Meetings.scheduleInstantMeeting()` | schedule a one-off instant meeting on the preferred site established during registration through POST `/wbxappapi/v2/meetings/instantMeeting?from=webexwebapp`, returning only `meetingJoinUrl` and `sipUri` | semver-sensitive method and response shape |
 
 The retained `README.md` contains extensive usage examples for registration, creating/finding
 meetings, joining, media, PMR, members, and events. They are retained consumer guidance, not a
