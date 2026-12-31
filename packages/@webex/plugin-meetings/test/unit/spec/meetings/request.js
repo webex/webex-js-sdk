@@ -138,4 +138,62 @@ describe('plugin-meetings/meetings/request', () => {
       );
     });
   });
+
+  describe('#scheduleInstantMeeting', () => {
+    it('rejects with a parameter error when no Webex site is available', async () => {
+      await assert.isRejected(
+        meetingRequest.scheduleInstantMeeting(),
+        ParameterError,
+        'No siteUrl available. Call register() before scheduling an instant meeting.'
+      );
+      assert.notCalled(request);
+    });
+
+    it('posts an instantMeeting request to the site and returns only the join URL and SIP URI', async () => {
+      request.resolves({
+        body: {
+          meetingJoinUrl: 'https://go.webex.com/go/j.php?MTID=m1234567890abcdef',
+          sipUri: '25012345678@go.webex.com',
+          meetingNumber: '25012345678',
+          telephony: {callInNumbers: ['+1-555-0100']},
+        },
+      });
+
+      const result = await meetingRequest.scheduleInstantMeeting('go.webex.com');
+
+      assert.deepEqual(result, {
+        meetingJoinUrl: 'https://go.webex.com/go/j.php?MTID=m1234567890abcdef',
+        sipUri: '25012345678@go.webex.com',
+      });
+      assert.calledOnceWithExactly(request, {
+        method: 'POST',
+        uri: 'https://go.webex.com/wbxappapi/v2/meetings/instantMeeting?from=webexwebapp',
+        body: {instantMeeting: true},
+      });
+    });
+
+    [
+      {description: 'has no meetingJoinUrl', response: {body: {sipUri: '25012345678@go.webex.com'}}},
+      {description: 'has no body', response: {}},
+    ].forEach(({description, response}) => {
+      it(`rejects when the response ${description}`, async () => {
+        request.resolves(response);
+
+        await assert.isRejected(
+          meetingRequest.scheduleInstantMeeting('go.webex.com'),
+          'Scheduled instant meeting response has no meetingJoinUrl'
+        );
+        assert.calledOnce(request);
+      });
+    });
+
+    it('does not suppress request errors', async () => {
+      request.rejects(new Error('instant meeting failed'));
+
+      await assert.isRejected(
+        meetingRequest.scheduleInstantMeeting('go.webex.com'),
+        'instant meeting failed'
+      );
+    });
+  });
 });

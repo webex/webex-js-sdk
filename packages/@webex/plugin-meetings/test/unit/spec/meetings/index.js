@@ -1478,6 +1478,36 @@ describe('plugin-meetings', () => {
             });
           });
         });
+        describe('#scheduleInstantMeeting', () => {
+          const scheduleInstantMeetingResponse = {
+            meetingJoinUrl: 'https://go.webex.com/go/j.php?MTID=m1234567890abcdef',
+            sipUri: '25012345678@go.webex.com',
+          };
+
+          beforeEach(() => {
+            webex.meetings.request.scheduleInstantMeeting = sinon
+              .stub()
+              .resolves(scheduleInstantMeetingResponse);
+          });
+
+          it('schedules the instant meeting on the preferred Webex site', async () => {
+            webex.meetings.preferredWebexSite = 'go.webex.com';
+
+            const result = await webex.meetings.scheduleInstantMeeting();
+
+            assert.deepEqual(result, scheduleInstantMeetingResponse);
+            assert.calledOnceWithExactly(webex.meetings.request.scheduleInstantMeeting, 'go.webex.com');
+          });
+
+          it('does not suppress request errors', async () => {
+            const error = new Error('instant meeting failed');
+
+            webex.meetings.preferredWebexSite = 'go.webex.com';
+            webex.meetings.request.scheduleInstantMeeting.rejects(error);
+
+            await assert.isRejected(webex.meetings.scheduleInstantMeeting(), error);
+          });
+        });
         describe('Static shortcut proxy methods', () => {
           describe('MeetingCollection getByKey proxies', () => {
             beforeEach(() => {
