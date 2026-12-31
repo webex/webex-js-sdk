@@ -4,26 +4,26 @@ title: ADR-0001 - Fork xhr to support fully object-frozen environments
 description: The browser transport uses a vendored fork of naugtur/xhr, held close to upstream, because the published package does not work where the global object graph is frozen.
 tags: [adr]
 timestamp: 2026-09-23T00:00:00Z
-status: accepted
+status: superseded
 ---
 <!-- sdd-generated-metadata
 doc_kind: standing-doc
 generated_from: adr@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-09-23T06:29:48Z
-validation_status: pass-with-warnings
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # ADR-0001 - Fork `xhr` to support fully object-frozen environments
 
 | Field         | Value                                                                 |
 | ------------- | ----------------------------------------------------------------------- |
-| Status        | Accepted                                                                |
+| Status        | Superseded                                                              |
 | Decision date | Not recorded in the codebase                                            |
 | Deciders      | Not recorded in the codebase                                            |
 | Supersedes    | N/A                                                                     |
-| Superseded by | N/A                                                                     |
+| Superseded by | [ADR-0002](0002-axios-xhr-adapter-replaces-xhr-fork.md), 2026-12-01     |
 
 ## Context
 

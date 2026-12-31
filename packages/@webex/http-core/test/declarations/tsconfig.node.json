@@ -1,0 +1,9 @@
+{
+  "//": "test:declarations, Node project: @types/node and no DOM library. typeRoots names the workspace root, whose @types/node 22 matches the Node floor; this package's own node_modules holds @types/node 25 (pulled in by Jest 30), which needs TypeScript 5.2 or later.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2020"],
+    "types": ["node"],
+    "typeRoots": ["../../../../../node_modules/@types"]
+  }
+}

@@ -186,7 +186,8 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
     ...(env && env.NODE_ENV === 'test'
       ? [
           new webpack.ProvidePlugin({
-            process: 'process/browser',
+            // Fully specified, so the shim also resolves inside ES-module dependencies (Axios).
+            process: 'process/browser.js',
           }),
           // Environment Plugin doesn't override already defined Environment Variables (i.e. DotENV)
           new EnvironmentPlugin({
@@ -210,7 +211,8 @@ module.exports = (env = {NODE_ENV: process.env.NODE_ENV || 'production'}) => ({
         ]
       : [
           new webpack.ProvidePlugin({
-            process: 'process/browser',
+            // Fully specified, so the shim also resolves inside ES-module dependencies (Axios).
+            process: 'process/browser.js',
           }),
           new BannerPlugin({
             banner: `Webex JS SDK v${process.env.VERSION || version}`,

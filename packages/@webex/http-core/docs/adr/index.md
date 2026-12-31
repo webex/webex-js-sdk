@@ -2,9 +2,9 @@
 doc_kind: standing-doc
 generated_from: adr-index@0.3.0
 generated_by: claude-code
-approved_by: pending
-updated_at: 2026-09-23T06:29:48Z
-validation_status: pass-with-warnings
+approved_by: rarajes2@cisco.com
+updated_at: 2026-12-02T09:52:42Z
+validation_status: pass
 -->
 
 # Architectural decision records
@@ -17,7 +17,9 @@ with a new ADR and link both records.
 
 ## Index
 
-- [0001 — Fork `xhr` to support fully object-frozen environments](0001-fork-xhr-for-frozen-object-environments.md)
+- [0001 — Fork `xhr` to support fully object-frozen environments](0001-fork-xhr-for-frozen-object-environments.md) (superseded by 0002)
+- [0002 — Run browser requests on Axios's XHR adapter and remove the vendored `xhr` fork](0002-axios-xhr-adapter-replaces-xhr-fork.md)
+- [0003 — Replace the `request` library with a thin Axios façade](0003-axios-facade-replaces-request.md)
 
 Add new entries as ADRs are accepted. Keep this list in numeric order.
 
