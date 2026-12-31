@@ -23,6 +23,7 @@ import Config from '../config';
 import StaticConfig from '../common/config';
 import BrowserDetection from '../common/browser-detection';
 import {TurnServerInfo} from '../roap/types';
+import {DEFAULT_SFRAME_CIPHER_SUITE} from '../e2ee/constants';
 
 const {isBrowser} = BrowserDetection();
 
@@ -148,6 +149,7 @@ Media.createMediaConnection = (
     enableAudioTwcc?: boolean;
     enableAv1SlidesSupport?: boolean;
     stopIceGatheringAfterFirstRelayCandidate?: boolean;
+    enableSFrame?: boolean;
   }
 ) => {
   const {
@@ -164,6 +166,7 @@ Media.createMediaConnection = (
     enableAudioTwcc,
     enableAv1SlidesSupport,
     stopIceGatheringAfterFirstRelayCandidate,
+    enableSFrame,
   } = options;
 
   const iceServers = [];
@@ -184,6 +187,12 @@ Media.createMediaConnection = (
       disableAudioTwcc: !enableAudioTwcc,
       enableAV1SlidesSupport: !!enableAv1SlidesSupport,
     };
+
+    if (enableSFrame) {
+      (
+        config as MultistreamConnectionConfig & {sframeOptions?: {cipherSuite: string}}
+      ).sframeOptions = {cipherSuite: DEFAULT_SFRAME_CIPHER_SUITE};
+    }
 
     if (bundlePolicy) {
       config.bundlePolicy = bundlePolicy;

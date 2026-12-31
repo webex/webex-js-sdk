@@ -8,6 +8,7 @@ import E2eeController from '@webex/plugin-meetings/src/e2ee/E2eeController';
 import MLS from '@webex/plugin-meetings/src/e2ee/mls';
 import * as MLSModule from '@webex/plugin-meetings/src/e2ee/mls';
 import E2eeSignaling from '@webex/plugin-meetings/src/e2ee/E2eeSignaling';
+import MediaKeyManager from '@webex/plugin-meetings/src/e2ee/MediaKeyManager';
 import MeetingsUtil from '@webex/plugin-meetings/src/meetings/util';
 import * as MemberMLSReconcilerModule from '@webex/plugin-meetings/src/e2ee/MemberMLSReconciler';
 import WasmLoader from '@webex/plugin-meetings/src/common/wasm-loader';
@@ -47,7 +48,23 @@ describe('plugin-meetings', () => {
     const CREDENTIALS = [{privateKey: new Uint8Array([1]), certChain: [new Uint8Array([2])]}];
     const TRUST_ANCHORS = {webexCaRoots: 'ca', domainNameRoots: '', userIdentityRoots: ''};
 
-    const emitSession = (event, payload?) => sessionHandlers[event]?.(payload);
+    const emitSession = (event, payload?) => {
+      if (event === 'joinSuccess') {
+        payload = {
+          sframe: {cipherSuite: 1, epochBits: 4},
+          key: {
+            epoch: 0,
+            baseKey: new Uint8Array([1]),
+            index: 0,
+            indexBits: 8,
+            canEncrypt: false,
+          },
+          ...payload,
+        };
+      }
+
+      sessionHandlers[event]?.(payload);
+    };
 
     const makeRosterEntry = ({deviceUrl, deviceType = 'WEB'}) => ({
       deviceUrl,
@@ -152,11 +169,13 @@ describe('plugin-meetings', () => {
 
       events = {
         securityCode: sinon.spy(),
+        sframeCipher: sinon.spy(),
         state: sinon.spy(),
         mediaServices: sinon.spy(),
         failure: sinon.spy(),
       };
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_SECURITY_CODE_UPDATED, events.securityCode);
+      e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_SFRAME_CIPHER_UPDATED, events.sframeCipher);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_STATE_CHANGED, events.state);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_MEDIA_SERVICES_CHANGED, events.mediaServices);
       e2ee.on(EVENT_TRIGGERS.MEETING_E2EE_FAILURE, events.failure);
@@ -507,6 +526,16 @@ describe('plugin-meetings', () => {
         assert.notCalled(rosterStub);
       });
 
+      it('exposes the SFrame cipher string on joinSuccess and emits it once', () => {
+        assert.isUndefined(e2ee.getSframeCipher());
+
+        emitSession('joinSuccess', {securityCode: 'SEC-1'});
+        emitSession('joinSuccess', {securityCode: 'SEC-2'});
+
+        assert.equal(e2ee.getSframeCipher(), 'AES_256_GCM_SHA512_128');
+        assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: 'AES_256_GCM_SHA512_128'});
+      });
+
       it('updates the security code on securityCodeChanged', () => {
         emitSession('securityCodeChanged', {code: 'SEC-2'});
 
@@ -594,6 +623,8 @@ describe('plugin-meetings', () => {
           assert.equal(e2ee.state, state);
           assert.isUndefined(e2ee.getSecurityCode());
           assert.calledOnceWithExactly(events.securityCode, {securityCode: undefined});
+          assert.isUndefined(e2ee.getSframeCipher());
+          assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: undefined});
           assert.calledOnceWithExactly(events.state, {state});
           assert.calledOnceWithExactly(events.failure, {reason, ...details});
           assert.calledOnceWithExactly(sendBehavioralMetricStub, 'js_sdk_e2ee_failure', {
@@ -630,6 +661,136 @@ describe('plugin-meetings', () => {
 
         assert.calledOnce(initializeStub);
         assert.equal(e2ee.state, E2eeState.Joined);
+      });
+    });
+
+    describe('media encryption', () => {
+      const SFRAME = {cipherSuite: 1, epochBits: 4};
+      const KEY = {
+        epoch: 3,
+        baseKey: new Uint8Array([7, 8, 9]),
+        index: 2,
+        indexBits: 8,
+        canEncrypt: false,
+      };
+
+      describe('requiresMediaEncryption', () => {
+        it('is true when the meeting requires E2EE', () => {
+          assert.isTrue(e2ee.requiresMediaEncryption);
+        });
+
+        [
+          {
+            when: 'E2EE is unsupported or disabled',
+            setup: () => sinon.stub(MeetingsUtil, 'isE2eeEnabledAndSupported').returns(false),
+          },
+          {
+            when: 'the meeting is not V2 E2E encrypted',
+            setup: () => (meeting.locusInfo.info.isV2E2EEncrypted = false),
+          },
+          {
+            when: 'there is no media-encryption group url',
+            setup: () => (meeting.locusInfo.info.mediaEncryptionGroupUrl = undefined),
+          },
+        ].forEach(({when, setup}) => {
+          it(`is false when ${when}`, () => {
+            setup();
+
+            assert.isFalse(e2ee.requiresMediaEncryption);
+          });
+        });
+      });
+
+      it('attaches the media connection to the key manager', () => {
+        const setConnectionStub = sinon.stub(MediaKeyManager.prototype, 'setConnection');
+        const connection = {id: 'media connection'};
+
+        e2ee.setMediaConnection(connection);
+        e2ee.setMediaConnection(undefined);
+
+        assert.deepEqual(setConnectionStub.args, [[connection], [undefined]]);
+      });
+
+      describe('MLS key events', () => {
+        let handleJoinSuccessStub;
+        let handleNewKeyStub;
+        let handleUseKeyStub;
+        let handlePurgeBeforeStub;
+        let clearStub;
+
+        beforeEach(async () => {
+          handleJoinSuccessStub = sinon.stub(MediaKeyManager.prototype, 'handleJoinSuccess');
+          handleNewKeyStub = sinon.stub(MediaKeyManager.prototype, 'handleNewKey');
+          handleUseKeyStub = sinon.stub(MediaKeyManager.prototype, 'handleUseKey');
+          handlePurgeBeforeStub = sinon.stub(MediaKeyManager.prototype, 'handlePurgeBefore');
+          clearStub = sinon.stub(MediaKeyManager.prototype, 'clear');
+
+          await e2ee.start();
+        });
+
+        it('handles joinSuccess with a single listener: records the security code and passes the SFrame params and key to the key manager', () => {
+          emitSession('joinSuccess', {securityCode: 'SEC-1', sframe: SFRAME, key: KEY});
+
+          assert.equal(e2ee.getSecurityCode(), 'SEC-1');
+          assert.calledOnceWithExactly(handleJoinSuccessStub, SFRAME, KEY);
+          assert.notCalled(handleNewKeyStub);
+          assert.notCalled(handleUseKeyStub);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('passes newKey to the key manager', () => {
+          emitSession('newKey', KEY);
+
+          assert.calledOnceWithExactly(handleNewKeyStub, KEY);
+          assert.notCalled(handleJoinSuccessStub);
+        });
+
+        it('passes the useKey epoch to the key manager', () => {
+          emitSession('useKey', {epoch: 5});
+
+          assert.calledOnceWithExactly(handleUseKeyStub, 5);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('passes the purgeKeys epoch to the key manager', () => {
+          emitSession('purgeKeys', {epoch: 6});
+
+          assert.calledOnceWithExactly(handlePurgeBeforeStub, 6);
+          assert.notCalled(handleUseKeyStub);
+        });
+
+        it('stops forwarding key events after the session is stopped', async () => {
+          await e2ee.stop();
+
+          emitSession('newKey', KEY);
+          emitSession('useKey', {epoch: 5});
+          emitSession('purgeKeys', {epoch: 6});
+
+          assert.notCalled(handleNewKeyStub);
+          assert.notCalled(handleUseKeyStub);
+          assert.notCalled(handlePurgeBeforeStub);
+        });
+
+        it('does not clear the key state while the session is running', () => {
+          assert.notCalled(clearStub);
+        });
+
+        it('clears the key state when the session is stopped', async () => {
+          await e2ee.stop();
+
+          assert.calledOnce(clearStub);
+        });
+
+        it('clears the key state when the session fails', async () => {
+          await e2ee.stop();
+          clearStub.resetHistory();
+          initializeStub.throws(new Error('MLS init failed'));
+
+          await e2ee.start();
+
+          assert.equal(e2ee.state, E2eeState.Failed);
+          assert.calledOnce(clearStub);
+        });
       });
     });
 
@@ -700,6 +861,8 @@ describe('plugin-meetings', () => {
         assert.equal(e2ee.state, E2eeState.Left);
         assert.isUndefined(e2ee.getSecurityCode());
         assert.calledOnceWithExactly(events.securityCode, {securityCode: undefined});
+        assert.isUndefined(e2ee.getSframeCipher());
+        assert.calledOnceWithExactly(events.sframeCipher, {sframeCipher: undefined});
         assert.calledOnceWithExactly(events.state, {state: E2eeState.Left});
         assert.notCalled(events.failure);
         assert.notCalled(sendBehavioralMetricStub);

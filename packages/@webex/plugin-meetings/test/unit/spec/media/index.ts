@@ -411,6 +411,70 @@ describe('createMediaConnection', () => {
     );
   });
 
+  it('multistream passes the SFrame cipher suite to MultistreamRoapMediaConnection if enableSFrame is true', () => {
+    const multistreamRoapMediaConnectionConstructorStub = sinon
+      .stub(InternalMediaCoreModule, 'MultistreamRoapMediaConnection')
+      .returns(fakeRoapMediaConnection);
+
+    Media.createMediaConnection(true, 'some debug id', 'meeting id', {
+      enableSFrame: true,
+    });
+    assert.calledOnce(multistreamRoapMediaConnectionConstructorStub);
+    assert.calledWith(
+      multistreamRoapMediaConnectionConstructorStub,
+      {
+        iceServers: [],
+        disableAudioTwcc: true,
+        enableAV1SlidesSupport: false,
+        sframeOptions: {cipherSuite: 'AES_256_GCM_SHA512_128'},
+      },
+      'meeting id'
+    );
+  });
+
+  [
+    {testCase: 'enableSFrame is false', options: {enableSFrame: false}},
+    {testCase: 'enableSFrame is undefined', options: {enableSFrame: undefined}},
+    {testCase: 'enableSFrame is not provided', options: {}},
+  ].forEach(({testCase, options}) => {
+    it(`multistream does not enable SFrame if ${testCase}`, () => {
+      const multistreamRoapMediaConnectionConstructorStub = sinon
+        .stub(InternalMediaCoreModule, 'MultistreamRoapMediaConnection')
+        .returns(fakeRoapMediaConnection);
+
+      Media.createMediaConnection(true, 'some debug id', 'meeting id', options);
+
+      assert.calledOnce(multistreamRoapMediaConnectionConstructorStub);
+      assert.notProperty(
+        multistreamRoapMediaConnectionConstructorStub.firstCall.args[0],
+        'sframeOptions'
+      );
+    });
+  });
+
+  it('transcoded ignores enableSFrame', () => {
+    const roapMediaConnectionConstructorStub = sinon
+      .stub(InternalMediaCoreModule, 'RoapMediaConnection')
+      .returns(fakeRoapMediaConnection);
+
+    Media.createMediaConnection(false, 'some debug id', 'meeting id', {
+      mediaProperties: {
+        mediaDirection: {
+          sendAudio: true,
+          sendVideo: true,
+          sendShare: false,
+          receiveAudio: true,
+          receiveVideo: true,
+          receiveShare: true,
+        },
+      },
+      enableSFrame: true,
+    });
+
+    assert.calledOnce(roapMediaConnectionConstructorStub);
+    assert.notProperty(roapMediaConnectionConstructorStub.firstCall.args[0], 'sframeOptions');
+  });
+
   [
     {testCase: 'turnServerInfo is undefined', turnServerInfo: undefined},
     {

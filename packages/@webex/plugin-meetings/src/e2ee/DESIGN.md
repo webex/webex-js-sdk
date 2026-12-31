@@ -54,7 +54,7 @@ or from plain SRTP. In an adaptive meeting a non-E2EE client may join and have a
 | D5 | A device is **verified** when its selected X.509 identity result is `E2eeValidationResult.Success` with a verified identity type. `Member` exposes per-device data and an aggregated state. |
 | D6 | The WASM module is **preloaded** in `Meetings.register()`; credentials are fetched lazily on the first E2EE meeting and cached. |
 | D7 | MLS failures are **fatal for the E2EE session**, not the meeting: the session is torn down, a failure event and a behavioral metric are emitted, and the state becomes `failed` / `evicted`. The SDK does not leave the meeting; the app decides whether to retry (`meeting.e2ee.start()`) or leave. |
-| D8 | Media-key injection uses a **new `internal-media-core` API** defined by this package (`IE2eeMediaConnection`); its implementation is out of scope here. |
+| D8 | Media keys use the SFrame API on `MultistreamConnection`; `MultistreamRoapMediaConnection` exposes that API as a passthrough. |
 
 ## Architecture
 
@@ -243,7 +243,7 @@ not supported.
 Constructed with an `E2eeMeetingContext` (`correlationId`, `getLocusInfo()`, `getLlmChannel()`,
 `members`), so it never references `Meeting` directly.
 
-Public API: `state`, `getSecurityCode()`, `hasUntrustedMediaServices`, `start()`, `stop()`,
+Public API: `state`, `getSecurityCode()`, `getSframeCipher()`, `hasUntrustedMediaServices`, `start()`, `stop()`,
 `llmChannelChanged()`, plus events (`EventsScope`).
 
 `start()` never rejects, and is a no-op unless `required()` or while a session is already
@@ -258,7 +258,8 @@ app can retry after a failure by calling it again; each run creates a fresh MLS 
 Session events:
 
 - `joinSuccess` / `securityCodeChanged` → update the security code and emit
-  `SECURITY_CODE_UPDATED`.
+  `SECURITY_CODE_UPDATED`. `joinSuccess` also sets the SFrame cipher (see `getSframeCipher()`) and emits
+  `SFRAME_CIPHER_UPDATED`.
 - `rosterAdded` / `rosterRemoved` → update the reconciler, recompute media-service presence, and
   check join completion.
 - `joinFailure` / `mediaEncryptionServiceFailure` / `evicted` → `handleFatal()`.
@@ -321,6 +322,7 @@ It also cancels a `start()` still awaiting the WASM module, credentials or MLS i
 | Event | Payload |
 |-------|---------|
 | `meeting:e2ee:securityCodeUpdated` | `{securityCode: string | undefined}` |
+| `meeting:e2ee:sframeCipherUpdated` | `{sframeCipher: string | undefined}` |
 | `meeting:e2ee:stateChanged` | `{state: E2eeState}` |
 | `meeting:e2ee:mediaServicesChanged` | `{hasMediaServices}` |
 | `meeting:e2ee:failure` | `{reason: string, errorCode?: number, errorMessage?: string}` |
@@ -341,32 +343,45 @@ same-named files cannot collide. `samples:serve` serves each plugin's `assets` a
 `/assets/<plugin-name>`. Self-hosting apps set `assetsBaseUrl` to a version-matched location; the
 host must allow cross-origin requests and serve the `.js` file with a JavaScript MIME type.
 
-## Planned / not yet implemented
+## Media-key integration
 
-- **Media-key injection.** `internal-media-core` will implement a new method (working name
-  `setEncryptionKeys`; exact shape to be agreed with the media team) on both media connection types:
+When `Media.createMediaConnection()` creates a multistream connection for a meeting that requires
+E2EE, it enables SFrame in `sframeOptions` with cipher suite `AES_256_GCM_SHA512_128`
+(`DEFAULT_SFRAME_CIPHER_SUITE` in `e2ee/constants.ts`, currently hardcoded).
+`E2eeController.getSframeCipher()` reports this string once the MLS session has joined.
+`Meeting.mediaProperties.webrtcMediaConnection` is the `MultistreamRoapMediaConnection` used for key
+operations and passes through the `MultistreamConnection` SFrame methods.
 
-  ```ts
-  interface IE2eeMediaConnection {
-    setEncryptionKeys(config: {
-      cipherSuite: number;
-      epochBits: number;
-      keys: Array<{epoch: number; baseKey: Uint8Array; index: number; indexBits: number}>;
-      activeEncryptionEpoch?: number; // undefined => decrypt-only
-    }): void;
-  }
-  ```
+A per-meeting `MediaKeyManager` consumes MLS `joinSuccess`, `newKey`, `useKey` and `purgeKeys`
+events. It imports each `baseKey` as the `CryptoKey` expected by the SFrame API, retains keys until a
+media connection is available, and replays retained keys when a multistream connection is created
+after reconnect. The numeric `keyId` follows `MLSContext::form_key_id()`: low epoch bits, sender ID
+(`index`) shifted by `epochBits`, then context ID shifted by `epochBits + indexBits`. Each media
+type has its own context ID so that its key ID is distinct: `AudioMain` 0, `VideoMain` 1,
+`VideoSlides` 2, `AudioSlides` 3.
 
-  A `MediaKeyController` will buffer the SFrame params (from `joinSuccess`) and keys (`newKey`,
-  `useKey`, `purgeKeys`), and pass the **full key set** on every change. The call is idempotent, so
-  keys that arrive before media and media recreated on reconnect are both handled by replaying the
-  set. `Meeting` will attach it after `createMediaConnection()` and detach it in
-  `closePeerConnections()`. The MLS session and LLM persist across media reconnects, so the group is
-  not rejoined.
-- **Media while E2EE has failed.** Because the SDK no longer leaves on failure (D7), the
-  `MediaKeyController` must ensure media is never sent unencrypted while E2EE is `failed` /
-  `evicted`. `trustState` currently stays `calculating` in that case; a dedicated failed value may
-  be added for app UIs.
+The manager cannot predict every participant's key IDs: UCF and other devices can use context
+values that this client does not know in advance. When the browser reports an `sframe-unknown-key-id`,
+the media engine adds that ID to its decryptor list for the current epoch. The manager also records
+the ID with its epoch bits removed, preserving the sender and context bits. When a later MLS epoch
+key is stored, the manager combines those remembered bits with the new epoch bits and adds the
+resulting ID as a decryption key. This lets the client continue decrypting from the same sender and
+context after an epoch change.
+
+`setEncryptionKey(mediaType, key, keyId)` and `addDecryptionKey(mediaType, key, keyId)` are per media
+type, so the manager calls them once for each of the four media types with that type's key ID.
+`useKey(epoch)` activates that epoch's key with `setEncryptionKey()` for every media type, while
+keeping its decryption keys installed. `purgeKeys(epoch)` removes the decryption keys of epochs
+older than the supplied one with `removeDecryptionKey(keyId)`, which takes no media type and removes
+the key ID from all receive transceivers. A key ID only carries the low `epochBits` of the epoch, so
+a retained newer epoch can share key IDs with a purged one; those IDs are not removed, because that
+would also remove the newer epoch's key. MLS and LLM remain active across media reconnects, so the
+group is not rejoined.
+
+The manager attaches after `createMediaConnection()` succeeds (only for multistream connections) and
+detaches wherever `Meeting` discards the connection: `closePeerConnections()`,
+`unsetPeerConnections()`, the multistream-to-transcoded downgrade and the TURN retry cleanup. SFrame remains enabled when E2EE enters `failed` or `evicted`, so media is
+not sent unencrypted.
 
 ## Testing
 
