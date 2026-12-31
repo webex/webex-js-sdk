@@ -365,13 +365,23 @@ const MeetingUtil = {
       });
   },
 
+  /**
+   * Cleans up the meeting's features that listen to shared Webex events or hold data channels.
+   * Also used for a meeting that is discarded before it is announced, so it must not end or destroy the meeting.
+   * @param {Meeting} meeting
+   * @returns {void}
+   */
+  cleanUpFeatures: (meeting) => {
+    meeting.breakouts.cleanUp();
+    meeting.webinar.cleanUp();
+    meeting.simultaneousInterpretation.cleanUp();
+  },
+
   cleanUp: (meeting, {preserveVoiceaChannel = true}: {preserveVoiceaChannel?: boolean} = {}) => {
     meeting.getWebexObject().internal.device.meetingEnded();
     meeting.stopPeriodicLogUpload();
 
-    meeting.breakouts.cleanUp();
-    meeting.webinar.cleanUp();
-    meeting.simultaneousInterpretation.cleanUp();
+    MeetingUtil.cleanUpFeatures(meeting);
     meeting.locusMediaRequest = undefined;
 
     meeting.webex?.internal?.newMetrics?.callDiagnosticMetrics?.clearEventLimitsForCorrelationId(
