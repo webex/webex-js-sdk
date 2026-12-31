@@ -150,6 +150,58 @@ describe('plugin-meetings', () => {
     });
 
     describe('#addMembers', () => {
+      it('invites an external panelist by email without sideboarding', async () => {
+        const members = createMembers({url: url1});
+        const response = {statusCode: 200};
+        const locusDeltaRequest = sandbox.stub(members.membersRequest, 'locusDeltaRequest');
+
+        locusDeltaRequest.resolves(response);
+
+        const result = await members.addMember({
+          email: 'guest+panelist@example.com',
+          roles: ['PANELIST'],
+          inviteByEmail: true,
+        }, true);
+
+        assert.calledOnceWithExactly(locusDeltaRequest, {
+          method: 'PUT',
+          uri: url1,
+          body: {
+            invitees: [{address: 'mailto:guest+panelist@example.com', roles: ['PANELIST']}],
+            alertIfActive: true,
+            allowSideBoarding: false,
+          },
+        });
+        assert.strictEqual(result, response);
+      });
+
+      it('rejects a SIP address for an email invitation', async () => {
+        const members = createMembers({url: url1});
+        const locusDeltaRequest = sandbox.stub(members.membersRequest, 'locusDeltaRequest');
+
+        await assert.isRejected(
+          members.addMember({email: 'sip:guest@example.com', inviteByEmail: true, skipEmailValidation: true}),
+          ParameterError,
+          'A valid email address is required to invite by email.'
+        );
+        assert.notCalled(locusDeltaRequest);
+      });
+
+      it('propagates the original Locus rejection for an email invitation', async () => {
+        const members = createMembers({url: url1});
+        const error = new Error('Locus invite failed');
+        const locusDeltaRequest = sandbox.stub(members.membersRequest, 'locusDeltaRequest');
+
+        locusDeltaRequest.rejects(error);
+
+        const rejection = await members
+          .addMember({email: 'guest@example.com', inviteByEmail: true})
+          .catch((reason) => reason);
+
+        assert.strictEqual(rejection, error);
+        assert.calledOnce(locusDeltaRequest);
+      });
+
       it('should invoke isInvalidInvitee and generateAddMemberOptions from MembersUtil when addMember is called with valid params', async () => {
         sandbox.spy(MembersUtil, 'isInvalidInvitee');
         sandbox.spy(MembersUtil, 'generateAddMemberOptions');

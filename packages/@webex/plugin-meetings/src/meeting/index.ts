@@ -189,7 +189,7 @@ import MultistreamNotSupportedError from '../common/errors/multistream-not-suppo
 import JoinForbiddenError from '../common/errors/join-forbidden-error';
 import {ReachabilityMetrics} from '../reachability/reachability.types';
 import {SetStageOptions, SetStageVideoLayout, UnsetStageVideoLayout} from './request.type';
-import {Invitee} from './type';
+import {EmailInvitee, Invitee} from './type';
 import {DataSet, HashTreeMessage, Metadata} from '../hashTree/hashTreeParser';
 import {LocusDTO, LocusErrorCodes} from '../locus-info/types';
 import AIEnableRequest from '../aiEnableRequest';
@@ -4333,18 +4333,20 @@ export default class Meeting extends StatelessWebexPlugin {
 
   /**
    * Invite a guest to the call that isn't normally part of this call
-   * @param {Invitee} invitee
+   * @param {Invitee|EmailInvitee} invitee
    * @param {String} invitee.emailAddress
    * @param {String} invitee.email
    * @param {String} invitee.phoneNumber
+   * @param {Array<string>} [invitee.roles]
    * @param {Boolean} [alertIfActive]
    * @param {Boolean} [invitee.skipEmailValidation]
    * @param {Boolean} [invitee.isInternalNumber]
+   * @param {Boolean} [invitee.inviteByEmail] Send an invitation to a plain email address without sideboarding.
    * @returns {Promise} see #members.addMember
    * @public
    * @memberof Meeting
    */
-  public invite(invitee: Invitee, alertIfActive = true) {
+  public invite(invitee: Invitee | EmailInvitee, alertIfActive = true) {
     return this.members.addMember(invitee, alertIfActive);
   }
 

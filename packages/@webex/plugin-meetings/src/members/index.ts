@@ -12,6 +12,7 @@ import {
   CONTENT,
   WHITEBOARD,
   ASSIGN_ROLES_ERROR_CODES,
+  VALID_EMAIL_ADDRESS,
 } from '../constants';
 import Trigger from '../common/events/trigger-proxy';
 import Member from '../member';
@@ -31,7 +32,7 @@ import MembersUtil from './util';
 import {ReceiveSlotManager} from '../multistream/receiveSlotManager';
 import {MediaRequestManager} from '../multistream/mediaRequestManager';
 import {ServerRoleShape} from './types';
-import {Invitee} from '../meeting/type';
+import {EmailInvitee, Invitee} from '../meeting/type';
 
 /**
  * Members Update Event
@@ -925,18 +926,30 @@ export default class Members extends StatelessWebexPlugin {
 
   /**
    * Adds a guest Member to the associated meeting
-   * @param {Invitee} invitee
+   * @param {Invitee|EmailInvitee} invitee
    * @param {Boolean} [alertIfActive]
    * @returns {Promise}
    * @memberof Members
    */
-  addMember(invitee: Invitee, alertIfActive?: boolean) {
+  addMember(invitee: Invitee | EmailInvitee, alertIfActive?: boolean) {
     if (!this.locusUrl) {
       return Promise.reject(
         new ParameterError('The associated locus url for this meeting object must be defined.')
       );
     }
-    if (invitee?.skipEmailValidation !== true && MembersUtil.isInvalidInvitee(invitee)) {
+    if (
+      invitee?.inviteByEmail === true &&
+      (typeof invitee.email !== 'string' || !VALID_EMAIL_ADDRESS.test(invitee.email))
+    ) {
+      return Promise.reject(
+        new ParameterError('A valid email address is required to invite by email.')
+      );
+    }
+    if (
+      invitee?.inviteByEmail !== true &&
+      invitee?.skipEmailValidation !== true &&
+      MembersUtil.isInvalidInvitee(invitee)
+    ) {
       return Promise.reject(
         new ParameterError(
           'The invitee must be defined with either a valid email, emailAddress or phoneNumber property.'
