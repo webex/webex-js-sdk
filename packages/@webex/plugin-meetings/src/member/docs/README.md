@@ -58,7 +58,7 @@ Related context: [documentation index](../../../docs/index.md) ·
 | `module.large_data_model`            | N/A        | One model class; its fields are listed under Public surface and Client state model (`src/member/index.ts`) | Data model |
 | `module.returns_caller_errors`       | N/A        | The only throws are synchronous ParameterError guards for an absent participant in `src/member/util.ts`; they are recorded under Requirements and Pitfalls and constraints | Caller-visible failure modes |
 | `module.module_specific_conventions` | N/A        | No convention beyond the package rules in `AGENTS.md` | Module-specific rules |
-| `module.published_package`           | N/A        | Member is not a named export of `src/index.ts`; the package contract is owned at package level in `package.json` | Export stability |
+| `module.published_package`           | N/A        | `src/index.ts` exports `Member` as a type only; the package contract is owned at package level in `package.json` | Export stability |
 | `module.embedded_in_host`            | N/A        | No host theme or embed API | Host integration and theming |
 | `module.has_design_tradeoff`         | N/A        | No recorded trade-off beyond replacement on update, which is described under Design overview (`src/members/index.ts`) | Key design trade-off |
 | `module.has_submodules`              | N/A        | The src/member directory has no child module in `.sdd/manifest.json` | Sub-modules |
@@ -134,8 +134,8 @@ TypeScript in the Node 22.14 Yarn workspace; the module uses no Webex core or pl
 Compatibility notes:
 
 - Prefer additive options and payload fields. Preserve property names, the synchronous
-  throw-or-sentinel semantics, and the replacement-on-update timing. `Member` is not a named export of
-  `src/index.ts`; route public changes through the owning `Members` collection.
+  throw-or-sentinel semantics, and the replacement-on-update timing. `src/index.ts` exports `Member`
+  as a type only, not its constructor; route public changes through the owning `Members` collection.
 
 Contract ID `member-model` is indexed in the
 [package architecture](../../../docs/architecture.md) and registered in `.sdd/manifest.json`.
